@@ -11,7 +11,8 @@ platform=linux/${${name#linux-}/x86_64/amd64}
 docker build -q --platform $platform --build-arg BASE=bloodthrall-release:$name -t bloodthrall-tests:$name -f desktop/tests/linux.Dockerfile desktop/tests >/dev/null
 # The sandbox of Bloodthrall needs to make namespaces, which Docker does not allow by itself.
 flags=(--rm -i --network none --platform $platform --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
-flags+=(-v $from/bloodthrall-desktop:/ready/bloodthrall-desktop:ro)
+[[ $name == linux-${$(uname -m)/aarch64/arm64} ]] && emulated=no || emulated=yes
+flags+=(-e EMULATED=$emulated -v $from/bloodthrall-desktop:/ready/bloodthrall-desktop:ro)
 [[ -z $shots ]] || { mkdir -p $shots; flags+=(-v ${shots:A}:/shots -e SHOTS=/shots) }
 git ls-files -co --exclude-standard -z | xargs -0 tar --no-xattrs --no-mac-metadata -cf - \
   | docker run $flags bloodthrall-tests:$name bash -euc '
@@ -20,4 +21,13 @@ git ls-files -co --exclude-standard -z | xargs -0 tar --no-xattrs --no-mac-metad
     cp /build/bloodthrall-desktop/Resources/bloodthrall/bloodthrall .
     # Here the numbers of the processes start from 1, as inside the sandbox, and one case needs to tell them apart.
     for _ in $(seq 300); do /bin/true; done
-    python3 tests/run.py && sh desktop/tests/screen.sh python3 desktop/tests/window.py /build/bloodthrall-desktop/bin/Bloodthrall'
+    # An emulated processor has no filter of system calls, and then the sandbox rightly does not open:
+    # these copies go without it. `blood run` does not work there either, so the cases that need it are left out.
+    cases=
+    if [ "$EMULATED" = yes ]; then
+      echo "EMULATED: the sandbox is tested without its filter of system calls, and no program is run with blood run."
+      sed -i "s/ --seccomp 11)/)/" share/sandbox-linux /build/bloodthrall-desktop/Resources/bloodthrall/share/sandbox-linux
+      cases=$(python3 -c "import sys; sys.path.insert(0, \"tests\"); import run
+print(*[c.__name__ for c in run.CASES if c.__name__ not in sys.argv[1:]])" a_hostile_program stop_a_running_program app_approves_nothing_else app_stops_everything)
+    fi
+    python3 tests/run.py $cases && sh desktop/tests/screen.sh python3 desktop/tests/window.py /build/bloodthrall-desktop/bin/Bloodthrall'
