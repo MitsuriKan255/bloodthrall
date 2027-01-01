@@ -250,7 +250,7 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
     // On Linux the desktop may have nothing to open a folder, a page or a notification with.
     if LINUX && s.section != 0 && s.section != 3 { told(mut v, skin, s) }
 }
-/// `bloodthrall 0.5.0` is `0.5.0`.
+/// `bloodthrall 0.5.1` is `0.5.1`.
 fn version_of(text: str) -> str { let parts = text.split(" "); parts[parts.len() - 1].clone() }
 
 const SHORTCUTS: [(str, str); 12] = [("⌘N", "New session"), ("⌘P", "Change between Build and Plan"), ("⌘R", "Run the program of the project"), ("⌘K", "Search sessions and commands"), ("⌘W", "Close the session's tab"), ("⌘1 – ⌘9", "Go to a tab"), ("⌘,", "Settings"), ("↩", "Send, or allow what it asks"), ("⇧↩", "New line"), ("⌘↩", "Allow for this session"), ("⌘⌫", "Deny"), ("esc", "Stop, or close what is open")]

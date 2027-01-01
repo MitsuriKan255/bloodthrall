@@ -196,7 +196,7 @@ test "a permission is for this session or for all of them, and waits for its tur
 
 test "the services that the launcher knows, and the page of their keys" {
     let s = State {}
-    finished(mut s, Job { args: ["status"] }, true, "folder /a\naddress https://api.openai.com/v1\nprovider OpenAI\nkey missing\nkeys https://x.test/keys\nversion 0.5.0\n${KNOWN}known broken\n")
+    finished(mut s, Job { args: ["status"] }, true, "folder /a\naddress https://api.openai.com/v1\nprovider OpenAI\nkey missing\nkeys https://x.test/keys\nversion 0.5.1\n${KNOWN}known broken\n")
     assert s.setup.providers.len() == 4 && s.setup.current() == .Some(1) && s.setup.keys == "https://x.test/keys" && s.page == .Setup
     // What was typed for one service is never saved for another.
     let _ = act(mut s, .Secret { text: "test-key" })
@@ -270,11 +270,11 @@ test "the key is never in the field, and is rebuilt from what is typed over the 
 
 test "the first steps come when something is missing" {
     let s = State {}
-    finished(mut s, Job { args: ["status"] }, true, "folder \naddress https://openrouter.ai/api/v1\nprovider OpenRouter\nkey missing\nversion bloodthrall 0.5.0\n")
+    finished(mut s, Job { args: ["status"] }, true, "folder \naddress https://openrouter.ai/api/v1\nprovider OpenRouter\nkey missing\nversion bloodthrall 0.5.1\n")
     assert s.page == .Setup && s.tabs.len() == 0
     let _ = act(mut s, .Begin)
     assert s.page == .Setup
-    finished(mut s, Job { args: ["status"] }, true, "folder /a b/c\naddress x\nprovider Ollama\nkey unneeded\nversion 0.5.0\n")
+    finished(mut s, Job { args: ["status"] }, true, "folder /a b/c\naddress x\nprovider Ollama\nkey unneeded\nversion 0.5.1\n")
     assert s.setup.folder == "/a b/c"
     let _ = act(mut s, .Begin)
     assert s.page == .Session && s.tabs.len() == 1
@@ -338,8 +338,8 @@ test "a theme and own colours" {
 }
 
 test "the welcome goes first, and then what is missing" {
-    let fine = "folder /a\naddress x\nprovider Ollama\nkey unneeded\nversion 0.5.0\n"
-    let missing = "folder \naddress x\nprovider OpenRouter\nkey missing\nversion 0.5.0\n"
+    let fine = "folder /a\naddress x\nprovider Ollama\nkey unneeded\nversion 0.5.1\n"
+    let missing = "folder \naddress x\nprovider OpenRouter\nkey missing\nversion 0.5.1\n"
     for (said, want) in [(fine, Page.Session), (missing, Page.Setup)] {
         // The answer comes before, or after the user has finished.
         for late in [false, true] {

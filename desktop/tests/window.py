@@ -444,7 +444,7 @@ def a_linux_desktop(c):
         time.sleep(1)
         x("xdotool", "key", "ctrl+comma")
         time.sleep(0.6)
-        x("xdotool", "mousemove", "--window", win, "1048", "295", "click", "1")
+        x("xdotool", "mousemove", "--window", win, "1048", "310", "click", "1")
         until(lambda: find("--name", "Work folder"))
         time.sleep(1)
         screen((SHOTS or c.dir) + "/linux-2.png")
