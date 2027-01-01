@@ -38,8 +38,8 @@ pub layer Roots: std.sys.TlsRoots needs { std.sys.Fs } {
 }
 
 pub layer Brain.Live(move key: str, move server: Server): Brain needs { http.Client, Front, std.tasks.Tasks } {
-    fn complete(body: str) -> Reply fails { ApiError, Stopped } {
-        ask_model(key, server, body)?
+    fn complete(body: str, mut lost: Vec<Usage>) -> Reply fails { ApiError, Stopped } {
+        ask_model(key, server, body, mut lost)?
     }
 
     fn models() -> Vec<ModelInfo> fails { ApiError, Stopped } {
@@ -77,21 +77,25 @@ priv fn retry_or_fail(f: Failure, attempt: u64, key: str) needs { Front, std.tas
     stop_check()?
 }
 
-priv fn ask_model(key: str, s: Server, body: str) -> Reply
+priv fn ask_model(key: str, s: Server, body: str, mut lost: Vec<Usage>) -> Reply
     needs { http.Client, Front, std.tasks.Tasks } fails { ApiError, Stopped } {
     let .Some(payload) = payload_for(s, body) else { fail ApiError { text: "Internal error: the request is not a JSON object." } }
     loop (attempt: u64 = 1u64) {
         stop_check()?
-        let done: Option<Reply> = try {
-            Option.Some(stream_once(key, s, payload)?)
+        let reply = Reply {}
+        let done = try {
+            stream_once(key, s, payload, mut reply)?
+            true
         } catch {
             Failure { text, retry, status, after } => {
+                // Nobody says whether what failed halfway is billed, so it only counts as not known.
+                if reply.prompt_tokens > 0u64 || reply.text != "" || reply.calls.len() > 0u64 { lost.push(Usage {}) }
                 retry_or_fail(Failure { text, retry, status, after }, attempt, key)?
-                Option.None
+                false
             },
-            Stopped {} => fail Stopped {},
+            Stopped {} => { lost.push(reply.usage); fail Stopped {} },
         }
-        if move done is .Some(reply) { break reply }
+        if done { break move reply }
         continue(attempt + 1u64)
     }
 }
@@ -126,7 +130,8 @@ priv fn signed(move req: http.ClientRequest, s: Server, key: str) -> http.Client
     }
 }
 
-priv fn stream_once(key: str, s: Server, payload: str) -> Reply
+/// Fills `reply` while it arrives, so that what came before a stop is not lost.
+priv fn stream_once(key: str, s: Server, payload: str, mut reply: Reply)
     needs { http.Client, Front } fails { Failure, Stopped } {
     // A model on this computer may have to load first, and reads a long request slowly.
     let quiet: u64 = if s.local { 900_000 } else { 120_000 }
@@ -154,7 +159,6 @@ priv fn stream_once(key: str, s: Server, payload: str) -> Reply
     }
 
     let parser = http.SseParser.new()
-    let reply = Reply {}
     let seen = 0u64
     let events = 0u64
     let loose = std.bytes.Bytes.new()
@@ -200,7 +204,6 @@ priv fn stream_once(key: str, s: Server, payload: str) -> Reply
     if reply.finish == "" && reply.text == "" && reply.calls.len() == 0u64 {
         fail Failure { text: "The connection was cut before the model answered. Try again.", retry: !received }
     }
-    reply
 }
 
 /// `feed`, with what to do when it fails.
@@ -390,7 +393,7 @@ pub fn Reply.feed(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError
     let root = std.json.Cursor.new(src[..])
     if root.opt_field("error")? is .Some(error) { fail model_error(error)? }
     if root.opt_field("usage")? is .Some(usage) {
-        r.cost = number(usage, "cost") ?? r.cost
+        if number(usage, "cost") is .Some(cost) { r.cost = .Some(cost) }
         r.prompt_tokens = count(usage, "prompt_tokens") ?? r.prompt_tokens
         r.total_tokens = count(usage, "total_tokens") ?? r.total_tokens
     }
@@ -768,11 +771,21 @@ priv fn parse_plain_models(body: str, s: Server) -> Vec<ModelInfo> fails { std.j
         if s.id == "openai" && !id.starts_with("gpt-4o") { context = std.num.max<u64>(context, 200_000) }
         let stated: Option<Option<Vec<str>>> = try { stated_efforts(item, s)? }
         let efforts = (stated ?? .None) ?? guessed_efforts(id, s)
-        dated.push((count(item, "created") ?? 0u64, ModelInfo { id: id.clone(), name: id, input: 0.0, output: 0.0, context, priced: false, efforts }))
+        let m = ModelInfo { id: id.clone(), name: id, input: 0.0, output: 0.0, context, priced: false, efforts }
+        if s.id == "anthropic" { m.price_by(prices_of(m.id)) }
+        dated.push((count(item, "created") ?? 0u64, move m))
     }
     if s.needs_key() { dated.sort_by { a, b => b.0.cmp(a.0) } }
     for (_, m) in dated { models.push(m.clone()) }
     models
+}
+
+priv fn ModelInfo.price_by(mut m: ModelInfo, all: Vec<Price>) {
+    if all.len() == 0u64 { return }
+    m.priced = true
+    m.input = all[0u64].input
+    m.output = all[0u64].output
+    if all.len() > 1u64 { m.long = all[0u64].upto; m.long_input = all[1u64].input; m.long_output = all[1u64].output }
 }
 
 /// The lists of some services also have models for images, voice and other things.

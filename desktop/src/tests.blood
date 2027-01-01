@@ -143,6 +143,23 @@ test "the effort: only the levels of this model, and the list closes with anythi
     assert s.tabs[0].outbox == order("/effort default") && is_blank(s.tabs[0])
 }
 
+test "the cost says when it is an estimate, also aloud" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a\",\"cost\":0.0123,\"priced\":true}")
+    assert cost_of(s.tabs[0].status) == ("$$0.0123", "Cost: $$0.0123")
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a\",\"cost\":0.0123,\"priced\":true,\"estimated\":true}")
+    assert cost_of(s.tabs[0].status) == ("~$$0.0123", "Estimated cost: $$0.0123")
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a\",\"cost\":1.5,\"priced\":true,\"estimated\":true,\"partial\":true}")
+    assert cost_of(s.tabs[0].status) == ("at least ~$$1.50", "Estimated cost: at least $$1.50")
+    assert cost_of(Status {}) == ("$$0.00", "Cost: $$0.00")
+}
+
+test "the price of a model, with its second one" {
+    let .Some((all, _)) = read_models("{\"is\":\"models\",\"models\":[{\"id\":\"a\",\"input\":2.0,\"output\":10.0,\"priced\":true},{\"id\":\"b\",\"input\":0.1,\"output\":0.5,\"priced\":true,\"long\":100000,\"long_input\":0.5,\"long_output\":2.5,\"context\":200000},{\"id\":\"c\"}]}") else { assert false; return }
+    assert price_of(all[0]) == "$$2.00 in, $$10.00 out per million tokens" && price_of(all[2]) == "Price not known"
+    assert price_of(all[1]) == "$$0.10 in, $$0.50 out per million tokens, or $$0.50 in and $$2.50 out in requests over 100k. Context: 200k tokens"
+}
+
 test "a permission is for this session or for all of them, and waits for its turn" {
     let s = ready()
     let _ = open_tab(mut s, "openrouter")

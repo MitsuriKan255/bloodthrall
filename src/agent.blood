@@ -56,7 +56,7 @@ pub fn Worker.status(w: Worker) -> Status needs { std.sys.Fs } {
         model: if w.chat.model.len() > 0 { w.chat.model.clone() } else { "no model yet" },
         effort: w.chat.effort.clone(),
         project: w.desk.project.clone(), cost: w.chat.cost, tokens: w.chat.tokens,
-        priced: w.server.openrouter, learn: w.desk.learn, plan: w.desk.plan, run: way_to_run(w.desk), blood: installed_blood(w.desk.home),
+        priced: w.shows_cost(), estimated: w.chat.estimated, partial: w.chat.partial, learn: w.desk.learn, plan: w.desk.plan, run: way_to_run(w.desk), blood: installed_blood(w.desk.home),
         id: w.chat.id.clone(), title: w.chat.title.clone(), edits_ok: w.desk.edits_ok, runs_ok: w.desk.runs_ok, deletes_ok: w.desk.deletes_ok,
     }
 }
@@ -156,12 +156,49 @@ priv fn Worker.body(w: Worker, with_tools: bool) -> str needs { std.sys.Fs } {
 }
 
 priv fn Worker.ask_model(mut w: Worker, with_tools: bool) -> Reply needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped } {
-    let r = Brain.complete(w.body(with_tools))?
-    w.chat.cost += r.cost
+    let lost: Vec<Usage> = []
+    let r = try { Brain.complete(w.body(with_tools), mut lost)? } catch {
+        ApiError { text } => { w.add_lost(lost); fail ApiError { text } },
+        Stopped {} => { w.add_lost(lost); fail Stopped {} },
+    }
+    w.add_lost(lost)
+    w.add_cost(r)
     if r.total_tokens > 0 { w.chat.tokens = r.total_tokens }
     if w.server.local && !w.measured { w.measure()? }
     Front.tell(.Status { status: w.status() })
     r
+}
+
+/// A model on this network costs nothing.
+priv fn Worker.is_free(w: Worker) -> bool { w.server.local && !w.server.openrouter }
+
+/// Adds what a request cost. What is not known is noted, so that the total never looks complete.
+priv fn Worker.add_cost(mut w: Worker, r: Reply) {
+    if w.is_free() { return }
+    // What any other server calls `cost` may not be dollars.
+    if w.server.openrouter && r.cost is .Some(dollars) { w.chat.cost += dollars; return }
+    w.add_estimate(r.usage)
+    // The output is only counted at the end, and this reply was cut before.
+    if r.total_tokens == 0 { w.chat.partial = true }
+}
+
+/// The same for the attempts that ended without a reply.
+priv fn Worker.add_lost(mut w: Worker, lost: Vec<Usage>) {
+    if w.is_free() { return }
+    for u in lost { w.add_estimate(u); w.chat.partial = true }
+}
+
+priv fn Worker.add_estimate(mut w: Worker, u: Usage) {
+    let known: Option<f64> = if w.server.id == "anthropic" && u.sent() > 0 { estimate(w.chat.model, u) } else { .None }
+    if known is .Some(dollars) { w.chat.cost += dollars; w.chat.estimated = true } else { w.chat.partial = true }
+}
+
+priv fn Worker.lacks_price(w: Worker) -> bool { w.server.id == "anthropic" && w.chat.model.len() > 0 && prices_of(w.chat.model).len() == 0 }
+
+/// Whether there is a cost to show, and not only what is missing from it.
+priv fn Worker.shows_cost(w: Worker) -> bool {
+    if w.chat.cost > 0.0 { return true }
+    !w.chat.partial && (w.server.openrouter || (w.server.id == "anthropic" && !w.lacks_price()))
 }
 
 /// Whether the next request would fill the context, or cost too much.
@@ -342,7 +379,10 @@ pub fn price(dollars: f64) -> str {
     s
 }
 
-priv fn prices(m: ModelInfo) -> str { "${price(m.input)} in, ${price(m.output)} out per million tokens" }
+priv fn prices(m: ModelInfo) -> str {
+    let more = if m.long > 0 { ", or ${price(m.long_input)} in and ${price(m.long_output)} out in requests over ${m.long / 1000}k" } else { "" }
+    "${price(m.input)} in, ${price(m.output)} out per million tokens${more}"
+}
 
 priv fn Worker.pick_model(mut w: Worker, query: str) needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped, std.sys.IoError } {
     if query.len() == 0 {
@@ -435,6 +475,7 @@ priv fn Worker.show_models(w: Worker, all: Vec<ModelInfo>) needs { Front } {
     for i in 0..std.num.min<u64>(all.len(), 30) {
         list.push("\n${if all[i].id == w.chat.model { "›" } else { " " }} ${all[i].id}")
         if all[i].context > 0 { list.push("  (${all[i].context / 1000}k tokens)") }
+        if all[i].priced { list.push("\n    ${prices(all[i])}") }
     }
     if all.len() > 30 { list.push("\n…and ${all.len() - 30} more.") }
     say(.Note, move list)
@@ -445,7 +486,7 @@ priv fn Worker.list_models(w: Worker) needs { Brain, Front } fails { ApiError, S
     say(.Note, "Type /model and a name to use one. It must be able to use tools. If the server does not report its context, add the tokens: /model name 65536.")
 }
 
-/// `/model` with a server that has no prices and may not even have a list: `name` or `name tokens`.
+/// `/model` with a server other than OpenRouter, which may not even have a list: `name` or `name tokens`.
 priv fn Worker.pick_plain_model(mut w: Worker, query: str) needs { Brain, Front, std.sys.Fs } fails { Stopped, std.sys.IoError } {
     let words = query.split(" ")
     let tokens = if words.len() == 2 { std.text.parse_u64(words[1]) ?? 0 } else { 0 }
@@ -655,7 +696,22 @@ priv fn Worker.undo_last(mut w: Worker) needs { Front, std.sys.Fs } {
     say(.Note, "Restored: ${list}")
 }
 
+/// What was spent, with four decimals while it is less than a dollar.
+pub fn spent(dollars: f64) -> str {
+    let s = "$$"
+    std.text.push_f64(mut s, dollars, if dollars < 1.0 && dollars != 0.0 { 4 } else { 2 })
+    s
+}
+
 priv fn Worker.cost(w: Worker) needs { Front } {
-    let cost = if w.server.openrouter { price(w.chat.cost) } else if w.server.local { "free, on ${w.server.name}" } else { "not reported by ${w.server.name}" }
-    say(.Note, "This conversation: ${cost}\nLast request: ${w.chat.tokens} tokens\nModel: ${w.chat.model}")
+    let c = w.chat
+    let cost = if w.shows_cost() { "${if c.partial { "at least " } else { "" }}${spent(c.cost)}${if c.estimated { ", estimated" } else { "" }}" }
+        else if w.is_free() && !c.partial { "free, on ${w.server.name}" }
+        else if w.server.local || w.server.openrouter || w.server.id == "anthropic" { "not known" }
+        else { "not reported by ${w.server.name}" }
+    let notes = ""
+    if c.estimated { notes.push("\nIt uses Anthropic's prices as of ${PRICES_DATE}. The valid amount is the one Anthropic bills.") }
+    if w.lacks_price() { notes.push("\nBloodthrall does not have the price of ${c.model}.") }
+    if c.partial && w.shows_cost() { notes.push("\nThe cost of some requests is not known, or only in part.") }
+    say(.Note, "This conversation: ${cost}${notes}\nLast request: ${c.tokens} tokens\nModel: ${c.model}")
 }

@@ -193,7 +193,7 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
         0 => {
             setting(mut v, skin, 0, "Open the last session at start", "Otherwise it starts with a new one", Side.Switch { on: s.prefs.last, msg: .Pref { which: 0 } })
             setting(mut v, skin, 1, "Learning mode", "Explains each change and each compiler error in this session", Side.Switch { on: learn, msg: .Learn })
-            setting(mut v, skin, 2, "Show the cost of each session", "", Side.Switch { on: s.prefs.cost, msg: .Pref { which: 1 } })
+            setting(mut v, skin, 2, "Show the cost of each session", "With Anthropic it is an estimate, marked with ~. The valid amount is the one Anthropic bills", Side.Switch { on: s.prefs.cost, msg: .Pref { which: 1 } })
             heading(mut v, skin, "h2", "Work folder", false)
             setting(mut v, skin, 10, "Projects", skin.fit(s.setup.folder, 530.0, 12.5), Side.Button { text: "Change", msg: .PickFolder })
             setting(mut v, skin, 11, "Show in $FILES", "", Side.Button { text: "Show", msg: .Reveal { path: s.setup.folder.clone() } })

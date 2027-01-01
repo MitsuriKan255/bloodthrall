@@ -141,7 +141,8 @@ fn matches(words: Vec<str>, text: str) -> bool {
 }
 fn price_of(m: Model) -> str {
     let room = if m.context > 0 { ". Context: ${m.context / 1000}k tokens" } else { "" }
-    let price = if !m.priced { "Price not published" } else if m.input == 0.0 && m.output == 0.0 { "Free" } else { "${money(m.input)} in, ${money(m.output)} out per million tokens" }
+    let more = if m.long > 0 { ", or ${money(m.long_input)} in and ${money(m.long_output)} out in requests over ${m.long / 1000}k" } else { "" }
+    let price = if !m.priced { "Price not known" } else if m.input == 0.0 && m.output == 0.0 { "Free" } else { "${money(m.input)} in, ${money(m.output)} out per million tokens$more" }
     "$price$room"
 }
 

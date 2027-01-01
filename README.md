@@ -65,7 +65,7 @@ The <code>bloodthrall</code> command, for working entirely in the terminal.<br><
 <tr><td><b>Optional skills</b></td><td>Eight sets of instructions, such as writing the tests first or building web servers and programs with windows. They are included, off at first, and turned on with one click or one key.</td></tr>
 <tr><td><b>Sandboxed execution</b></td><td>Runs in a sandbox, on macOS and on Linux, that restricts writing to the work folder, the application's own data and the lock files of Blood.</td></tr>
 <tr><td><b>Protected credentials</b></td><td>Stores API keys in the macOS Keychain or in the keyring of the Linux desktop, never in files or environment variables. Each key is sent only to the provider it belongs to.</td></tr>
-<tr><td><b>Model choice</b></td><td>Uses OpenRouter, a key of Anthropic, OpenAI, Google Gemini or nine other providers, a local model without a key or cost, or any OpenAI-compatible API. <code>/model</code> switches models, and Desktop can change to a model of another provider in the same conversation. With OpenRouter, it displays the cost of the conversation and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
+<tr><td><b>Model choice</b></td><td>Uses OpenRouter, a key of Anthropic, OpenAI, Google Gemini or nine other providers, a local model without a key or cost, or any OpenAI-compatible API. <code>/model</code> switches models, and Desktop can change to a model of another provider in the same conversation. It displays the cost of the conversation with OpenRouter, and an estimate with Anthropic. With OpenRouter, it requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
 <tr><td><b>Version migration</b></td><td><code>/migrate</code> moves a project to the installed version of Blood. Blood's own conversion tool makes the mechanical changes, and the model only corrects what still fails.</td></tr>
 <tr><td><b>Learning mode</b></td><td><code>/learn</code> explains each change, each compiler error and each language concept as it appears, for users who are learning Blood.</td></tr>
 <tr><td><b>Saved sessions</b></td><td>Stores conversations locally, to be resumed with <code>/resume</code> or <code>bloodthrall --continue</code>.</td></tr>
@@ -310,7 +310,7 @@ They work in both, except `/help` and `/exit`, which are only for the CLI. In De
 | `/learn [topic]` | Turn learning mode on or off, or request a lesson on a topic |
 | `/migrate [version]` | Move the current project to the installed version of Blood |
 | `/undo` | Revert the file changes of the last request |
-| `/cost` | Show the cost of the session |
+| `/cost` | Show the cost of the session, exact or estimated |
 | `/exit`, `/quit` | Close Bloodthrall |
 
 ### Keyboard in the CLI
@@ -366,7 +366,14 @@ When a conversation continues with a model of another provider, that provider re
 | LM Studio | `bloodthrall provider lmstudio` | Not needed | None |
 | Other | `bloodthrall provider https://api.example.com/v1` | If the service requires it | Rates of the service |
 
-An API key is billed by its provider and is separate from subscriptions such as Claude or ChatGPT. Bloodthrall displays costs only with OpenRouter.
+An API key is billed by its provider and is separate from subscriptions such as Claude or ChatGPT.
+
+Bloodthrall displays the cost of a conversation with two of them:
+
+- **OpenRouter** reports the exact cost of each request.
+- **Anthropic** reports only the tokens. Bloodthrall estimates the cost from them and from its own table of [Anthropic's prices](https://platform.claude.com/docs/en/about-claude/pricing), as of 2 January 2027, including the separate prices of the cache. An estimate is marked with `~`. It does not include taxes, discounts or surcharges, and the valid amount is the one Anthropic bills.
+
+With the other providers, and with a Claude model that is not in the table, the cost is not known. When the cost of some requests is missing, the total says `at least`. This also happens when a request is stopped or cut halfway: with Anthropic, what the model had read is counted, but not what it had written. Conversations with a paid provider other than OpenRouter that were saved by version 0.5.0 or earlier have no cost for those requests.
 
 Anthropic is used through its Messages API and OpenAI through its Responses API. The others use the Chat Completions format.
 

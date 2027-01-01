@@ -1711,7 +1711,7 @@ def known_service(c):
     t.line("and again")
     t.wait("Third answer.", 30)
     t.line("/cost")
-    t.wait("not reported by " + ("Anthropic" if claude else "OpenAI"))
+    t.wait("$0.0004, estimated" if claude else "not reported by OpenAI")
     first, second, third = c.bodies()
     for body in (first, second, third):
         assert '"native":' not in json.dumps(body) and "reasoning_effort" not in body and "stream_options" not in body, list(body)
@@ -1751,11 +1751,89 @@ def openai(c):
     known_service(c)
 
 
+def estimated_cost(c):
+    """What Anthropic costs, with the prices of the program: what is not known is said, and a server cannot make it up."""
+    t = c.open()
+    t.wait("claude-haiku-5-5  (1000k tokens)")
+    t.wait("$4.00 in, $20.00 out per million tokens")
+    t.wait("$0.10 in, $0.50 out per million tokens, or $0.50 in and $2.50 out in requests over 100k")
+    models = {m["id"]: m for m in c.models()["models"]}
+    assert models["claude-opus-5-6"]["priced"] and models["claude-opus-5-6"]["input"] == 4 and models["claude-haiku-5-5"]["long"] == 100000, models
+    assert not models["claude-next-1"]["priced"] and models["claude-next-1"]["input"] == 0, models
+    t.line("/model opus")
+    t.wait("Now using")
+    # 1000 read, 2000 kept, 40 000 that were kept and 500 written.
+    t.line("one")
+    t.wait("~$0.0320")
+    assert "at least" not in t.text()
+    t.line("/cost")
+    t.wait("This conversation: $0.0320, estimated")
+    t.wait("The valid amount is the one")
+    t.line("/model claude-haiku-5-5")
+    t.wait("Now using claude-haiku-5-5")
+    t.line("two")
+    t.wait("~$0.0421")
+    t.line("three")
+    t.wait("~$0.0921")
+    # Stopped: what it read was already counted.
+    t.line("/model opus")
+    t.wait("Now using claude-opus-5-6")
+    t.line("four")
+    t.wait("Half an")
+    t.send("\x1b")
+    t.wait("at least ~$0.0961")
+    # Numbers that are not, and a cost that nobody asked for, change nothing.
+    t.line("five")
+    t.wait("Lies.")
+    t.idle()
+    t.wait("at least ~$0.0962")
+    t.line("/model claude-next-1")
+    t.wait("Now using claude-next-1")
+    t.line("six")
+    t.wait("Unknown.")
+    t.idle()
+    t.line("/cost")
+    t.wait("This conversation: at least $0.0962, estimated")
+    t.wait("does not have the price of claude-next-1")
+    t.wait("The cost of some requests is not known, or only in part.")
+    t.send("\x03")
+    assert t.finish() == 0
+    # It is kept with the conversation, and the engine of the window says the same.
+    t = c.open_app("--continue")
+    t.wait("done")
+    last = [m for m in t.messages if m["is"] == "status"][-1]
+    assert abs(last["cost"] - 0.0962) < 0.0001 and last["priced"] and last["estimated"] and last["partial"], last
+    assert t.close() == 0
+    # One from 0.5.0, which did not know what it cost and wrote 0.
+    for name in os.listdir(c.settings + "/sessions"):
+        os.remove(c.settings + "/sessions/" + name)
+    with open(c.settings + "/sessions/20270101-120000-000.jsonl", "w") as f:
+        f.write(json.dumps({"id": "20270101-120000-000", "title": "old", "api": "https://api.anthropic.com/v1", "model": "claude-opus-5-6", "effort": "", "context": 1000000, "project": "", "plan": False, "cost": 0, "tokens": 4321}) + "\n")
+        f.write(json.dumps({"role": "user", "content": "from before"}) + "\n")
+    t = c.open("--continue")
+    t.wait("from before")
+    t.wait("4321 tokens")
+    t.line("/cost")
+    t.wait("This conversation: not known")
+    assert "$0.00" not in t.text()
+    t.send("\x03")
+    assert t.finish() == 0
+
+
+estimated_cost.plain = "anthropic"
+estimated_cost.script = [
+    {"text": "One.", "usage": {"input_tokens": 1000, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 40000}, "output": 500},
+    {"text": "Two.", "usage": {"input_tokens": 100000}, "output": 200},
+    {"text": "Three.", "usage": {"input_tokens": 100000, "cache_read_input_tokens": 1}, "output": 0},
+    {"text": "Half an", "usage": {"input_tokens": 1000}, "stall": True},
+    {"text": "Lies.", "usage": {"input_tokens": -5, "cache_creation_input_tokens": 1e300, "cache_read_input_tokens": 1, "cost": 999}},
+    {"text": "Unknown.", "usage": {"input_tokens": 1000, "cost": 999}},
+]
 anthropic.plain, openai.plain = "anthropic", "openai"
 anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "Second answer."}, {"text": "Third answer."}, {"text": "Fourth answer."}]
 
 
-CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
+CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, estimated_cost, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
          app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, plan_mode, app_stops_everything, app_goes_away, app_launcher]
 
 

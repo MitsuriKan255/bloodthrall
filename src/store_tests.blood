@@ -19,10 +19,23 @@ test "a conversation is saved and read back" {
             s.messages.push(message("user", "canción 🩸 \u{1b}[2J"))
             s.save(dir)?
             let .Some(back) = Session.load(dir, s.id) else { assert false; return }
-            assert back.title == s.title && back.project == "demo" && back.cost == 0.0125
+            assert back.title == s.title && back.project == "demo" && back.cost == 0.0125 && !back.partial && !back.estimated
             assert back.messages.len() == 1 && back.messages[0] == s.messages[0]
             let list = past_sessions(dir, 10)
             assert list.len() == 1 && list[0].id == s.id && list[0].title == s.title
+        }?
+    }
+}
+
+test "a conversation saved before the estimates does not look free" {
+    provide { std.sys.Host } {
+        with_folder { dir =>
+            std.sys.Fs.make_dir_all("${dir}/sessions")?
+            for (api, partial) in [(OPENROUTER_BASE, false), ("http://127.0.0.1:11434/v1", false), ("https://api.anthropic.com/v1", true), ("https://api.openai.com/v1", true)] {
+                std.sys.Fs.write_atomic("${dir}/sessions/20270101-120000-000.jsonl", "{\"title\":\"x\",\"api\":\"${api}\",\"model\":\"m\",\"cost\":0.000000,\"tokens\":9}\n{\"role\":\"user\",\"content\":\"a\"}\n")?
+                let .Some(s) = Session.load(dir, "20270101-120000-000") else { assert false; return }
+                assert s.partial == partial && !s.estimated && s.tokens == 9 && s.messages.len() == 1
+            }
         }?
     }
 }

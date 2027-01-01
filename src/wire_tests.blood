@@ -61,6 +61,22 @@ test "a reply of Anthropic, and how it goes back" {
     assert !plain.contains("s1g") && !plain.contains("native") && plain.contains("read_file") && weight(m) < m.len() && weight(plain) == plain.len()
 }
 
+test "what a reply of Anthropic took, without counting twice" {
+    let claude = known_server("anthropic")
+    let start = r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":1}}}"#
+    let end = r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}"#
+    let r = streamed([start.clone(), end.clone()], claude)?
+    assert r.usage == Usage { input: 10, write: 5, read: 100, output: 7 } && r.cost is .None
+    // The last event has the totals again, and may correct them.
+    let whole = streamed([start.clone(), r#"{"type":"message_delta","delta":{},"usage":{"input_tokens":12,"cache_creation_input_tokens":0,"cache_read_input_tokens":105,"output_tokens":3}}"#, end], claude)?
+    assert whole.usage == Usage { input: 12, write: 0, read: 105, output: 7 } && whole.prompt_tokens == 117 && whole.total_tokens == 124
+    // Cut before the end, and nonsense.
+    let cut = streamed([start], claude)?
+    assert cut.usage.sent() == 115 && cut.total_tokens == 0
+    let odd = streamed([r#"{"type":"message_start","message":{"usage":{"input_tokens":-5,"cache_creation_input_tokens":1e300,"cache_read_input_tokens":{},"cost":9}}}"#], claude)?
+    assert odd.usage == Usage {} && odd.cost is .None
+}
+
 test "half a reply of Anthropic goes back as plain text" {
     let claude = known_server("anthropic")
     let start = r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"a","signature":"s"}}"#

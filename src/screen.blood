@@ -459,7 +459,7 @@ priv fn cut_to(text: str, cols: u64) -> str {
 
 /// Right side of the status bar: the longest version that leaves `room`.
 priv fn status_right(s: Status, room: u64) -> str {
-    let cost = if s.priced { "$$" } else { "${s.tokens} tokens" }
+    let cost = if s.priced { "${if s.partial { "at least " } else { "" }}${if s.estimated { "~" } else { "" }}$$" } else { "${s.tokens} tokens" }
     if s.priced { std.text.push_f64(mut cost, s.cost, 4) }
     if s.learn { cost = "learning · ${cost}" }
     let tries: Vec<str> = ["${cost} · /help", cost.clone(), ""]
@@ -626,7 +626,7 @@ pub fn receive(mut a: App, move m: Msg) -> tui.Action {
             a.up = 0
         },
         .Status { status } => {
-            a.status = Status { model: one_line(status.model), effort: status.effort.clone(), project: one_line(status.project), cost: status.cost, tokens: status.tokens, priced: status.priced, learn: status.learn, plan: status.plan, blood: one_line(status.blood) }
+            a.status = Status { model: one_line(status.model), effort: status.effort.clone(), project: one_line(status.project), cost: status.cost, tokens: status.tokens, priced: status.priced, estimated: status.estimated, partial: status.partial, learn: status.learn, plan: status.plan, blood: one_line(status.blood) }
         },
         .Replace { entries } => {
             a.blocks.clear()
