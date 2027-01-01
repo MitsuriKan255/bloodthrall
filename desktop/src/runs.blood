@@ -1,0 +1,145 @@
+/// The program of a project, run with the launcher in the same sandbox, and what it prints.
+namespace desktop
+
+/// A program that was started from a tab. The window opens it while it is not `over`.
+pub struct Run {
+    pub id: u64,
+    pub project: str,
+    /// It is only being opened in the terminal of the system.
+    pub terminal: bool = false,
+    /// The end of what it printed, ready to be drawn.
+    pub text: str = "",
+    /// There was more before `text`.
+    pub cut: bool = false,
+    /// Inside an escape sequence, and which kind: 1 just begun, 2 a control one, 3 one with text, 4 near its end.
+    pub escape: u8 = 0,
+    /// A return came, and it is not known yet whether the line goes on.
+    pub back: bool = false,
+    pub stopping: bool = false,
+    pub over: bool = false,
+    /// How it ended, and whether that is a failure.
+    pub end: str = "",
+    pub bad: bool = false,
+}
+
+const KEPT: u64 = 60_000
+
+/// What is kept in view of a program: plain text, without what moves a terminal or hides something.
+fn Run.print(mut r: Run, text: str) {
+    for c in text.chars() {
+        if r.escape > 0 {
+            r.escape = match r.escape {
+                1 => if c == '[' { 2 } else if c == ']' || c == 'P' || c == '_' || c == '^' || c == 'X' { 3 } else if c >= ' ' && c <= '/' { 1 } else { 0 },
+                2 => if c >= '@' && c <= '~' { 0 } else { 2 },
+                _ => if c == '\x07' || (r.escape == 4 && c == '\\') { 0 } else if c == '\x1b' { 4 } else { 3 },
+            }
+            continue
+        }
+        if c == '\x1b' { r.escape = 1; continue }
+        if c == '\r' { r.back = true; continue }
+        // A counter that writes over its own line.
+        if r.back && c != '\n' { let at = r.text.rfind("\n") ?? r.text.len(); r.text = r.text[0..if at < r.text.len() { at + 1 } else { 0 }].clone() }
+        r.back = false
+        if c == '\t' { r.text.push("    "); continue }
+        if c != '\n' && hides(c) { continue }
+        r.text.push_char(c)
+    }
+    if r.text.len() > KEPT {
+        let from = r.text.len() - KEPT * 2 / 3
+        while from < r.text.len() && !r.text.is_char_boundary(from) { from += 1 }
+        // From the start of a line, if there is one.
+        let rest = r.text[from..r.text.len()].clone()
+        let at = rest.find("\n") ?? rest.len()
+        r.text = rest[if at < rest.len() { at + 1 } else { 0 }..rest.len()].clone()
+        r.cut = true
+    }
+}
+/// Controls, and what changes the order of the letters or is not seen.
+fn hides(c: std.text.Char) -> bool {
+    let n: u32 = c
+    n < 0x20 || (n >= 0x7f && n < 0xa0) || (n >= 0x200b && n <= 0x200f) || (n >= 0x2028 && n <= 0x202e) || (n >= 0x2060 && n <= 0x206f) || n == 0xfeff
+}
+
+fn run_place(s: State, id: u64) -> Option<u64> { s.tabs.find_index { t => match t.run { .Some(r) => r.id == id, .None => false } } }
+/// Whether this program has to be open.
+pub fn runs_on(s: State, id: u64) -> bool { s.tabs.any { t => match t.run { .Some(r) => r.id == id && !r.over && !r.stopping, .None => false } } }
+pub fn is_running(t: Tab) -> bool { match t.run { .Some(r) => !r.over, .None => false } }
+
+/// Starts the project of this tab. One that was running is stopped.
+fn run_project(mut s: State, at: u64, terminal: bool) {
+    if at >= s.tabs.len() { return }
+    let again = match s.tabs[at].run { .Some(r) => r.project.clone(), .None => "" }
+    let now = s.tabs[at].status.project.clone()
+    let project = if now.len() > 0 { now } else { again }
+    if project.len() == 0 || s.tabs[at].status.run == "" { return }
+    s.next += 1
+    s.tabs[at].run = .Some(Run { id: s.next, project: move project, terminal })
+}
+
+/// Something that a program printed.
+pub fn printed(mut s: State, id: u64, text: str) {
+    let .Some(at) = run_place(s, id) else { return }
+    let now = std.mem.take(mut s.tabs[at].run)
+    s.tabs[at].run = match move now { .Some(r) => { r.print(text); .Some(move r) }, .None => .None }
+}
+pub fn stop_run(mut t: Tab) {
+    let now = std.mem.take(mut t.run)
+    t.run = match move now { .Some(r) => { if !r.over { r.stopping = true }; .Some(move r) }, .None => .None }
+}
+
+/// A program ended, was stopped or could not be opened. `code` is the one it ended with.
+pub fn run_ended(mut s: State, id: u64, code: Option<u8>) {
+    let .Some(at) = run_place(s, id) else { return }
+    let now = std.mem.take(mut s.tabs[at].run)
+    if move now is .Some(r) {
+        // The terminal is in front now: there is nothing more to say here.
+        if r.terminal && code == .Some(0) { return }
+        r.over = true
+        r.bad = !r.stopping && code != .Some(0)
+        r.end = if r.stopping { "Stopped" } else { match code { .Some(n) => if r.terminal { "Terminal did not open" } else { "Ended with code $n" }, .None => "Ended by the system" } }
+        s.tabs[at].run = .Some(move r)
+    }
+}
+
+/// What to type in a terminal to run a project. Its name is only a name, whatever it has inside.
+pub fn run_command(project: str) -> str {
+    let plain = project.len() > 0 && !project.starts_with("-") && !std.bytes.of_str(project).any { b => !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.') }
+    "bloodthrall run ${if plain { project.clone() } else { "-- '${project.replace("'", "'\\''")}'" }}"
+}
+
+/// What Copy takes from the panel.
+pub const OUTPUT: u64 = 2_000_000
+
+const OUTPUT_TALL: f32 = 236.0
+/// Under the conversation: what the program prints, and how it is doing.
+fn output(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, r: Run) {
+    let st = v.style(ui.Style { bg: .Some(rgb(skin.panel)) })
+    let tall = std.num.min<f32>(OUTPUT_TALL, v.height() * 0.4)
+    let copied = match s.copied { .Some(c) => c == (t.key, OUTPUT, 0), .None => false }
+    v.col("output", ui.Box { h: .Fixed { pt: tall }, style: st }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: 40.0 }, gap: 6.0, align: .Center, pad: space(18.0, 0.0, 12.0, 0.0) }) { mut v =>
+            let n = ink(mut v, skin, skin.strong, skin.font(13.0)); v.text("n", skin.fit(r.project, 220.0, 13.0), n)
+            v.spacer("g", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            if r.over && r.bad { symbol(mut v, skin, "i", "xmark", 10.0, skin.bad) }
+            let how = ink(mut v, skin, if r.bad { skin.bad_soft } else { skin.soft }, skin.font(12.5)); v.text("how", if r.over { r.end.clone() } else if r.terminal { "Opening Terminal…" } else if r.stopping { "Stopping…" } else { "Running" }, how)
+            v.spacer("f", .Fill, .Fixed { pt: 1.0 })
+            if r.terminal { copy_word(mut v, skin, "copy", "Copy command", copied, .CopyRun, 12.5) }
+            else if r.text.len() > 0 { copy_word(mut v, skin, "copy", "Copy output", copied, .CopyRun, 12.5) }
+            if t.status.run.len() > 0 && !r.terminal { word(mut v, skin, "terminal", "Open in Terminal", 12.5, skin.dim, .RunProject { terminal: true }) }
+            if r.over {
+                if t.status.run.len() > 0 { word(mut v, skin, "again", "Run again", 12.5, skin.bone, .RunProject { terminal: r.terminal }) }
+                let x = v.style(ui.Style { hover_bg: .Some(rgb(skin.over)), radius: 5.0 * skin.corner })
+                v.row("x", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: x }) { mut v => v.on_click(.HideRun); symbol(mut v, skin, "i", "xmark", 9.0, skin.dim) }
+            } else { press(mut v, skin, "stop", "Stop", "", .Plain, .StopRun) }
+        }
+        line(mut v, skin, "l", false)
+        v.scroll("out", ui.Box { h: .Fill, pad: space(18.0, 10.0, 18.0, 12.0) }) { mut v =>
+            if r.cut { let d = ink(mut v, skin, skin.dim, skin.font(12.0)); v.text("cut", "Only the end of the output is kept.", d) }
+            if r.text.len() > 0 {
+                let c = ink(mut v, skin, skin.bone, skin.font(12.5 * skin.code, MONO, 18.5 * skin.code)); v.text_box("t", r.text.trim_end(), .Fill, .Hug, c)
+            } else if !r.terminal {
+                let d = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text("none", if r.over { "It printed nothing." } else { "Nothing printed yet." }, d)
+            }
+        }
+    }
+}

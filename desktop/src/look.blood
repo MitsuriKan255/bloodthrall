@@ -90,14 +90,14 @@ fn word(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, size: f32, c: u32
 }
 
 /// A word that copies something, and says for a moment that it did.
-fn copy_word(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, done: bool, move msg: Msg) {
-    if !done { word(mut v, skin, key, label, 11.5, skin.dim, move msg); return }
+fn copy_word(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, done: bool, move msg: Msg, size: f32 = 11.5) {
+    if !done { word(mut v, skin, key, label, size, skin.dim, move msg); return }
     // The mark comes up into its place.
     let st = v.style(ui.Style { fade_enter: true, enter_dy: 4.0 })
     v.row("$key-done", ui.Box { w: .Hug, gap: 1.0, align: .Center, pad: ui.Insets.xy(6.0, 3.0), style: st }) { mut v =>
         v.on_click(move msg)
         symbol(mut v, skin, "i", "checkmark", 10.0, skin.good)
-        let t = ink(mut v, skin, skin.bone, skin.font(11.5)); v.text("t", "Copied", t)
+        let t = ink(mut v, skin, skin.bone, skin.font(size)); v.text("t", "Copied", t)
     }
 }
 

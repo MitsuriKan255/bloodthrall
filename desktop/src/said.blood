@@ -17,6 +17,10 @@ pub struct Status {
     pub cost: f64 = 0.0,
     pub priced: bool = false,
     pub learn: bool = false,
+    /// Plan mode: nothing is changed or run.
+    pub plan: bool = false,
+    /// How the project is run: `panel`, `terminal`, or empty if it has no program.
+    pub run: str = "",
     pub blood: str = "",
     pub edits_ok: bool = false,
     pub runs_ok: bool = false,
@@ -24,7 +28,8 @@ pub struct Status {
 }
 
 pub struct Past { pub id: str, pub title: str, pub project: str }
-pub struct Skill { pub name: str, pub about: str }
+/// `source` is where an optional one comes from.
+pub struct Skill { pub name: str, pub about: str, pub optional: bool = false, pub on: bool = true, pub source: str = "" }
 pub struct Lists { pub folder: str = "", pub sessions: Vec<Past> = [], pub projects: Vec<str> = [], pub skills: Vec<Skill> = [] }
 pub struct Model { pub id: str, pub name: str, pub input: f64, pub output: f64, pub context: u64, pub priced: bool, pub efforts: Vec<str> = [], pub usual: str = "" }
 
@@ -62,7 +67,7 @@ priv fn read_line(line: str) -> Option<Said> fails { std.json.Bad } {
         "ask" => .Some(.Ask { ask: Ask { id: c.u64_or("id", 0)?, title: c.str_or("title", "")?, detail: c.str_or("detail", "")?, session: c.bool_or("session", false)? } }),
         "status" => .Some(.Status { status: Status {
             id: c.str_or("id", "")?, title: c.str_or("title", "")?, model: c.str_or("model", "")?, effort: c.str_or("effort", "")?, project: c.str_or("project", "")?,
-            cost: c.f64_or("cost", 0.0)?, priced: c.bool_or("priced", false)?, learn: c.bool_or("learn", false)?,
+            cost: c.f64_or("cost", 0.0)?, priced: c.bool_or("priced", false)?, learn: c.bool_or("learn", false)?, plan: c.bool_or("plan", false)?, run: c.str_or("run", "")?,
             blood: c.str_or("blood", "")?, edits_ok: c.bool_or("edits_ok", false)?, runs_ok: c.bool_or("runs_ok", false)?, deletes_ok: c.bool_or("deletes_ok", false)?,
         } }),
         "replace" => {
@@ -88,7 +93,7 @@ priv fn read_line(line: str) -> Option<Said> fails { std.json.Bad } {
             }
             if c.opt_field("skills")? is .Some(found) {
                 let list = found
-                while list.next_elem()? is .Some(e) { l.skills.push(Skill { name: e.str_or("name", "")?, about: e.str_or("about", "")? }) }
+                while list.next_elem()? is .Some(e) { l.skills.push(Skill { name: e.str_or("name", "")?, about: e.str_or("about", "")?, optional: e.bool_or("optional", false)?, on: e.bool_or("on", true)?, source: e.str_or("source", "")? }) }
             }
             .Some(.Lists { lists: move l })
         },
@@ -117,5 +122,6 @@ pub fn read_models(line: str) -> Option<(Vec<Model>, str)> {
     }
 }
 
+pub fn turn(skill: str, on: bool) -> str { "{\"do\":\"skill\",\"name\":${std.json.encode(skill)},\"on\":${on}}\n" }
 pub fn order(text: str) -> str { "{\"do\":\"send\",\"text\":${std.json.encode(text)}}\n" }
 pub fn reply_to(id: u64, answer: str) -> str { "{\"do\":\"answer\",\"id\":${id},\"answer\":\"${answer}\"}\n" }

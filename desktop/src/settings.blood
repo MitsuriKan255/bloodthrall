@@ -2,6 +2,8 @@
 namespace desktop
 
 const SECTIONS: [(str, str); 10] = [("General", "slider.horizontal.3"), ("Appearance", "textformat.size"), ("Notifications", "bell"), ("Provider and key", "key"), ("Model", "cpu"), ("Permissions", "lock"), ("Instructions", "doc.text"), ("Skills", "book"), ("Shortcuts", "keyboard"), ("About", "info.circle")]
+/// The place of the skills in that list.
+const SKILLS: u64 = 7
 const SITE: str = "https://github.com/MitsuriKan255/bloodthrall"
 
 fn places(mut v: ui.View<Msg>, skin: Skin, s: State) {
@@ -218,8 +220,22 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
             setting(mut v, skin, 1, "One project", "AGENTS.md in its folder. /init writes it", Side.Button { text: "Write it", msg: .Command { name: "/init" } })
             setting(mut v, skin, 2, "Personal preferences", "~/.bloodthrall/memory.md", Side.Button { text: "Show", msg: .Reveal { path: "~/.bloodthrall/memory.md" } })
         },
-        7 => {
-            for i in 0..s.lists.skills.len() { setting(mut v, skin, if i == 0 { 0 } else { i * 10 + 1 }, s.lists.skills[i].name, s.lists.skills[i].about, Side.Button { text: "Use", msg: .Command { name: "/${s.lists.skills[i].name}" } }) }
+        SKILLS => {
+            note(mut v, skin, "what", "Instructions that the agent opens when a task needs them. They cannot give it any permission.")
+            told(mut v, skin, s)
+            let n = 0u64
+            for optional in [false, true] {
+                if !s.lists.skills.any({ k => k.optional == optional }) { continue }
+                heading(mut v, skin, if optional { "h1" } else { "h0" }, if optional { "Optional" } else { "Always on" }, false)
+                if optional { note(mut v, skin, "how", "They come with Bloodthrall, so nothing is downloaded, and every example in them is compiled and tested. A change counts from the next message, in all sessions.") }
+                let first = true
+                for k in s.lists.skills {
+                    if k.optional != optional { continue }
+                    setting(mut v, skin, if first { n * 10 } else { n * 10 + 1 }, k.name, if optional { "${k.about.replace("`", "")}\n${k.source}" } else { k.about.clone() }, if optional { Side.Switch { on: k.on, msg: .Skill { name: k.name.clone(), on: !k.on } } } else { Side.Button { text: "Use", msg: .Command { name: "/${k.name}" } } })
+                    first = false
+                    n += 1
+                }
+            }
             if s.lists.skills.len() == 0 { note(mut v, skin, "none", "There are no skills yet.") }
             v.row("where", ui.Box { pad: space(0.0, 12.0, 0.0, 0.0) }) { mut v => press(mut v, skin, "b", "Show the skills folder", "", .Plain, .Reveal { path: "~/.bloodthrall/skills" }) }
         },
@@ -235,7 +251,7 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
 /// `bloodthrall 0.4.0` is `0.4.0`.
 fn version_of(text: str) -> str { let parts = text.split(" "); parts[parts.len() - 1].clone() }
 
-const SHORTCUTS: [(str, str); 10] = [("⌘N", "New session"), ("⌘K", "Search sessions and commands"), ("⌘W", "Close the session's tab"), ("⌘1 – ⌘9", "Go to a tab"), ("⌘,", "Settings"), ("↩", "Send, or allow what it asks"), ("⇧↩", "New line"), ("⌘↩", "Allow for this session"), ("⌘⌫", "Deny"), ("esc", "Stop, or close what is open")]
+const SHORTCUTS: [(str, str); 12] = [("⌘N", "New session"), ("⌘P", "Change between Build and Plan"), ("⌘R", "Run the program of the project"), ("⌘K", "Search sessions and commands"), ("⌘W", "Close the session's tab"), ("⌘1 – ⌘9", "Go to a tab"), ("⌘,", "Settings"), ("↩", "Send, or allow what it asks"), ("⇧↩", "New line"), ("⌘↩", "Allow for this session"), ("⌘⌫", "Deny"), ("esc", "Stop, or close what is open")]
 
 fn settings(mut v: ui.View<Msg>, skin: Skin, s: State) {
     // Each section starts from its top, and a scroll does not centre what it holds.

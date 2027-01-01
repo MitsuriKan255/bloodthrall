@@ -71,6 +71,32 @@ fn efforts(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, wide: f32) {
     }
 }
 
+/// Build and Plan, over the field to write.
+fn modes(mut v: ui.View<Msg>, skin: Skin, t: Tab, wide: f32) {
+    let menu = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 10.0 * skin.corner })
+    v.col("modes", ui.Box { max_w: wide, pad: ui.Insets.all(5.0), style: menu }) { mut v =>
+        for (name, about, plan) in [("Build", "Changes files and runs programs, with your approval", false), ("Plan", "Only reads and checks: nothing is changed or run", true)] {
+            let on = plan == t.status.plan
+            let row = v.style(ui.Style { bg: if on { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(if on { skin.held } else { skin.quiet })), radius: 6.0 * skin.corner })
+            v.row(name, ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 6.0), style: row }) { mut v =>
+                v.on_click(.Mode { plan })
+                let a = ink(mut v, skin, if on { skin.strong } else { skin.bone }, skin.font(12.5)); v.text_box("n", name, .Fixed { pt: 44.0 }, .Hug, a)
+                let b = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text_box("a", skin.fit(about, wide - 140.0, 12.5), .Fill, .Hug, b)
+                if on { symbol(mut v, skin, "on", "checkmark", 10.5, skin.mark) } else { let k = ink(mut v, skin, skin.dim, skin.font(11.0)); v.text("k", "⌘P", k) }
+            }
+        }
+    }
+}
+/// The mode, which is always in view. It opens the list of both.
+fn mode_word(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab) {
+    let st = v.style(ui.Style { bg: if s.moding { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(skin.over)), radius: 5.0 * skin.corner })
+    v.row("mode", ui.Box { w: .Hug, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0), style: st }) { mut v =>
+        v.on_click(.Modes)
+        let n = ink(mut v, skin, if t.status.plan { skin.rose } else { skin.bone }, skin.font(12.5)); v.text("n", if t.status.plan { "Plan" } else { "Build" }, n)
+        symbol(mut v, skin, "c", "chevron.down", 8.0, skin.dim)
+    }
+}
+
 /// Who answers, and its model. It opens the list of models.
 fn model_word(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, room: f32) {
     let chosen = has_model(t)
@@ -201,6 +227,7 @@ fn composer(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, hint: str, wide: 
         }
     }
     if options.len() == 0 && s.leveling { efforts(mut v, skin, s, t, wide) }
+    if options.len() == 0 && s.moding { modes(mut v, skin, t, wide) }
     let st = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 10.0 * skin.corner })
     v.col("composer", ui.Box { max_w: wide, pad: space(14.0, 12.0, 10.0, 10.0), gap: 10.0, style: st }) { mut v =>
         v.col("write", ui.Box {}) { mut v =>
@@ -215,10 +242,11 @@ fn composer(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, hint: str, wide: 
         v.row("tools", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             // In a narrow window the name of the model matters more.
             let narrow = wide < 420.0
-            let effort = if !has_model(t) || t.status.model.len() == 0 { "" } else if !narrow { "Effort: ${std.text.ascii_lower_str(effort_name(t.status.effort))}" } else if t.status.effort.len() > 0 { effort_name(t.status.effort) } else { "Effort" }
+            let effort = if !has_model(t) || t.status.model.len() == 0 || wide < 340.0 { "" } else if !narrow { "Effort: ${std.text.ascii_lower_str(effort_name(t.status.effort))}" } else if t.status.effort.len() > 0 { effort_name(t.status.effort) } else { "Effort" }
             let learn = if narrow { "" } else if t.status.learn { "Learning on" } else { "Learning off" }
-            let taken: f32 = 24.0 + 30.0 + 18.0
+            let taken: f32 = 24.0 + 30.0 + 18.0 + v.measure_text(if t.status.plan { "Plan" } else { "Build" }, skin.font(12.5)) + 38.0
             for w in [effort.clone(), learn.clone()] { if w.len() > 0 { taken += v.measure_text(w, skin.font(12.5)) + 18.0 } }
+            mode_word(mut v, skin, s, t)
             model_word(mut v, skin, s, t, wide - taken)
             if effort.len() > 0 { word(mut v, skin, "effort", effort, 12.5, if s.leveling { skin.strong } else if t.status.effort.len() > 0 { skin.rose } else { skin.dim }, .Levels) }
             if learn.len() > 0 { word(mut v, skin, "learn", learn, 12.5, if t.status.learn { skin.rose } else { skin.dim }, .Learn) }
@@ -233,10 +261,11 @@ fn composer(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, hint: str, wide: 
     }
 }
 
+const PLANNING: str = "Describe what to plan. Nothing will change"
 fn start(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab) {
     v.col("home", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 24.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
         wordmark(mut v, skin, 6.4)
-        if t.dead.len() > 0 { broken(mut v, skin, t) } else { composer(mut v, skin, s, t, "Describe what to build in Blood", 640.0) }
+        if t.dead.len() > 0 { broken(mut v, skin, t) } else { composer(mut v, skin, s, t, if t.status.plan { PLANNING } else { "Describe what to build in Blood" }, 640.0) }
         v.row("where", ui.Box { max_w: 624.0, gap: 8.0, align: .Center }) { mut v =>
             symbol(mut v, skin, "i", "folder", 12.0, skin.dim)
             let a = ink(mut v, skin, skin.soft, skin.font(12.5)); v.text_box("a", skin.fit(s.setup.folder, 480.0, 12.5), .Fill, .Hug, a)
@@ -256,7 +285,7 @@ fn broken(mut v: ui.View<Msg>, skin: Skin, t: Tab) {
 
 fn is_step(k: Kind) -> bool { k == .Step || k == .Failed || k == .Diff }
 /// `last` is the reply that ends a finished request.
-fn shown(mut v: ui.View<Msg>, skin: Skin, at: u64, e: Shown, last: bool, wide: f32, copied: Option<u64>) {
+fn shown(mut v: ui.View<Msg>, skin: Skin, at: u64, e: Shown, last: bool, wide: f32, copied: Option<u64>, planned: bool = false) {
     match e.kind {
         .User => {
             let you = v.style(ui.Style { bg: .Some(rgb(skin.held)), radius: 10.0 * skin.corner })
@@ -266,6 +295,7 @@ fn shown(mut v: ui.View<Msg>, skin: Skin, at: u64, e: Shown, last: bool, wide: f
         },
         .Reply => v.col_ix(at, ui.Box { gap: 9.0 * skin.air }) { mut v =>
             for i in 0..e.pieces.len() { piece(mut v, skin, at, i, e.pieces[i], wide, copied == .Some(i)) }
+            if planned { v.row("plan", ui.Box { pad: space(0.0, 5.0, 0.0, 1.0) }) { mut v => press(mut v, skin, "b", "Build this plan", "", .Main, .BuildPlan) } }
             if last { v.row("copy", ui.Box { pad: space(0.0, 0.0, 0.0, 0.0) }) { mut v => copy_word(mut v, skin, "b", "Copy reply", copied == .Some(WHOLE), .CopyReply { at }) } }
         },
         .Step => step(mut v, skin, at, "checkmark", e.text, skin.dim, skin.dim),
@@ -364,14 +394,14 @@ fn talk(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, wide: f32) {
                     if t.shown[i].kind == .Diff { continue }
                     // Steps in a row go together.
                     let close = i > 0 && is_step(t.shown[i].kind) && is_step(t.shown[i - 1].kind)
-                    v.row_ix(i, ui.Box { pad: space(0.0, if close { 5.0 } else { 14.0 * skin.air }, 0.0, 0.0) }) { mut v => shown(mut v, skin, i, t.shown[i], !t.busy && i + 1 == t.shown.len(), wide, copied_in(s, t, i)) }
+                    v.row_ix(i, ui.Box { pad: space(0.0, if close { 5.0 } else { 14.0 * skin.air }, 0.0, 0.0) }) { mut v => shown(mut v, skin, i, t.shown[i], !t.busy && i + 1 == t.shown.len(), wide, copied_in(s, t, i), i + 1 == t.shown.len() && has_plan(t)) }
                 }
                 if t.busy && !t.streaming && t.ask is .None && t.dead.len() == 0 { let d = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(12.5), pad: space(0.0, 14.0, 0.0, 0.0) }); v.text("wait", if t.shown.len() == 0 || t.moving { "Opening…" } else { "Thinking…" }, d) }
             }
         } }
         if t.dead.len() > 0 { broken(mut v, skin, t) }
         else if t.ask is .Some(a) { question(mut v, skin, a, wide) }
-        else { composer(mut v, skin, s, t, "Reply, or / for commands", wide) }
+        else { composer(mut v, skin, s, t, if t.status.plan { PLANNING } else { "Reply, or / for commands" }, wide) }
     }
 }
 
@@ -381,7 +411,7 @@ fn changes(mut v: ui.View<Msg>, skin: Skin, t: Tab, wide: f32) {
     v.col("changes", ui.Box { w: .Fixed { pt: wide }, h: .Fill, style: st }) { mut v =>
         v.row("top", ui.Box { h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             let h = ink(mut v, skin, skin.strong, skin.font(13.0)); v.text_box("t", "Changes", .Fill, .Hug, h)
-            if !t.busy && can_undo(t) { word(mut v, skin, "undo", "Undo all", 12.5, skin.dim, .Undo) }
+            if !t.busy && !t.status.plan && can_undo(t) { word(mut v, skin, "undo", "Undo all", 12.5, skin.dim, .Undo) }
         }
         line(mut v, skin, "l", false)
         v.scroll("files", ui.Box { h: .Fill }) { mut v => for i in list { diff(mut v, skin, i, t.shown[i].text, wide) } }
@@ -427,11 +457,14 @@ fn work(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab) {
             talk(mut v, skin, s, t, wide)
             if has && s.changes { line(mut v, skin, "l", true); changes(mut v, skin, t, panel) }
         }
+        if t.run is .Some(r) { line(mut v, skin, "m", false); output(mut v, skin, s, t, r) }
     }
 }
 fn tabs(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, has: bool) {
-    // Many tabs share the row with the cost and a button.
-    let each = (v.width() - 249.0 - 212.0) / s.tabs.len().to_f32() - 56.0
+    // Many tabs share the row with the cost and the buttons.
+    let runs = t.status.run.len() > 0 && !is_running(t)
+    let run = if t.status.run == "terminal" { "Run in Terminal" } else { "Run" }
+    let each = (v.width() - 249.0 - 212.0 - if runs { v.measure_text(run, skin.font(12.5)) + 42.0 } else { 0.0 }) / s.tabs.len().to_f32() - 56.0
     let name = std.num.min<f32>(178.0, std.num.max<f32>(22.0, each))
     v.row("top", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         for i in 0..s.tabs.len() {
@@ -449,5 +482,13 @@ fn tabs(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, has: bool) {
         v.spacer("f", .Fill, .Fixed { pt: 1.0 })
         if s.prefs.cost && t.status.priced { let c = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text("cost", money(t.status.cost), c) }
         if has { word(mut v, skin, "changes", if s.changes { "Hide changes" } else { "Show changes" }, 12.5, skin.dim, .Changes) }
+        if runs {
+            let st = v.style(ui.Style { bg: .Some(rgb(skin.quiet)), hover_bg: .Some(rgb(skin.quiet_over)), radius: 6.0 * skin.corner })
+            v.row("run", ui.Box { w: .Hug, gap: 3.0, align: .Center, pad: space(7.0, 5.0, 11.0, 5.0), style: st }) { mut v =>
+                v.on_click(.RunProject { terminal: false })
+                symbol(mut v, skin, "i", "play.fill", 9.0, skin.good)
+                let c = ink(mut v, skin, skin.strong, skin.font(12.5)); v.text("t", run, c)
+            }
+        }
     }
 }

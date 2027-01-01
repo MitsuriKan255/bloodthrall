@@ -1,6 +1,6 @@
 /// For the tests: moves the window by itself with the orders of the file in `BLOODTHRALL_DRIVE`,
 /// through the same queue as the real mouse and keyboard. One order per line:
-/// `wait <ms>`, `idle`, `asks`, `key [cmd+|shift+]<enter|esc|back|up|down|letter>`, `type <text>`,
+/// `wait <ms>`, `idle`, `asks`, `ran` (the program of the project ended), `output <file>` (writes what it said), `key [cmd+|shift+]<enter|esc|back|up|down|letter>`, `type <text>`,
 /// `click <x> <y>`, `wheel <x> <y> <points>`, `size <width> <height>`,
 /// `shot <file>`, `quit`.
 namespace desktop
@@ -16,7 +16,7 @@ fn Drive.new() -> Drive needs { std.sys.Env, std.sys.Fs } {
 fn number(text: str) -> i32 { (std.num.parse_i64(text) ?? 0).to_i32() }
 
 /// Carries out the next order if its time has come. Returns whether it did something.
-fn Drive.step(mut d: Drive, mut r: ui.app.Runner<ui.app.Main, Msg>, s: State) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+fn Drive.step(mut d: Drive, mut r: ui.app.Runner<ui.app.Main, Msg>, s: State) -> bool needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs } {
     let now = r.now_ns()
     if d.at >= d.orders.len() || now < d.until { return false }
     let line = d.orders[d.at].clone()
@@ -31,6 +31,8 @@ fn Drive.step(mut d: Drive, mut r: ui.app.Runner<ui.app.Main, Msg>, s: State) ->
     match line[0..cut] {
         "idle" => if !quiet { return false },
         "asks" => if !asks { return false },
+        "ran" => if s.tabs.find_index({ t => is_running(t) }) is .Some(_) { return false },
+        "output" => { let said = if s.front < s.tabs.len() { match s.tabs[s.front].run { .Some(r) => "${r.end}\n${r.text}", .None => "closed" } } else { "" }; let _ = try std.sys.Fs.write_atomic(rest, std.bytes.of_str(said)) },
         "wait" => d.until = now + number(rest).to_u64() * 1_000_000,
         "quit" => r.request_quit(),
         "shot" => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.screenshot(rest) } } },

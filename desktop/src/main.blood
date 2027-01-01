@@ -35,6 +35,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         for i in 0..std.num.min<u64>(s.tabs.len(), 9) { v.key(.Char { ch: digit }, cmd, .Show { key: s.tabs[i].key }); digit += 1 }
         v.key(.Escape, ui.Mods {}, .Stop)
     }
+    if s.page == .Session && !s.finding && !s.picking {
+        v.key(.Char { ch: 'p' }, cmd, .FlipMode)
+        if s.front < s.tabs.len() && s.tabs[s.front].status.run.len() > 0 { v.key(.Char { ch: 'r' }, cmd, .RunProject { terminal: false }) }
+    }
 }
 
 /// Only the start screen: nothing has been said and there is no other session open.
@@ -76,8 +80,8 @@ fn opening(p: Prefs, provider: str) -> Vec<str> {
 }
 
 /// Takes what a program has said so far. Returns false when it has closed its output.
-fn listen(mut e: Engine) -> bool {
-    for _ in 0..64 {
+fn listen(mut e: Engine, most: u64 = 64) -> bool {
+    for _ in 0..most {
         let got: Option<u64> = try e.child.read_stdout_within(mut e.out, 0)
         match got { .Some(n) => if n == 0 { return false }, .None => break }
     }
@@ -106,6 +110,14 @@ fn lines(mut from: std.bytes.Bytes) -> Vec<str> {
     out
 }
 
+/// What has come whole, as text. A letter that is half way stays for the next time.
+fn letters_of(mut from: std.bytes.Bytes) -> str {
+    let n = std.bytes.utf8_safe_prefix_len(from.view_of(), from.len())
+    let text = std.text.from_utf8_lossy(from.view_of()[0..n])
+    from.consume(n)
+    text
+}
+
 /// Ends a program as it expects: closing its input. Only one that does not obey is killed.
 fn let_go(move e: Engine) needs { std.sys.Process } {
     e.child.close_stdin()
@@ -113,6 +125,9 @@ fn let_go(move e: Engine) needs { std.sys.Process } {
     if over is .Some(.Some(_)) { let _ = try e.child.close_exit(); return }
     e.child.abort()
 }
+
+/// Ends a program at once, with whatever it opened.
+fn put_down(move e: Engine) needs { std.sys.Process } { e.child.abort() }
 
 /// An order for the launcher that is under way.
 struct Errand { job: Job, run: Engine }
@@ -150,7 +165,8 @@ fn ready_to_type(s: State) -> (str, ui.Id) {
     let t = s.tabs[s.front]
     if t.ask is .Some(_) || t.dead.len() > 0 { return ("", ui.Id.none()) }
     let draft = match t.draft { .Some(d) => d.key, .None => 0 }
-    ("${if at_start(s) { "home" } else { "talk" }} $draft", composer_id(s).child("write").child("draft"))
+    // A click on the mode or the effort takes the field away: it comes back with the next word.
+    ("${if at_start(s) { "home" } else { "talk" }} $draft ${s.moding || s.leveling} ${t.status.plan} ${t.status.effort}", composer_id(s).child("write").child("draft"))
 }
 fn composer_id(s: State) -> ui.Id {
     let root = ui.Id.root().child("window").child("root")
@@ -217,6 +233,11 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
     // One at most.
     let errands: Vec<Errand> = []
     let lookups: Vec<Lookup> = []
+    // The programs of the projects, each in its own group: closing one ends whatever it opened.
+    let programs: Vec<Engine> = []
+    let printing = Follow {}
+    let printer = 0u64
+    let out_of = ui.Id.root().child("window").child("root").child("work").child("output").child("out")
     let follow = Follow {}
     let watched = 0u64
     let typing = ""
@@ -326,6 +347,34 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
             if move gone is .Some(e) { let_go(move e) }
         }
 
+        for i in 0..s.tabs.len() {
+            let wanted: Option<(u64, str, bool)> = match s.tabs[i].run { .Some(r) => if r.over || r.stopping { .None } else { .Some((r.id, r.project.clone(), r.terminal)) }, .None => .None }
+            let .Some((id, project, terminal)) = wanted else { continue }
+            if programs.find_index({ p => p.key == id }) is .Some(_) { continue }
+            match start_program(bin, if terminal { ["run", "--terminal", "--", project] } else { ["run", "--", project] }) {
+                .Some(child) => { child.close_stdin(); programs.push(Engine { key: id, child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }) },
+                .None => { printed(mut s, id, "Bloodthrall is not installed correctly: $bin does not open."); run_ended(mut s, id, .None) },
+            }
+            changed = true
+        }
+        let p = 0u64
+        while p < programs.len() {
+            let id = programs[p].key
+            // Its end is asked first, so that the last it printed is not lost. Something it left
+            // behind may keep its output open, so that says nothing.
+            let end: Option<Option<std.sys.Exit>> = try programs[p].child.try_wait()
+            // Little each time: one that never stops printing must not stop the window.
+            let _ = listen(mut programs[p], 4)
+            listen_errors(mut programs[p])
+            for text in [letters_of(mut programs[p].out), letters_of(mut programs[p].err)] { if text.len() > 0 { printed(mut s, id, text); changed = true } }
+            let over = end is .None || end is .Some(.Some(_))
+            if !over && runs_on(s, id) { p += 1; continue }
+            let gone: Option<Engine> = try programs.remove(p)
+            if move gone is .Some(e) { put_down(move e) }
+            run_ended(mut s, id, match end { .Some(.Some(.Code { code })) => .Some(code), _ => .None })
+            changed = true
+        }
+
         let wishes = s.wishes.clone()
         s.wishes.clear()
         for w in wishes { carry_out(mut r, mut s, home, w); changed = true }
@@ -354,10 +403,15 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
         // The end of the conversation.
         let front = if s.front < s.tabs.len() { s.tabs[s.front].key } else { 0 }
         if front != watched || s.to_end { watched = front; s.to_end = false; follow = Follow {} }
+        let on_view = if s.front < s.tabs.len() { match s.tabs[s.front].run { .Some(x) => x.id, .None => 0 } } else { 0 }
+        if on_view != printer { printer = on_view; printing = Follow {} }
         if r.find_slot(ui.app.MAIN) is .Some(ix) {
             if r.take_slot(ix) is .Some(slot) {
                 if slot.session.scene.scroll_range_of(thread) is .Some(range) {
                     if follow.step(slot.session.scene.scroll_of(thread), range.most) is .Some(to) { let _ = slot.session.scene.set_host_scroll(thread, to, .Settled, r.now_ns()) }
+                }
+                if slot.session.scene.scroll_range_of(out_of) is .Some(range) {
+                    if printing.step(slot.session.scene.scroll_of(out_of), range.most) is .Some(to) { let _ = slot.session.scene.set_host_scroll(out_of, to, .Settled, r.now_ns()) }
                 }
                 // The list of models opens over the field to write, wherever it is.
                 if slot.session.scene.rect_of(composer_id(s)) is .Some(box) {
@@ -383,11 +437,12 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
         }
 
         if drive.step(mut r, s) { changed = true }
-        let busy = errands.len() > 0 || lookups.len() > 0 || s.tabs.find_index({ t => t.busy }) is .Some(_)
+        let busy = errands.len() > 0 || lookups.len() > 0 || programs.len() > 0 || s.tabs.find_index({ t => t.busy }) is .Some(_)
         r.set_idle_wait_ms(if busy { 33 } else { 150 })
         if changed { r.invalidate_all() }
     }
 
+    for p in move programs { put_down(move p) }
     // All are told to close before waiting for any.
     for i in 0..engines.len() { engines[i].child.close_stdin() }
     for e in move engines { let_go(move e) }

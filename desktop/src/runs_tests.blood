@@ -1,0 +1,127 @@
+/// Plan and Build, the program of a project and the optional skills.
+namespace desktop
+
+test "the mode is changed by its program, and a plan is built with one button" {
+    let s = ready()
+    let _ = act(mut s, .Modes)
+    assert s.moding
+    let _ = act(mut s, .Mode { plan: true })
+    assert !s.moding && s.tabs[0].status.plan && s.tabs[0].outbox == order("/plan") && s.tabs[0].hush
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"1\",\"model\":\"a/b\",\"plan\":true}")
+    say_line(mut s, "{\"is\":\"add\",\"kind\":\"note\",\"text\":\"Plan mode.\"}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert is_blank(s.tabs[0]) && !has_plan(s.tabs[0])
+    write(mut s, "split a bill")
+    let _ = act(mut s, .Send)
+    // Not in the middle of its work.
+    let _ = act(mut s, .FlipMode)
+    assert s.tabs[0].status.plan
+    say_line(mut s, "{\"is\":\"text\",\"text\":\"1. Write it\"}")
+    assert !has_plan(s.tabs[0])
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert has_plan(s.tabs[0])
+    s.tabs[0].outbox = ""
+    let _ = act(mut s, .BuildPlan)
+    let n = s.tabs[0].shown.len()
+    assert s.tabs[0].outbox == order("/build Build this plan.") && s.tabs[0].busy && s.tabs[0].shown[n - 1].kind == .User && s.tabs[0].shown[n - 1].text == "Build this plan."
+    let _ = act(mut s, .BuildPlan)
+    assert s.tabs[0].shown.len() == n
+}
+
+test "the mode goes along to another provider, and a new session starts in Build" {
+    let s = ready()
+    let _ = act(mut s, .FlipMode)
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"1\",\"model\":\"a/b\",\"plan\":true}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    let _ = act(mut s, .UseModel { offer: Offer { provider: "openai", id: "gpt-6", name: "GPT 6" } })
+    assert s.tabs[0].queue == ["/plan", "/model gpt-6"] && s.tabs[0].status.plan
+    s.tabs[0].shown.push(Shown { kind: .Reply, text: "a" })
+    let _ = act(mut s, .New)
+    assert s.tabs.len() == 2 && !s.tabs[s.front].status.plan
+}
+
+test "in Plan nothing is undone" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"1\",\"model\":\"a/b\",\"plan\":true}")
+    s.tabs[0].shown.push(Shown { kind: .Diff, text: "a.blood\n+1" })
+    let _ = act(mut s, .Undo)
+    assert !s.tabs[0].busy
+    write(mut s, "/undo")
+    let _ = act(mut s, .Send)
+    say_line(mut s, "{\"is\":\"add\",\"kind\":\"note\",\"text\":\"Nothing changes in Plan mode.\"}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert !s.tabs[0].shown[0].gone
+}
+
+fn run_of(s: State) -> Run { match s.tabs[0].run { .Some(r) => r.clone(), .None => Run { id: 0, project: "" } } }
+
+test "a project runs, says how it ended, and is stopped" {
+    let s = ready()
+    let _ = act(mut s, .RunProject { terminal: false })
+    assert s.tabs[0].run is .None && s.tabs[0].shown[0].text.contains("/project")
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"1\",\"project\":\"tips\",\"run\":\"panel\"}")
+    write(mut s, "/run")
+    let _ = act(mut s, .Send)
+    // It is of the window: the engine is not told.
+    assert written(s.tabs[0]) == "" && !s.tabs[0].busy && is_running(s.tabs[0])
+    let first = run_of(s).id
+    printed(mut s, first, "10%\r20%\r\n\u{1b}[31mred\u{1b}[0m\u{1b}]0;title\u{7}\tend\u{202e}\u{7}\n")
+    assert run_of(s).text == "20%\nred    end\n"
+    // Still running: it cannot be hidden.
+    let _ = act(mut s, .HideRun)
+    let _ = act(mut s, .RunProject { terminal: false })
+    assert !runs_on(s, first) && is_running(s.tabs[0])
+    // What the first one still says is nobody's.
+    printed(mut s, first, "late")
+    run_ended(mut s, first, .Some(0))
+    assert run_of(s).text == "" && is_running(s.tabs[0])
+    let second = run_of(s).id
+    let _ = act(mut s, .StopRun)
+    assert !runs_on(s, second) && is_running(s.tabs[0])
+    run_ended(mut s, second, .None)
+    assert run_of(s).over && !run_of(s).bad && run_of(s).end == "Stopped"
+    let _ = act(mut s, .HideRun)
+    assert s.tabs[0].run is .None
+}
+
+test "a program for the terminal is opened there, or its command can be copied" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"1\",\"project\":\"it's mine; now\",\"run\":\"terminal\"}")
+    for code in [1u8, 0u8] {
+        let _ = act(mut s, .RunProject { terminal: false })
+        assert run_of(s).terminal
+        let id = run_of(s).id
+        run_ended(mut s, id, .Some(code))
+        assert (s.tabs[0].run is .None) == (code == 0)
+        let _ = act(mut s, .CopyRun)
+    }
+    assert s.wishes.len() == 1 && (match s.wishes[0] { .Copy { text } => text == "bloodthrall run -- 'it'\\''s mine; now'", _ => false })
+    assert run_command("tips-2") == "bloodthrall run tips-2" && run_command("-x") == "bloodthrall run -- '-x'"
+}
+
+test "only the end of a long output is kept" {
+    let r = Run { id: 1, project: "a" }
+    for i in 0..9000u64 { r.print("línea $i\n") }
+    assert r.cut && r.text.len() <= KEPT && r.text.starts_with("línea ") && r.text.ends_with("línea 8999\n")
+    // An escape sequence that arrives in pieces.
+    r.print("\u{1b}")
+    r.print("[2")
+    r.print("Jok")
+    assert r.text.ends_with("\nok")
+}
+
+test "a skill is turned on with one click, in the program that keeps the change" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"lists\",\"skills\":[{\"name\":\"blood\",\"about\":\"a\"},{\"name\":\"windows\",\"about\":\"b\",\"optional\":true,\"on\":false,\"source\":\"Made for Bloodthrall\"}]}")
+    write(mut s, "/w")
+    assert completions(s, s.tabs[0]).len() == 0
+    s.tabs[0].outbox = ""
+    // One that is not optional has no switch.
+    let _ = act(mut s, .Skill { name: "blood", on: false })
+    assert s.tabs[0].outbox == "" && s.lists.skills[0].on
+    let _ = act(mut s, .Skill { name: "windows", on: true })
+    assert s.tabs[0].outbox == turn("windows", true) && s.lists.skills[1].on && completions(s, s.tabs[0]).len() == 1
+    write(mut s, "/skills")
+    let _ = act(mut s, .Send)
+    assert s.page == .Settings && s.section == SKILLS && !s.tabs[0].busy
+}
