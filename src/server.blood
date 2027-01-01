@@ -24,7 +24,6 @@ pub fn Server.at(address: str) -> Option<Server> {
     for end in ["/", "/chat/completions", "/"] {
         if plain.ends_with(end) { plain = plain[0..plain.len() - end.len()].clone() }
     }
-    if plain == OPENROUTER_BASE { return .Some(Server.official()) }
     for i in 0..plain.len() {
         let b = plain.byte(i)
         if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '_' && b != ':' && b != '/' { return .None }
@@ -42,13 +41,17 @@ pub fn Server.at(address: str) -> Option<Server> {
     if parts.len() == 2 {
         let n = std.text.parse_u64(port) ?? 0
         if n == 0 || n > 65_535 { return .None }
+        if n == (if secure { 443 } else { 80 }) { port = "" }
     }
     // Ollama and LM Studio listen on this one, and `localhost` may mean another.
-    let host = if std.text.ascii_lower_str(parts[0]) == "localhost" { "127.0.0.1" } else { parts[0].clone() }
+    let named = std.text.ascii_lower_str(parts[0])
+    let host = if named == "localhost" { "127.0.0.1" } else { named }
     let here = host.starts_with("127.") && is_local(host)
     let local = is_local(host)
     if !secure && !local { return .None }
     let place = if port.len() > 0 { "${host}:${port}" } else { host.clone() }
+    // However it is written, its rules are the same.
+    if "${scheme}${place}${path}" == OPENROUTER_BASE { return .Some(Server.official()) }
     let name = if local && port == "11434" { "Ollama" } else if local && port == "1234" { "LM Studio" } else { place.clone() }
     .Some(Server { base: "${scheme}${place}${path}", name, local, here })
 }

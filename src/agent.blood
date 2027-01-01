@@ -11,6 +11,10 @@ priv const MAX_TOKENS: u64 = 200_000
 priv const SMALL_CONTEXT: u64 = 16_000
 /// Marks messages written by Bloodthrall itself, which `/resume` does not show.
 priv const OWN: str = "[Bloodthrall] "
+/// Starts a message that an order like `/review` wrote, followed by the order itself.
+priv const TYPED: str = "[Bloodthrall] The user typed: "
+/// What is left of a long result when the conversation no longer fits.
+priv const CUT_RESULT: u64 = 400
 
 pub struct Worker {
     pub desk: Desk,
@@ -69,7 +73,7 @@ pub fn Worker.finish(mut w: Worker, how: Outcome) needs { Front, std.sys.Fs } {
     }
     w.chat.project = w.desk.project.clone()
     let saved = try {
-        w.chat.save(w.desk.settings)?
+        w.keep()?
         true
     } catch { std.sys.IoError { .. } => false }
     if !saved { say(.Problem, "Could not save this conversation.") }
@@ -77,20 +81,23 @@ pub fn Worker.finish(mut w: Worker, how: Outcome) needs { Front, std.sys.Fs } {
     Front.tell(.Done)
 }
 
-priv fn tool_message(id: str, content: str) -> str {
-    "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(content)}}"
+priv fn Worker.keep(mut w: Worker) needs { Front, std.sys.Fs } fails { std.sys.IoError } {
+    let id = w.chat.id.clone()
+    w.chat.save(w.desk.settings)?
+    if w.chat.id != id { say(.Note, "This conversation also changed in another window, so this one is now saved apart. /resume lists both.") }
 }
 
 priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
-    if !line.starts_with("/") { return w.request(line)? }
-    let word = line.split(" ")[0].clone()
+    // The same rule as the screen: `/usr/bin/foo fails` is a request.
+    let word = line[0..std.text.find_byte_from(line, 0) { b => std.text.is_ascii_space(b) } ?? line.len()].clone()
+    if !is_command_word(word) { return w.request(line, line)? }
     let rest = line[word.len()..line.len()].trim_view().to_owned()
     if word == "/new" || word == "/clear" { w.start_again() }
     else if word == "/model" { w.pick_model(rest)? }
     else if word == "/resume" { w.resume(rest) }
     else if word == "/compact" { w.compact()? }
     else if word == "/init" {
-        if w.desk.project.len() == 0 { say(.Note, "Choose a project first with /project <name>.") } else { w.request(INIT)? }
+        if w.desk.project.len() == 0 { say(.Note, "Choose a project first with /project <name>.") } else { w.request(line, INIT)? }
     }
     else if word == "/project" { w.pick_project(rest) }
     else if word == "/skills" { w.list_skills() }
@@ -104,7 +111,7 @@ priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs,
             if word == "/${s.name}" {
                 let text = read_small("${w.desk.settings}/skills/${s.name}/SKILL.md")
                 let ask = if rest.len() > 0 { rest.clone() } else { "Do it on the current project." }
-                return w.request("Follow this skill (${s.name}):\n\n${text}\n\nThe user asks: ${ask}")?
+                return w.request(line, "Follow this skill (${s.name}):\n\n${text}\n\nThe user asks: ${ask}")?
             }
         }
         say(.Note, "Unknown command: ${word}. Type /help for the list of commands.")
@@ -131,43 +138,63 @@ priv fn Worker.ask_model(mut w: Worker, with_tools: bool) -> Reply needs { Brain
     r
 }
 
-/// One request from the user: the model answers and acts until it has nothing left to do.
-priv fn Worker.request(mut w: Worker, text: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
+/// Whether the next request would fill the context, or cost too much.
+priv fn Worker.is_full(w: Worker) -> bool needs { std.sys.Fs } {
+    let limit = std.num.min<u64>(MAX_TOKENS, w.chat.context / 10 * 7)
+    if w.chat.tokens > limit { return true }
+    // What was read since the last reply is not counted yet, and some servers never count: four
+    // letters make about one token. A summary would not help if the instructions fill it alone.
+    let history = 0u64
+    for m in w.chat.messages { history += m.len() }
+    w.body(true).len() / 4 > limit && history / 4 > limit / 4
+}
+
+/// One request from the user: the model answers and acts until it has nothing left to do. `typed`
+/// is what the user wrote and `text` what it means to the model.
+priv fn Worker.request(mut w: Worker, typed: str, text: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
     w.desk.undo.clear()
-    w.go_on(text)?
+    w.go_on(typed, text)?
 }
 
 /// The same, adding its changes to the ones `/undo` would already revert.
-pub fn Worker.go_on(mut w: Worker, text: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
+pub fn Worker.go_on(mut w: Worker, typed: str, text: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
     if w.chat.model.len() == 0 { w.first_model()? }
     if w.chat.title.len() == 0 {
-        let first = text.replace("\n", " ")
+        let first = typed.replace("\n", " ")
         w.chat.title = first[0..first.floor_char_boundary(std.num.min<u64>(first.len(), 60))].clone()
     }
-    w.chat.messages.push(message("user", text))
+    w.chat.messages.push(message("user", if typed == text { text.clone() } else { "${TYPED}${typed}\n\n${text}" }))
     let fixes = 0u64
     for _ in 0..MAX_STEPS {
-        if w.chat.tokens > std.num.min<u64>(MAX_TOKENS, w.chat.context / 10 * 7) {
+        if w.is_full() {
             w.compact()?
             w.chat.messages.push(message("user", "${OWN}Go on with the task."))
         }
         let r = w.ask_model(true)?
         if r.text.len() == 0 && r.calls.len() == 0 {
-            fail ApiError { text: if r.finish == "length" { "The model reached its length limit while reasoning. Try a smaller step." } else { "The model sent an empty reply. Try again, or choose another with /model." } }
+            fail ApiError { text: if r.finish == "length" { "The model reached its length limit while reasoning. Try a smaller step." } else if r.finish == "content_filter" { "The provider's content filter blocked the reply. Say it in another way, or choose another model with /model." } else { "The model sent an empty reply. Try again, or choose another with /model." } }
         }
         w.chat.messages.push(r.to_message())
         w.open_calls = [c.id.clone() for c in r.calls]
         for c in r.calls {
+            if r.finish == "length" && !is_object(c.args) {
+                // Otherwise the model would write the same thing again, and it would be cut again.
+                say(.StepFailed, "${terminal.sanitize(c.name)}: the reply reached its length limit")
+                w.chat.messages.push(tool_message(c.id, "Error: your reply reached its length limit, so this call arrived cut and nothing was done. Do it again in smaller pieces."))
+                let _ = w.open_calls.remove(0) ?? ""
+                continue
+            }
             let done = run_tool(mut w.desk, c.name, c.args)?
             w.chat.messages.push(tool_message(c.id, if done.ok { done.text.clone() } else { "Error: ${done.text}" }))
             let _ = w.open_calls.remove(0) ?? ""
             if done.ok && passes_tests(c) { let now = w.desk.project.clone(); w.desk.dirty.retain { p => p != now } }
         }
         w.chat.project = w.desk.project.clone()
-        w.chat.save(w.desk.settings)?
+        w.keep()?
         Front.tell(.Status { status: w.status() })
         if r.calls.len() > 0 { continue }
         if r.finish == "length" { say(.Note, "The reply reached the length limit. Ask to continue."); return }
+        if r.finish == "content_filter" { say(.Note, "The provider's content filter cut this reply."); return }
         if r.finish == "" { say(.Note, "The connection closed before the reply ended. Ask to continue."); return }
         let .Some(report) = w.verify()? else { return }
         fixes += 1
@@ -216,20 +243,58 @@ pub fn Worker.verify(mut w: Worker) -> Option<str> needs { Front, std.sys.Fs, st
 priv fn Worker.compact(mut w: Worker) needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped } {
     if w.chat.messages.len() == 0 { say(.Note, "There is nothing to summarise yet."); return }
     say(.Note, "Summarising the conversation to free space…")
+    let before = w.chat.messages.clone()
+    let _ = w.cut_results(w.chat.context / 10 * 8)
     w.chat.messages.push(message("user", "${OWN}${SUMMARY}"))
     let r = try {
-        w.ask_model(false)?
+        w.summary()?
     } catch {
-        ApiError { text } => { let _ = w.chat.messages.pop() ?? ""; fail ApiError { text } },
-        Stopped {} => { let _ = w.chat.messages.pop() ?? ""; fail Stopped {} },
+        ApiError { text } => { w.chat.messages = move before; fail ApiError { text } },
+        Stopped {} => { w.chat.messages = move before; fail Stopped {} },
     }
     if r.text.trim_view().len == 0 || r.finish == "" || r.finish == "length" {
-        let _ = w.chat.messages.pop() ?? ""
+        w.chat.messages = move before
         fail ApiError { text: "The summary was incomplete, so the conversation was not changed." }
     }
     w.chat.messages = [message("user", "${OWN}Summary of the conversation so far:\n\n${r.text}"), message("assistant", "Understood. I will go on from here.")]
     w.chat.tokens = 0
     say(.Note, "The conversation has been summarised.")
+}
+
+/// Asks for the summary. If not even that fits, the results of old actions are the first to go.
+priv fn Worker.summary(mut w: Worker) -> Reply needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped } {
+    try { w.ask_model(false)? } catch {
+        ApiError { text } => {
+            if text != TOO_LONG { fail ApiError { text } }
+            if w.cut_results(0) {
+                try { return w.ask_model(false)? } catch {
+                    ApiError { text } => { if text != TOO_LONG { fail ApiError { text } } },
+                    Stopped {} => fail Stopped {},
+                }
+            }
+            fail ApiError { text: "The conversation is too long even to be summarised. Type /new to start again, or choose a model with more context with /model." }
+        },
+        Stopped {} => fail Stopped {},
+    }
+}
+
+/// Shortens the results of actions, oldest first, until the request takes about `room` tokens.
+/// Returns whether it shortened any.
+priv fn Worker.cut_results(mut w: Worker, room: u64) -> bool needs { std.sys.Fs } {
+    let size = w.body(false).len()
+    let any = false
+    for i in 0..w.chat.messages.len() {
+        if size / 4 <= room { break }
+        let c = std.json.Cursor.new(w.chat.messages[i])
+        let parts: Option<(str, str, str)> = try { (c.str_or("role", "")?, c.str_or("tool_call_id", "")?, c.str_or("content", "")?) }
+        let .Some((role, id, text)) = parts else { continue }
+        if role != "tool" || text.len() <= CUT_RESULT * 2 { continue }
+        let short = tool_message(id, "${text[0..text.floor_char_boundary(CUT_RESULT)]}\n[…the rest was cut to make room]")
+        size -= std.num.min<u64>(size, w.chat.messages[i].len() - short.len())
+        w.chat.messages[i] = short
+        any = true
+    }
+    any
 }
 
 priv fn Worker.start_again(mut w: Worker) needs { Front, std.sys.Clock } {
@@ -279,6 +344,8 @@ priv fn Worker.pick_model(mut w: Worker, query: str) needs { Brain, Front, std.s
 
 priv fn Worker.use_model(mut w: Worker, id: str, context: u64) needs { Front, std.sys.Fs } fails { std.sys.IoError } {
     save_choice(w.desk.settings, Choice { api: w.server.base.clone(), model: id.clone(), context })?
+    // Another model may refuse thinking that it did not sign.
+    if id != w.chat.model { w.chat.messages = [without_thinking(m) for m in w.chat.messages] }
     w.chat.model = id.clone()
     w.chat.context = if context > 0 { context } else { w.server.usual_context() }
     w.measured = false
@@ -356,7 +423,7 @@ priv fn Worker.measure(mut w: Worker) needs { Brain, Front } fails { Stopped } {
 }
 
 priv fn Worker.learn(mut w: Worker, rest: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
-    if rest.len() > 0 && rest != "on" && rest != "off" { return w.request(lesson(rest))? }
+    if rest.len() > 0 && rest != "on" && rest != "off" { return w.request("/learn ${rest}", lesson(rest))? }
     let on = if rest == "off" { false } else if rest == "on" { true } else { !w.desk.learn }
     if on != w.desk.learn {
         let s = load_settings(w.desk.settings)
@@ -415,6 +482,11 @@ pub fn transcript(messages: Vec<str>) -> Vec<Entry> {
         }
         let .Some(both) = pair else { continue }
         let (role, text) = both
+        if text.starts_with(TYPED) {
+            let typed = text[TYPED.len()..text.len()].clone()
+            out.push(Entry.new(.User, typed.split("\n\n")[0].clone()))
+            continue
+        }
         if text.len() == 0 || text.starts_with(OWN) { continue }
         if role == "user" { out.push(Entry.new(.User, text.clone())) }
         else if role == "assistant" { out.push(Entry.new(.Reply, text.clone())) }
@@ -457,7 +529,11 @@ priv fn Worker.permissions(mut w: Worker, rest: str) needs { Front } {
 
 priv fn Worker.undo_last(mut w: Worker) needs { Front, std.sys.Fs } {
     let back = undo(mut w.desk)
-    if back.len() == 0 { say(.Note, "There are no file changes to undo."); return }
+    if w.desk.undo.len() > 0 {
+        let left = std.text.join(w.desk.undo.map { s => s.path.clone() }, ", ")
+        say(.Problem, "Not restored, because of later changes or because it cannot be written: ${left}")
+    } else if back.len() == 0 { say(.Note, "There are no file changes to undo.") }
+    if back.len() == 0 { return }
     let list = std.text.join(back, ", ")
     // The model has to know, or it would go on as if its changes were there.
     w.chat.messages.push(message("user", "${OWN}The user undid your last changes. These files are back as they were: ${list}"))

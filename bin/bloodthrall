@@ -31,8 +31,10 @@ check_folder() {
 }
 
 save_folder() {
-  local given=${1/#\~/$HOME}
-  check_folder $given || return 1
+  local given=$1
+  [[ $given != (\~|\~/*) ]] || given=$HOME${given#\~}
+  [[ -n $given && $given != \~* ]] || { print -u2 "Invalid folder path. Write it in full, like ~/Projects."; return 1 }
+  check_folder "$given" || return 1
   mkdir -p -- $given ${choice:h} || return 1
   print -r -- ${given:A} > $choice
 }
@@ -43,6 +45,8 @@ ask_folder() {
   print -r -- "   Location for your projects. Bloodthrall can only modify files in this folder."
   while true; do
     read -r "answer?   Folder [~/Bloodthrall]: " || exit 1
+    # A folder dragged from Finder arrives written for the shell.
+    [[ $answer != (*\\*|\'*\'|\"*\") ]] || answer=${(Q)answer}
     save_folder "${answer:-$HOME/Bloodthrall}" && break
   done
 }

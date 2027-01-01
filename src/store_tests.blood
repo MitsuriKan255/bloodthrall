@@ -79,3 +79,57 @@ test "skills" {
         }?
     }
 }
+
+test "two windows on one conversation keep both" {
+    provide { std.sys.Host } {
+        with_folder { dir =>
+            let first = Session.new(load_settings(dir).choice(Server.official()))
+            first.messages.push(message("user", "start"))
+            first.save(dir)?
+            let id = first.id.clone()
+            let .Some(second) = Session.load(dir, id) else { assert false; return }
+            first.messages.push(message("user", "from the first"))
+            first.save(dir)?
+            // Nothing new here: the file is left alone.
+            second.save(dir)?
+            assert second.id == id && past_sessions(dir, 10).len() == 1
+            second.messages.push(message("user", "from the second"))
+            second.save(dir)?
+            assert second.id != id && is_session_id(second.id) && past_sessions(dir, 10).len() == 2
+            let .Some(back) = Session.load(dir, id) else { assert false; return }
+            assert back.messages.len() == 2 && back.messages[1].contains("from the first")
+        }?
+    }
+}
+
+test "the last conversation is the last one used" {
+    provide { std.sys.Host } {
+        with_folder { dir =>
+            for id in ["20270101-120000-000", "20270102-120000-000"] {
+                let s = Session.new(load_settings(dir).choice(Server.official()))
+                s.id = id.clone()
+                s.messages.push(message("user", "a"))
+                s.save(dir)?
+            }
+            assert past_sessions(dir, 10)[0].id == "20270102-120000-000"
+            let .Some(old) = Session.load(dir, "20270101-120000-000") else { assert false; return }
+            old.messages.push(message("user", "b"))
+            old.save(dir)?
+            assert past_sessions(dir, 10)[0].id == "20270101-120000-000"
+        }?
+    }
+}
+
+test "a conversation cut by a power failure can still be sent" {
+    provide { std.sys.Host } {
+        with_folder { dir =>
+            std.sys.Fs.make_dir_all("${dir}/sessions")?
+            let call = r#"{"role":"assistant","content":null,"tool_calls":[{"id":"x","type":"function","function":{"name":"list_files","arguments":"{}"}}]}"#
+            std.sys.Fs.write_atomic("${dir}/sessions/20270101-120001-000.jsonl", "{\"title\":\"x\"}\n${call}\n{\"role\":\"tool\",\"tool_call_id\":\"x\",\"content\":\"rep")?
+            let .Some(s) = Session.load(dir, "20270101-120001-000") else { assert false; return }
+            assert s.messages.len() == 2 && s.messages[1].contains("\"tool_call_id\":\"x\"") && s.messages[1].contains("not saved")
+            for m in s.messages { assert std.json.Value.parse(m)?.is_object() }
+            assert with_results([tool_message("lost", "a"), message("user", "b")]).len() == 1
+        }?
+    }
+}

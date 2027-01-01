@@ -201,3 +201,35 @@ test "what a model adds to its calls goes back, but not to another server" {
     assert std.json.Value.parse(m)?.is_object() && m.contains(r#""extra_content":{"google":{"thought_signature":"s"}}"#)
     assert !without_thinking(m).contains("extra_content") && without_thinking(m).contains(r#""arguments":"{}""#)
 }
+
+test "pieces without an id go to the last call at their index" {
+    let r = fed([
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{\"p\":1}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"read","arguments":""}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"p\":2}"}}]},"finish_reason":"tool_calls"}]}"#,
+    ])?
+    assert r.calls.len() == 2u64 && r.calls[0u64].args == r#"{"p":1}"# && r.calls[1u64].args == r#"{"p":2}"#
+}
+
+test "a refusal is shown, and so is a reply that was not streamed" {
+    let r = Reply {}
+    assert r.feed(r#"{"choices":[{"delta":{"content":null,"refusal":"I can't"},"finish_reason":"stop"}]}"#)? == "I can't"
+    let whole = Reply {}
+    assert whole.feed(r#"{"choices":[{"message":{"role":"assistant","content":"hi","tool_calls":[{"id":"a","type":"function","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#)? == "hi"
+    assert whole.calls.len() == 1u64 && whole.finish == "tool_calls"
+}
+
+test "an error inside the stream says why, and is tried again only if it may pass" {
+    let busy = r#"{"error":{"code":429,"message":"Provider returned error","metadata":{"raw":"upstream is rate limited"}}}"#
+    for (data, text, started, again) in [
+        (busy.clone(), "rate limited", false, true),
+        (busy.clone(), "rate limited", true, false),
+        (r#"{"choices":[{"error":{"code":"502","message":"down"}}]}"#, "down", false, true),
+        (r#"{"error":{"code":400,"message":"bad input"}}"#, "bad input", false, false),
+        (r#"{"error":"Unexpected endpoint"}"#, "Unexpected endpoint", false, false),
+    ] {
+        let r = Reply { text: if started { "a" } else { "" } }
+        let f = try { let _ = r.take(data, Server.official())?; Failure { text: "none" } } catch { Failure { text, retry, status, after } => Failure { text, retry, status, after } }
+        assert f.text.contains(text) && f.retry == again
+    }
+}

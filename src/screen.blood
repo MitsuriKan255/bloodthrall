@@ -113,7 +113,7 @@ pub fn no_background(theme: tui.Theme) -> tui.Theme {
 priv fn one_line(text: str) -> str { terminal.sanitize(text).replace("\n", " ") }
 
 /// `/word`, as opposed to a path such as `/usr/bin` at the start of a prompt.
-priv fn is_command_word(word: str) -> bool {
+pub fn is_command_word(word: str) -> bool {
     if !word.starts_with("/") { return false }
     for i in 1..word.len() {
         let b = word.byte(i)
@@ -135,8 +135,19 @@ priv fn add(mut a: App, kind: Kind, text: str) {
     let clean = if kind == .Diff { reveal(text) } else { terminal.sanitize(text.replace("\t", "    ")) }
     let n = a.blocks.len()
     let apart = n == 0 || !is_step(kind) || !is_step(a.blocks[n - 1].entry.kind)
-    a.blocks.push(Block { entry: Entry.new(kind, clean.trim_end()), apart })
+    // Spaces at the end of a change are part of it.
+    let text = if kind == .Diff { clean[0..clean.rskip_bytes(clean.len(), { b => b == '\n' })].clone() } else { clean.trim_end() }
+    a.blocks.push(Block { entry: Entry.new(kind, text), apart })
     a.streaming = false
+}
+
+/// Adds a note without cutting the reply that is being written: the note goes before it.
+priv fn add_aside(mut a: App, text: str) {
+    if !a.streaming { add(mut a, .Note, text); return }
+    let reply = a.blocks.pop() catch { std.NotFound { .. } => return }
+    add(mut a, .Note, text)
+    a.blocks.push(move reply)
+    a.streaming = true
 }
 
 priv fn add_text(mut a: App, text: str) {
@@ -171,7 +182,7 @@ priv fn entry_rows(e: Entry, cols: u64) -> Vec<Row> {
                     else if line.starts_with("+") { ink(ROSE) }
                     else if line.starts_with("-") { ink(GREY) }
                     else { ink(MUTED) }
-                wrap_text(mut rows, line, style, if path { "  " } else { "    " }, style, width)
+                if path { wrap_text(mut rows, line, style, "  ", style, width) } else { wrap_change(mut rows, line, style, width) }
                 path = false
             }
         },
@@ -242,9 +253,11 @@ priv fn paint_info(status: Status, i: u64, mut v: tui.View<Msg>) {
 /// The part of the input that is seen, wrapped, and where the cursor goes in it.
 priv struct InputView { text: str, rows: u64, col: u64, row: u64 }
 
-priv fn input_view(input: tui.TextInputState, width: u64, max_rows: u64) -> InputView {
-    let text = input.text()
-    let caret = input.caret()
+/// Columns for the input in a window of `cols`.
+priv fn input_width(cols: u64) -> u64 { if cols > 7 { cols - 7 } else { 1 } }
+
+/// The input wrapped: where each row starts, and the column and the row of the cursor.
+priv fn input_rows(text: str, caret: u64, width: u64) -> (Vec<u64>, u64, u64) {
     let starts: Vec<u64> = [0]
     let col = 0u64
     let at = 0u64
@@ -261,6 +274,35 @@ priv fn input_view(input: tui.TextInputState, width: u64, max_rows: u64) -> Inpu
         at = next
     }
     if caret >= text.len() { caret_col = col; caret_row = starts.len() - 1 }
+    (starts, caret_col, caret_row)
+}
+
+/// Moves the cursor one row up or down as the user sees them: a long line takes several.
+priv fn move_row(mut a: App, back: bool) {
+    let text = a.input.text()
+    let (starts, col, row) = input_rows(text, a.input.caret(), input_width(a.cols))
+    if (back && row == 0) || (!back && row + 1 >= starts.len()) { return }
+    let to = if back { row - 1 } else { row + 1 }
+    let at = starts[to]
+    let x = 0u64
+    while at < text.len() && text.byte(at) != '\n' {
+        let next = std.text.next_grapheme(text, at)
+        x += std.text.grapheme_width(text[at..next])
+        // The end of a row that goes on below is already the next one.
+        if x > col || (to + 1 < starts.len() && next >= starts[to + 1]) { break }
+        at = next
+    }
+    while true {
+        let now = a.input.caret()
+        if now == at || (back && now < at) || (!back && now > at) { break }
+        let _ = a.input.handle_key(tui.KeyEvent { code: if back { terminal.KEY_LEFT } else { terminal.KEY_RIGHT } })
+        if a.input.caret() == now { break }
+    }
+}
+
+priv fn input_view(input: tui.TextInputState, width: u64, max_rows: u64) -> InputView {
+    let text = input.text()
+    let (starts, caret_col, caret_row) = input_rows(text, input.caret(), width)
     let rows = std.num.min<u64>(starts.len(), max_rows)
     let first = std.num.min<u64>(if caret_row >= rows { caret_row + 1 - rows } else { 0 }, starts.len() - rows)
     let shown = ""
@@ -408,7 +450,7 @@ pub fn draw(mut a: App, mut v: tui.View<Msg>) {
     let thinking = if a.busy && a.ask is .None { 1u64 } else { 0 }
     let room = rows.saturating_sub(air + frame + thinking)
     let asked: Option<AskView> = if a.ask is .Some(ask) { .Some(ask_view(a, ask, cols, room)) } else { .None }
-    let typed = input_view(a.input, if cols > 7 { cols - 7 } else { 1 }, std.num.clamp<u64>(rows / 3, 1, INPUT_ROWS))
+    let typed = input_view(a.input, input_width(cols), std.num.clamp<u64>(rows / 3, 1, INPUT_ROWS))
     let low = if asked is .Some(q) { q.panel.len() } else { typed.rows }
     let gap = room.saturating_sub(low)
 
@@ -533,7 +575,7 @@ priv fn help(a: App) -> str {
         if c.alias.len() > 0 { text.push(" · ${c.alias}") }
         text.push("\n")
     }
-    text.push("\nEnter sends. Shift+Enter or Ctrl+J adds a line. Up and Down bring back what you sent.\nPage Up and Page Down move through the conversation. Esc stops. Ctrl+C exits.")
+    text.push("\nEnter sends. Shift+Enter or Ctrl+J adds a line. Up and Down bring back what you sent.\nPage Up and Page Down move through the conversation. Esc stops. Ctrl+C stops, clears what you wrote or exits.")
     text
 }
 
@@ -551,7 +593,7 @@ pub fn submit(mut a: App, line: str) -> Effect {
         remember(mut a, text)
         if name == "/help" {
             let all = help(a)
-            add(mut a, .Note, all)
+            add_aside(mut a, all)
             a.up = 0
             return .Redraw
         }
@@ -688,7 +730,8 @@ priv fn press(mut a: App, code: u32, mods: u8, kind: u8) -> Effect {
             a.menu_pick = (a.menu_pick + (if back { found.len() - 1 } else { 1 })) % found.len()
             return .Redraw
         }
-        if recall(mut a, back) { return .Redraw }
+        if !recall(mut a, back) { move_row(mut a, back) }
+        return .Redraw
     }
     if code == terminal.KEY_TAB {
         if found.len() > 0 { set_input(mut a, "${a.commands[found[a.menu_pick]].name} ") }
@@ -698,8 +741,8 @@ priv fn press(mut a: App, code: u32, mods: u8, kind: u8) -> Effect {
     match a.input.handle_key(tui.KeyEvent { code, mods, kind }) {
         .Submit => {
             let text = a.input.text()
-            // The menu runs what it points at, unless the whole name of a command is written.
-            if found.len() > 0 && find_command(a.commands, text) is .None { text = a.commands[found[a.menu_pick]].name.clone() }
+            // The menu runs what it points at, unless the user wrote a whole name and chose nothing.
+            if found.len() > 0 && (a.menu_pick > 0 || find_command(a.commands, text) is .None) { text = a.commands[found[a.menu_pick]].name.clone() }
             return submit_input(mut a, text)
         },
         _ => if a.input.rev() != before { edited(mut a) },

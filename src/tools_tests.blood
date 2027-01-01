@@ -539,9 +539,9 @@ test "a whole project with the real compiler" {
             }
             assert questions(take_seen(script)) == 0
 
-            // The project was made in this request, so undoing takes its files away.
-            assert undo(mut desk).len() > 2
-            assert !std.sys.Fs.exists("${desk.root}/app-1/main.blood")?
+            // The project was made in this request, so undoing takes it away, with what was built.
+            assert undo(mut desk).len() > 2 && desk.undo.is_empty()
+            assert !std.sys.Fs.exists("${desk.root}/app-1")?
             assert desk.dirty.is_empty()
             assert desk.project == ""
         }
@@ -628,5 +628,138 @@ test "a program left behind does not hang the run, and time runs out" {
             assert late.text.len <= TEXT_MAX + 100
             assert is_dead_within(pid_file, 300)
         }
+    }
+}
+
+test "undo brings back a whole project, with its permissions" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        desk.edits_ok = true
+        let file = "${desk.root}/demo/a.md"
+        std.sys.write_text(file, "old\n")?
+        let _ = std.sys.run_argvs([["/bin/chmod", "754", file.clone()]], 1)?
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            assert (run_tool(mut desk, "edit_file", args_of(["path", "demo/a.md", "old", "old", "new", "new"]))?).ok
+            assert (std.sys.Fs.lstat(file)?).mode & 0o777 == 0o754
+            assert (run_tool(mut desk, "write_file", args_of(["path", "demo/b.md", "content", "x"]))?).ok
+            std.sys.Fs.remove_tree("${desk.root}/demo")?
+            assert undo(mut desk).len() == 2 && desk.undo.is_empty()
+            assert std.sys.Fs.read_text(file)? == "old\n" && (std.sys.Fs.lstat(file)?).mode & 0o777 == 0o754
+            assert std.sys.Fs.list("${desk.root}/demo")?.len() == 1
+        }
+    }
+}
+
+test "undo never discards what the user wrote afterwards" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        desk.edits_ok = true
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            for text in ["one\n", "two\n"] {
+                for path in ["demo/a.md", "demo/b.md", "demo/c.md"] { assert (run_tool(mut desk, "write_file", args_of(["path", path, "content", text]))?).ok }
+            }
+            std.sys.write_text("${desk.root}/demo/a.md", "two, and mine\n")?
+            std.sys.Fs.remove("${desk.root}/demo/c.md")?
+            assert undo(mut desk) == ["demo/c.md", "demo/b.md"]
+            assert desk.undo.len() == 1 && std.sys.Fs.read_text("${desk.root}/demo/a.md")? == "two, and mine\n"
+        }
+    }
+}
+
+test "edits in a file that mixes both kinds of line ends" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        desk.edits_ok = true
+        let file = "${desk.root}/demo/a.md"
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            let mixed = "a\nb\r\na\nc\na\r\nb\n"
+            for (before, old, new, after) in [
+                (mixed.clone(), "a\nb", "x", "twice"),
+                (mixed.clone(), "a\nc", "1\n2", "a\nb\r\n1\n2\na\r\nb\n"),
+                ("ñ\nb\r\nc\r\nd", "b\nc", "1\n2", "ñ\n1\r\n2\r\nd"),
+                ("ñ\nb\r\nc\r\nd", "c", "1\n2", "ñ\nb\r\n1\r\n2\r\nd"),
+                ("ñ\nb\r\nc\r\nd", "d", "1\n2", "ñ\nb\r\nc\r\n1\r\n2"),
+                ("a\r\nb\r\n", "\nb", "", "a\r\n"),
+                ("a\nb", "b", "1\n2", "a\n1\n2"),
+            ] {
+                std.sys.write_text(file, before)?
+                let r = run_tool(mut desk, "edit_file", args_of(["path", "demo/a.md", "old", old, "new", new]))?
+                if after == "twice" { assert !r.ok && r.text.contains("2 times") }
+                else { assert r.ok && std.sys.Fs.read_text(file)? == after }
+            }
+        }
+    }
+}
+
+test "what could not be searched, listed or read whole is said" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        let root = desk.root.clone()
+        std.sys.Fs.make_dir_all("$root/demo/closed")?
+        std.sys.Fs.make_dir_all("$root/demo/empty")?
+        std.sys.write_text("$root/demo/big.txt", std.text.repeat("a", READ_MAX + 1))?
+        std.sys.write_text("$root/demo/exact.txt", std.text.repeat("needle\n", SEARCH_MAX))?
+        let _ = std.sys.run_argvs([["/bin/chmod", "0", "$root/demo/closed"]], 1)?
+        defer { let _ = try std.sys.run_argvs([["/bin/chmod", "700", "$root/demo/closed"]], 1) }
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            let none = (run_tool(mut desk, "search", "{\"text\":\"nowhere\"}")?).text
+            assert none.starts_with("Nothing found.") && none.contains("demo/big.txt") && none.contains("demo/closed/")
+            // As many as fit, and not one more: nothing was cut.
+            assert !(run_tool(mut desk, "search", "{\"text\":\"needle\"}")?).text.contains("… cut at")
+            let list = (run_tool(mut desk, "list_files", "")?).text
+            assert list.contains("closed/ (cannot be opened)\n") && list.contains("exact.txt")
+            assert (run_tool(mut desk, "list_files", "{\"path\":\"demo/empty\"}")?).text.contains("no files to show")
+            std.sys.write_text("$root/demo/end.md", "a\nb")?
+            assert (run_tool(mut desk, "read_file", "{\"path\":\"demo/end.md\"}")?).text == "1: a\n2: b\n… the last line has no line break at its end\n"
+            desk.edits_ok = true
+            assert (run_tool(mut desk, "write_file", args_of(["path", "demo/cafe\u{301}.md", "content", "x"]))?).text.contains("as one character")
+            assert (run_tool(mut desk, "write_file", args_of(["path", "demo/café.md", "content", "x"]))?).ok
+        }
+    }
+}
+
+test "a project that was stopped halfway can be undone" {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        std.sys.Fs.make_dir_all("${desk.home}/.blood/bin")?
+        let blood = "${desk.home}/.blood/bin/blood"
+        std.sys.write_text(blood, "#!/bin/sh\nmkdir $$2\necho a > $$2/main.blood\necho b > $$2/package.blood\n/bin/sleep 300\n")?
+        let _ = std.sys.run_argvs([["/bin/chmod", "755", blood]], 1)?
+        let root = desk.root.clone()
+        scope {
+            let task = fork {
+                let mine = desk.clone()
+                provide { Front.Quiet } {
+                    let _ = try { run_tool(mut mine, "new_project", "{\"name\":\"half\"}")?.ok } catch { Stopped {} => false }
+                }
+                let back = undo(mut mine)
+                std.sys.write_text("${mine.home}/undone", std.text.join(back, " ")) ?? ()
+            }
+            for _ in 0..200 {
+                if std.sys.Fs.exists("$root/half/package.blood") ?? false { break }
+                std.tasks.sleep(std.time.millis(50)) ?? ()
+            }
+            task.cancel()
+        }
+        assert std.sys.Fs.read_text("$root/../home/undone")? == "half/package.blood half/main.blood half"
+        assert !std.sys.Fs.exists("$root/half")?
     }
 }

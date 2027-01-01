@@ -482,3 +482,48 @@ test "the status bar loses parts when narrow" {
     let local = Status { model: "m", project: "", cost: 0.0, tokens: 1234, priced: false, learn: true }
     assert status_right(local, 60) == "learning · 1234 tokens · /help"
 }
+
+test "code marks inside a line are not a fence, and nothing is lost" {
+    assert plain(markdown("```let x = 1```\nafter", 60)).contains("let x = 1") && plain(markdown("```let x = 1```\nafter", 60)).contains("  after")
+    assert plain(markdown("~~~ `a`\nx\n~~~", 60)) == "●   x\n"
+}
+
+test "a change shows every space it has" {
+    let a = app()
+    hear(mut a, .Diff, "a.md\n+ab   cd  ef\n+end  \n+   \n same ")
+    assert plain(entry_rows(a.blocks[0].entry, 14)) == "  a.md\n    +ab   cd\n      ef\n    +end··\n    +···\n     same \n"
+}
+
+test "help does not cut the reply that is being written" {
+    let a = app()
+    let _ = submit(mut a, "go")
+    let _ = receive(mut a, .Text { text: "one **tw" })
+    let _ = submit(mut a, "/help")
+    let _ = receive(mut a, .Text { text: "o**" })
+    assert a.blocks.len() == 3 && a.blocks[1].entry.kind == .Note && a.blocks[2].entry.text == "one **two**"
+}
+
+test "Enter runs what the menu points at, also with a whole name written" {
+    let a = App.new([("model-check", "a skill")])
+    write(mut a, "/model")
+    assert menu(a).len() == 2
+    let _ = press_key(mut a, terminal.KEY_DOWN)
+    assert press_key(mut a, terminal.KEY_ENTER) == .Send { line: "/model-check" }
+}
+
+test "Up and Down move through the rows of a long line" {
+    let a = app()
+    let _ = look(mut a, 17, 24)
+    write(mut a, "abcdefghij1234567890xyz")
+    for (code, at) in [(terminal.KEY_UP, 13u64), (terminal.KEY_UP, 3), (terminal.KEY_UP, 3), (terminal.KEY_DOWN, 13), (terminal.KEY_DOWN, 23), (terminal.KEY_DOWN, 23)] {
+        let _ = press_key(mut a, code)
+        assert a.input.caret() == at
+    }
+    let b = app()
+    let _ = look(mut b, 17, 24)
+    write(mut b, "漢字漢字漢字\nñandú")
+    for (code, at) in [(terminal.KEY_UP, 18u64), (terminal.KEY_UP, 3), (terminal.KEY_DOWN, 18), (terminal.KEY_DOWN, 22)] {
+        let _ = press_key(mut b, code)
+        assert b.input.caret() == at
+    }
+}

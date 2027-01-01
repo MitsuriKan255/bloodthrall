@@ -358,3 +358,47 @@ test "migrate changes nothing when refused, up to date, newer or unclear" {
         }?
     }
 }
+
+// What fills the context, and what the model gets when something was cut
+
+test "results read since the last reply count, and old ones are cut to fit" {
+    provide { std.sys.Host } {
+        let big = "${"0123456789".repeat(20)}\n".repeat(500)
+        let read = calls("read_file", "{\"path\":\"demo/data.txt\"}")
+        // A server with little context, and that never says how much was used.
+        read.total_tokens = 0
+        play(Script { replies: [move read, says("SUM"), says("two")], plain: [ModelInfo { id: "m", name: "m", input: 0.0, output: 0.0, context: 16_000 }] }, ["a"], { w, s =>
+            assert s.bodies.len() == 3 && s.bodies[1].contains("the rest was cut") && !s.bodies[1].contains("\"tools\"")
+            assert s.bodies[1].len() / 4 < 16_000 && s.bodies[2].contains("SUM") && w.chat.messages.len() == 4
+        }, "", "http://localhost:8000/v1", "", "x", big)?
+    }
+}
+
+test "a call cut by the length limit is explained to the model" {
+    provide { std.sys.Host } {
+        let half = calls("write_file", "{\"path\":\"demo/main.blood\",\"content\":\"names")
+        half.finish = "length"
+        play(Script { replies: [move half, says("ok")] }, ["a"]) { _, s =>
+            assert s.asked.len() == 0 && s.bodies[1].contains("smaller pieces") && shows(s, "length limit")
+        }?
+    }
+}
+
+test "a filtered reply is explained" {
+    provide { std.sys.Host } {
+        play(Script { replies: [Reply { text: "half", finish: "content_filter" }, Reply { finish: "content_filter" }] }, ["a", "b"]) { _, s =>
+            assert shows(s, "filter cut this reply") && shows(s, "filter blocked the reply")
+        }?
+    }
+}
+
+test "a path is a request, and a command may be followed by a new line" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("one"), says("two")] }, ["/usr/bin/foo fails, why?", "/review\nthe parser"]) { w, s =>
+            assert s.bodies.len() == 2 && s.bodies[1].contains("LOOK CLOSELY") && !shows(s, "Unknown command")
+            // Resuming shows what the user typed, not what it stands for.
+            let seen = transcript(w.chat.messages)
+            assert seen.len() == 4 && seen[2].text == "/review\nthe parser" && w.chat.title == "/usr/bin/foo fails, why?"
+        }?
+    }
+}

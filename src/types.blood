@@ -102,6 +102,8 @@ pub struct Reply {
     /// Raw `reasoning_details` items joined with commas, only when they carry a signature.
     pub details: str = "",
     pub calls: Vec<Call> = [],
+    /// Which call the last piece at each stream index went to.
+    pub slots: Vec<(u64, u64)> = [],
     /// `stop`, `tool_calls`, `length`… or empty when the stream was cut.
     pub finish: str = "",
     pub cost: f64 = 0.0,
@@ -138,8 +140,16 @@ pub service Brain {
 /// What a tool gives back to the model.
 pub struct ToolResult { pub ok: bool, pub text: str }
 
-/// A file as it was before the last request changed it, for `/undo`.
-pub struct Saved { pub path: str, pub before: Option<str> }
+/// A file as it was before the last request changed it, for `/undo`. A path with one name is a
+/// project that did not exist.
+pub struct Saved {
+    pub path: str,
+    pub before: Option<str>,
+    /// What was left there. Anything else was written by the user, and is not undone.
+    pub after: Option<str> = .None,
+    /// The permissions it had.
+    pub mode: Option<u32> = .None,
+}
 
 /// What the tools need to know and may change.
 pub struct Desk {

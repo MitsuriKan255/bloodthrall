@@ -12,10 +12,12 @@
 ///     }
 namespace bloodthrall
 
-priv const MAX_REPLY_BYTES: u64 = 8_388_608u64
+/// Of the stream, where the JSON around each piece of text takes far more than the text.
+priv const MAX_REPLY_BYTES: u64 = 67_108_864u64
 priv const MAX_ERROR_BYTES: u64 = 65_536u64
 priv const MAX_CALLS: u64 = 64u64
 priv const ATTEMPTS: u64 = 4u64
+pub const TOO_LONG: str = "The conversation is too long for this model. Use /compact or /new."
 
 /// The macOS sandbox hides the Security service, so trust anchors come from this file.
 pub layer Roots: std.sys.TlsRoots needs { std.sys.Fs } {
@@ -128,6 +130,8 @@ priv fn stream_once(key: str, s: Server, payload: str) -> Reply
     let parser = http.SseParser.new()
     let reply = Reply {}
     let seen = 0u64
+    let events = 0u64
+    let loose = std.bytes.Bytes.new()
     let over = false
     while !over {
         stop_check()?
@@ -137,18 +141,17 @@ priv fn stream_once(key: str, s: Server, payload: str) -> Reply
             http.ClientBodyChunk { data: [], done: true }
         } }
         seen += chunk.data.len()
-        if seen > MAX_REPLY_BYTES { fail Failure { text: "The reply was over 8 MB, so it was dropped. Ask for something smaller." } }
+        if seen > MAX_REPLY_BYTES { fail Failure { text: "The reply was over 64 MB, so it was dropped. Ask for something smaller." } }
+        if events == 0u64 { loose.push_bytes(chunk.data[..]) }
         let at = 0u64
         while !over && at < chunk.data.len() {
             let event = try { parser.step(chunk.data[..], mut at)? } catch { e => fail unreadable(s) }
             if move event is .Some(ev) {
+                events += 1u64
                 if ev.data == "[DONE]" {
                     over = true
                 } else {
-                    let text = try { reply.feed(ev.data)? } catch {
-                        std.json.Bad { at, field, expected, found } => fail unreadable(s),
-                        ApiError { text } => fail Failure { text },
-                    }
+                    let text = reply.take(ev.data, s)?
                     if text.len() > 0u64 { Front.tell(.Text { text }) }
                 }
             }
@@ -156,6 +159,15 @@ priv fn stream_once(key: str, s: Server, payload: str) -> Reply
         if chunk.done { over = true }
     }
     stop_check()?
+    if events == 0u64 {
+        // Not a stream: an error, or a server that answers all at once.
+        let whole = std.text.from_utf8_lossy(loose.view_of()).trim()
+        if whole.starts_with("<") { fail unreadable(s) }
+        if whole.starts_with("{") {
+            let text = reply.take(whole, s)?
+            if text.len() > 0u64 { Front.tell(.Text { text }) }
+        }
+    }
     // Once any text or call has arrived, asking again is not allowed.
     let received = reply.text != "" || reply.calls.len() > 0u64
     reply.seal()
@@ -163,6 +175,35 @@ priv fn stream_once(key: str, s: Server, payload: str) -> Reply
         fail Failure { text: "The connection was cut before the model answered. Try again.", retry: !received }
     }
     reply
+}
+
+/// `feed`, with what to do when it fails.
+pub fn Reply.take(mut r: Reply, data: str, s: Server) -> str fails { Failure } {
+    let waiting = r.text == "" && r.calls.len() == 0u64
+    try { r.feed(data)? } catch {
+        std.json.Bad { .. } => fail unreadable(s),
+        ApiError { text } => {
+            let status = error_code(data)
+            fail Failure { text, status, retry: waiting && is_passing(status, s) }
+        },
+    }
+}
+
+/// The HTTP status that an error inside a stream stands for, or 0.
+priv fn error_code(data: str) -> u16 {
+    let found: Option<u64> = try {
+        let root = std.json.Cursor.new(data)
+        if root.opt_field("error")? is .Some(error) { return std.num.min<u64>(count(error, "code") ?? 0u64, 999u64).to_u16() }
+        let choices = root.field("choices")?
+        let .Some(choice) = choices.next_elem()? else { return 0u16 }
+        count(choice.field("error")?, "code") ?? 0u64
+    }
+    std.num.min<u64>(found ?? 0u64, 999u64).to_u16()
+}
+
+/// Whether the same request may work in a moment. What fails in a server on this Mac stays failing.
+priv fn is_passing(status: u16, s: Server) -> bool {
+    status == 408u16 || status == 429u16 || (status >= 500u16 && !(s.local && !s.openrouter))
 }
 
 priv fn unreadable(s: Server) -> Failure {
@@ -229,18 +270,23 @@ priv fn provider_message(body: str) -> str {
     try {
         let src = std.bytes.of_str(body)
         let error = std.json.Cursor.new(src[..]).field("error")?
-        if error.kind()? is .Str { return error.as_str()? }
-        let message = error.str_or("message", "")?
-        let raw = ""
-        if error.opt_field("metadata")? is .Some(meta) {
-            if meta.opt_field("raw")? is .Some(r) {
-                if r.kind()? is .Str { raw = r.as_str()? }
-            }
-        }
-        if raw == "" { message } else { "${message}: ${raw}" }
+        error_text(error)?
     } catch {
         std.json.Bad { at, field, expected, found } => body.clone(),
     }
+}
+
+/// The message of an error, with what the provider behind OpenRouter said.
+priv fn error_text(error: std.json.Cursor) -> str fails { std.json.Bad } {
+    if error.kind()? is .Str { return error.as_str()? }
+    let message = error.str_or("message", "")?
+    let raw = ""
+    if error.opt_field("metadata")? is .Some(meta) {
+        if meta.opt_field("raw")? is .Some(r) {
+            if r.kind()? is .Str { raw = r.as_str()? }
+        }
+    }
+    if raw == "" { message } else { "${message}: ${raw}" }
 }
 
 priv fn status_failure(status: u16, body: str, s: Server, key: str, after: u64) -> Failure {
@@ -250,7 +296,7 @@ priv fn status_failure(status: u16, body: str, s: Server, key: str, after: u64) 
     let detail = if said == "" { "" } else { " (${shorten(said, 300u64)})" }
     let long = said.contains("context length") || said.contains("context_length") || said.contains("context window") || said.contains("too long")
     let text = if status == 413u16 || (status == 400u16 && long) {
-        "The conversation is too long for this model. Use /compact or /new."
+        TOO_LONG
     } else if status == 400u16 && said.contains("does not support tools") {
         "This model cannot use tools, which Bloodthrall needs to work. Pick another with /model."
     } else if status == 400u16 {
@@ -272,7 +318,7 @@ priv fn status_failure(status: u16, body: str, s: Server, key: str, after: u64) 
     } else {
         "${s.name} answered HTTP ${status}${detail}."
     }
-    Failure { text, status, after, retry: status == 408u16 || status == 429u16 || (status >= 500u16 && !(s.local && !s.openrouter)) }
+    Failure { text, status, after, retry: is_passing(status, s) }
 }
 
 /// Applies one `data:` payload of the stream and returns the new visible text.
@@ -292,9 +338,16 @@ pub fn Reply.feed(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError
     let .Some(choice) = choices.next_elem()? else { return out }
     if choice.opt_field("error")? is .Some(error) { fail model_error(error)? }
     if choice.opt_str("finish_reason")? is .Some(reason) { r.finish = reason.clone() }
-    let .Some(delta) = choice.opt_field("delta")? else { return out }
+    let piece = choice.opt_field("delta")?
+    // A server that does not stream sends the whole message.
+    if piece is .None { piece = choice.opt_field("message")? }
+    let .Some(delta) = piece else { return out }
     if delta.opt_field("content")? is .Some(content) {
         let text = visible_text(content)?
+        r.text.push(text)
+        out.push(text)
+    }
+    if delta.opt_str("refusal")? is .Some(text) {
         r.text.push(text)
         out.push(text)
     }
@@ -346,7 +399,8 @@ priv fn visible_text(content: std.json.Cursor) -> str fails { std.json.Bad } {
 }
 
 priv fn model_error(error: std.json.Cursor) -> ApiError fails { std.json.Bad } {
-    let message = terminal.sanitize(if error.kind()? is .Str { error.as_str()? } else { error.str_or("message", "unknown error")? })
+    let said = error_text(error)?
+    let message = terminal.sanitize(if said == "" { "unknown error" } else { said })
     ApiError { text: "The model stopped with an error: ${shorten(message, 300u64)}. Try again or use /model." }
 }
 
@@ -367,6 +421,7 @@ priv fn Reply.add_call(mut r: Reply, item: std.json.Cursor) fails { std.json.Bad
     let at = count
     if index is .Some(i) {
         at = std.num.min(i, MAX_CALLS)
+        for (given, slot) in r.slots { if given == i { at = slot } }
     } else if id == "" && count > 0u64 && (name == "" || r.calls[count - 1u64].name == "") {
         at = count - 1u64
     }
@@ -378,6 +433,11 @@ priv fn Reply.add_call(mut r: Reply, item: std.json.Cursor) fails { std.json.Bad
         }
     }
     if at >= MAX_CALLS { return }
+    // The next pieces at this index belong to the same call, even without an id.
+    if index is .Some(i) {
+        r.slots.retain { pair => pair.0 != i }
+        r.slots.push((i, at))
+    }
     if r.calls.len() <= at { r.calls.reserve(at + 1u64 - r.calls.len()) }
     while r.calls.len() <= at { r.calls.push(Call { id: "", name: "", args: "" }) }
     if r.calls[at].id == "" { r.calls[at].id = id.clone() }

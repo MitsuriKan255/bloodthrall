@@ -413,11 +413,11 @@ def first_run(c):
 
     t = c.start(cmd, home)
     t.wait("Folder [~/Bloodthrall]")
-    for bad in ("~", "/", c.dir, app + "/share", "~/.bloodthrall/x"):
+    for bad in ("~", "/", c.dir, app + "/share", "~/.bloodthrall/x", "~nobody/x"):
         t.line(bad)
         t.pump(0.4)
         assert "OpenRouter key" not in t.text(), bad
-    t.line("~/code here")
+    t.line(home + "/code\\ here ")  # as Finder writes a dragged folder
     t.wait("Provider [1]")
     t.line("9")
     t.wait("from 1 to 4")
@@ -459,6 +459,11 @@ def first_run(c):
     assert "Work folder" not in t.raw and "deepseek" in t.text()
     t.send("\x03")
     assert t.finish() == 0
+
+    for given, real in (("", None), ("~bob/x", None), ("~/code here", "/code here")):
+        r = subprocess.run(cmd + ["folder", given], cwd=c.dir, env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        assert (r.stdout.strip() == home + real) if real else (r.returncode == 1 and "Invalid folder path" in r.stderr), r
+    assert not os.path.exists(c.dir + "/~bob")
 
     # A damaged choice can be repaired with the command it names.
     with open(home + "/.config/bloodthrall/provider", "w") as f:
@@ -625,7 +630,7 @@ def install(c):
             assert os.readlink(home + "/.local/bin/bloodthrall") == app + "/bin/bloodthrall"
             assert os.listdir(home + "/.local/share") == ["bloodthrall"]
         v = subprocess.run([home + "/.local/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stderr.strip() == "0.2.0", v
+        assert v.stdout.strip() == "0.2.0" and not v.stderr, v
         toolchain = home + "/.blood/toolchains/v0.0.27"
         os.makedirs(toolchain)
         os.makedirs(home + "/.blood/bin")
@@ -638,6 +643,14 @@ def install(c):
         os.symlink("toolchains/v0.0.31", home + "/.blood/default")
         r = go(good)
         assert r.returncode == 0 and "needs Blood" not in r.stdout, r
+        # A command of the user with that name is found before anything is replaced.
+        command = home + "/.local/bin/bloodthrall"
+        os.remove(command)
+        open(command, "w").close()
+        open(app + "/old.txt", "w").close()
+        r = go(good)
+        assert r.returncode == 1 and "not a symbolic link" in r.stderr and os.path.exists(app + "/old.txt"), r
+        os.remove(command)
         os.makedirs(app + "/.git")
         r = go(good)
         assert r.returncode == 1 and "is a clone" in r.stderr and os.path.exists(app + "/.git"), r

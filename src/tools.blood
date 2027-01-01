@@ -204,7 +204,7 @@ priv fn list_files(desk: Desk, path: str) -> ToolResult needs { Front, std.sys.F
     list_into(mut out, mut count, place.full, place.name(), 1)?
     step(true, "list ${place.name()}")
     if out.is_empty() {
-        out = if place.parts.is_empty() { "The work folder is empty. Create a project with new_project." } else { "The folder is empty." }
+        out = if place.parts.is_empty() { "The work folder is empty. Create a project with new_project." } else { "There are no files to show in this folder." }
     }
     if count > LIST_MAX { out.push("… cut at $LIST_MAX entries: list one of the folders to see more\n") }
     ToolResult { ok: true, text: out }
@@ -220,8 +220,14 @@ priv fn list_into(mut out: str, mut count: u64, dir: str, shown: str, depth: u64
         out.push(std.text.escape_term_hazards(e.name))
         match e.kind {
             .Dir => if depth < LIST_DEPTH {
-                out.push("/\n")
-                list_into(mut out, mut count, "$dir/${e.name}", e.name, depth + 1)?
+                out.push("/")
+                // One folder that cannot be opened does not hide the others.
+                let inner = ""
+                let why = try { list_into(mut inner, mut count, "$dir/${e.name}", e.name, depth + 1)?; "" } catch {
+                    Refused { .. } => " (cannot be opened)",
+                    _ => ?,
+                }
+                out.push("$why\n$inner")
             } else {
                 out.push("/ …\n")
             },
@@ -268,6 +274,7 @@ priv fn read_file(desk: Desk, path: str, from_line: Option<u64>, lines: Option<u
         at += 1
     }
     if at <= total { out.push("… lines $at to $total are left: read again with from_line $at\n") }
+    else if !text.ends_with("\n") { out.push("… the last line has no line break at its end\n") }
     step(true, if first == 1 && at > total { "read $name" } else { "read $name, lines $first-${at - 1}" })
     ToolResult { ok: true, text: out }
 }
@@ -277,7 +284,18 @@ priv fn without_end(line: str) -> str {
     line[0..line.rskip_bytes(line.len, { b => b == '\n' || b == '\r' })].clone()
 }
 
-priv struct Hunt { needle: str, hits: u64, files: u64, out: str }
+priv struct Hunt {
+    needle: str,
+    hits: u64 = 0,
+    files: u64 = 0,
+    out: str = "",
+    /// There was more to find than what fits.
+    more: bool = false,
+    /// There were more files than the ones looked at.
+    unseen: bool = false,
+    /// Files and folders that could not be opened or are too big.
+    skipped: Vec<str> = [],
+}
 
 priv fn search(desk: Desk, text: str, path: str) -> ToolResult needs { Front, std.sys.Fs } fails { Refused, Stopped } {
     if text.trim_view().is_empty() || text.contains("\n") || text.len > 300 {
@@ -286,20 +304,31 @@ priv fn search(desk: Desk, text: str, path: str) -> ToolResult needs { Front, st
     let place = locate(desk.root, path)?
     if place.stat is .None { fail Refused { why: "${place.name()} does not exist" } }
     refuse_hidden(place)?
-    let h = Hunt { needle: std.text.lower(text), hits: 0, files: 0, out: "" }
+    let h = Hunt { needle: std.text.lower(text) }
     if place.is_dir() { search_dir(mut h, place.full, place.rel, 0)? } else { search_in(mut h, place.full, place.rel) }
     step(true, "search ${std.text.fmt_quoted(safe_line(text))} in ${place.name()}: ${h.hits} found")
-    if h.hits == 0 { return ToolResult { ok: true, text: "Nothing found." } }
-    if h.hits >= SEARCH_MAX { h.out.push("… cut at $SEARCH_MAX: look for something more exact or in one folder\n") }
-    if h.files >= SEARCH_FILES { h.out.push("… stopped after $SEARCH_FILES files: search in one folder\n") }
+    if h.hits == 0 { h.out.push("Nothing found.") }
+    if h.more { h.out.push("… cut at $SEARCH_MAX: look for something more exact or in one folder\n") }
+    if h.unseen { h.out.push("\n… stopped after $SEARCH_FILES files: search in one folder\n") }
+    if !h.skipped.is_empty() {
+        let some = std.text.join(h.skipped.slice(0, std.num.min(h.skipped.len(), 5)), ", ")
+        h.out.push("\n… not searched, too big or not readable: $some${if h.skipped.len() > 5 { " and ${h.skipped.len() - 5} more" } else { "" }}\n")
+    }
     ToolResult { ok: true, text: move h.out }
 }
 
 priv fn search_dir(mut h: Hunt, dir: str, rel: str, depth: u64) -> () needs { std.sys.Fs } fails { Refused, Stopped } {
     if depth > 20 { return }
-    for e in visible_entries(dir, if rel.is_empty() { "the work folder" } else { rel })? {
+    let entries = try { visible_entries(dir, if rel.is_empty() { "the work folder" } else { rel })? } catch {
+        Refused { why } => {
+            if depth == 0 { fail Refused { why } }
+            h.skipped.push(std.text.escape_term_hazards("$rel/"))
+            return
+        },
+    }
+    for e in entries {
         if std.tasks.scope_cancelled() { fail Stopped {} }
-        if h.hits >= SEARCH_MAX || h.files >= SEARCH_FILES { return }
+        if h.more || h.unseen { return }
         let inner = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
         match e.kind {
             .Dir => search_dir(mut h, "$dir/${e.name}", inner, depth + 1)?,
@@ -309,18 +338,21 @@ priv fn search_dir(mut h: Hunt, dir: str, rel: str, depth: u64) -> () needs { st
     }
 }
 
-/// Files that are not text, too big or unreadable are left out.
+/// Files that are not text are left out.
 priv fn search_in(mut h: Hunt, full: str, rel: str) needs { std.sys.Fs } {
+    if h.files >= SEARCH_FILES { h.unseen = true; return }
     h.files += 1
-    let read = try { read_text_file(full, rel, FILE_MAX)? } catch { Refused { .. } => .None }
+    let read = try { read_text_file(full, rel, READ_MAX)? } catch {
+        Refused { .. } => { h.skipped.push(std.text.escape_term_hazards(rel)); return },
+    }
     let .Some(text) = read else { return }
     let low = std.text.lower(text)
     if !low.contains(h.needle) { return }
     let lines = text.split_views("\n")
     let lows = low.split_views("\n")
     for i in 0..lines.len() {
-        if h.hits >= SEARCH_MAX { return }
         if !lows[i].contains(h.needle) { continue }
+        if h.hits >= SEARCH_MAX { h.more = true; return }
         h.hits += 1
         h.out.push("${std.text.escape_term_hazards(rel)}:${i + 1}: ${cut_middle(lines[i].trim(), 240)}\n")
     }
@@ -368,23 +400,46 @@ priv fn edit_file(mut desk: Desk, path: str, old: str, new: str) -> ToolResult
     }
     if old.is_empty() { fail Refused { why: "`old` is empty; to write a whole file use write_file" } }
     check_written_text(new)?
-    // read_file hides Windows line ends, so the model cannot know about them.
-    let windows = text.contains("\r\n") && !old.contains("\r")
-    let wanted = if windows { old.replace("\n", "\r\n") } else { old.clone() }
-    let put = if windows { new.replace("\r\n", "\n").replace("\n", "\r\n") } else { new.clone() }
-    let at = try { text.find(wanted)? } catch {
+    // read_file hides Windows line ends, so the model cannot know about them, and a file may mix
+    // both kinds: the text is looked for, and counted, as the model sees it.
+    let flat = text.replace("\r\n", "\n")
+    let wanted = old.replace("\r\n", "\n")
+    let at = try { flat.find(wanted)? } catch {
         std.NotFound { .. } => fail Refused {
             why: "`old` is not in ${place.name()}. Read the file again and copy the text exactly, with its spaces and without line numbers",
         },
     }
     // From the next character on, so that two that overlap are seen too.
-    let next = at + std.text.scalar_len(text.byte(at))
-    if text[next..text.len].contains(wanted) {
-        let times = std.num.max(text.count(wanted), 2)
+    let next = at + std.text.scalar_len(flat.byte(at))
+    if flat[next..flat.len].contains(wanted) {
+        let times = std.num.max(flat.count(wanted), 2)
         fail Refused { why: "`old` appears $times times in ${place.name()}; include more lines around it so that it appears once" }
     }
-    let after = "${text[0..at]}$put${text[(at + wanted.len)..text.len]}"
+    let from = place_in(text, at)
+    let to = place_in(text, at + wanted.len)
+    let put = if windows_line(text, from, to) { new.replace("\r\n", "\n").replace("\n", "\r\n") } else { new.clone() }
+    let after = "${text[0..from]}$put${text[to..text.len]}"
     change(mut desk, place, .Some(text), after)?
+}
+
+/// Where a position of the text without the `\r` of its line ends falls in the real one.
+priv fn place_in(text: str, flat: u64) -> u64 {
+    let at: u64 = 0
+    let left = flat
+    while left > 0 {
+        at += if text.byte(at) == '\r' && at + 1 < text.len && text.byte(at + 1) == '\n' { 2 } else { 1 }
+        left -= 1
+    }
+    at
+}
+
+/// Whether the lines around a piece end like in Windows: its own first line end, or the next one,
+/// or the last one before it.
+priv fn windows_line(text: str, from: u64, to: u64) -> bool {
+    let end = text.find_byte_in(from, text.len, '\n')
+    if end < text.len { return end > 0 && text.byte(end - 1) == '\r' }
+    let before = text[0..std.num.min(from, to)].rskip_bytes(from, { b => b != '\n' })
+    before > 1 && text.byte(before - 2) == '\r'
 }
 
 /// Shows a change, asks, and writes exactly what was shown.
@@ -404,27 +459,40 @@ priv fn change(mut desk: Desk, place: Place, before: Option<str>, after: str) ->
     let now = locate(desk.root, place.rel)?
     check_writable(now)?
     if current_text(now)? != before { fail Refused { why: "$name changed in the meantime; read it again" } }
-    write_text_file(now, after)?
-    keep_before(mut desk, now.rel, before)
+    write_text_file(now, after, mode_of(now))?
+    keep_before(mut desk, now.rel, before, .Some(after.clone()), mode_of(now))
     touched(mut desk, now)
     let (added, removed) = diff_size(diff_text(name, before, after))
     step(true, "${if before.is_none() { "created" } else { "changed" }} $name (+$added -$removed)")
     ToolResult { ok: true, text: "$name written (+$added -$removed lines)." }
 }
 
-priv fn write_text_file(p: Place, text: str) -> () needs { std.sys.Fs } fails { Refused } {
+priv fn mode_of(p: Place) -> Option<u32> { if p.stat is .Some(s) { .Some(s.mode.to_u32() & 0o777) } else { .None } }
+
+/// Writes a whole file at once. `mode` is for the ones that already had permissions.
+priv fn write_text_file(p: Place, text: str, mode: Option<u32>) -> () needs { std.sys.Fs } fails { Refused } {
     try {
         if p.known + 1 < p.parts.len() {
             std.sys.Fs.make_dir_all(p.full[0..(p.full.len - p.parts[p.parts.len() - 1].len - 1)])?
         }
-        std.sys.Fs.write_atomic(p.full, text)?
+        // Like `write_atomic`, but the new file gets the permissions of the old one.
+        let (staged, fd) = std.sys.AtomicFile.into_parts(std.sys.AtomicFile.create(p.full, 0o644)?)
+        errdefer { let _ = try std.sys.Fs.remove_os(staged) }
+        let wrong: Option<std.sys.IoError> = try {
+            std.sys.Fs.write_all(fd, text)?
+            if mode is .Some(m) { std.sys.set_file_mode(fd, m)? }
+            .None
+        } catch { e => .Some(e) }
+        std.sys.Fs.close(move fd)?
+        if wrong is .Some(e) { fail e.clone() }
+        std.sys.Fs.rename_os(staged, std.path.OsPath.from_str(p.full))?
     } catch { e => fail cannot("write ${p.name()}", e) }
 }
 
-/// Keeps how a file was before the request, only the first time.
-priv fn keep_before(mut desk: Desk, rel: str, before: Option<str>) {
-    for s in desk.undo { if s.path == rel { return } }
-    desk.undo.push(Saved { path: rel.clone(), before: before.clone() })
+/// Keeps how a file was before the request, only the first time, and what it holds now.
+priv fn keep_before(mut desk: Desk, rel: str, before: Option<str>, after: Option<str>, mode: Option<u32>) {
+    for s in mut desk.undo { if s.path == rel { s.after = after.clone(); return } }
+    desk.undo.push(Saved { path: rel.clone(), before: before.clone(), after: after.clone(), mode })
 }
 
 /// The project of `p` is now the current one; if its code changed, it must be checked again.
@@ -459,7 +527,7 @@ priv fn delete_file(mut desk: Desk, path: str) -> ToolResult
             fail Refused { why: "$name changed in the meantime" }
         }
         remove(now)?
-        if before is .Some(_) { keep_before(mut desk, now.rel, before) }
+        if before is .Some(_) { keep_before(mut desk, now.rel, before, .None, mode_of(now)) }
         touched(mut desk, now)
     }
     step(true, "deleted $name")
@@ -516,9 +584,24 @@ pub fn undo(mut desk: Desk) -> Vec<str> needs { std.sys.Fs } {
 
 priv fn restore(root: str, s: Saved) -> () needs { std.sys.Fs } fails { Refused } {
     let p = locate(root, s.path)?
+    if p.parts.len() == 1 { return restore_project(p)? }
+    if p.known == 0 {
+        // The whole project was deleted afterwards.
+        if s.before is .None { return }
+        try { std.sys.Fs.make_dir_all("$root/${p.parts[0]}")? } catch { e => fail cannot("create ${p.parts[0]}", e) }
+        p = locate(root, s.path)?
+    }
     check_in_project(p)?
     if p.stat.is_some() && !p.is_file() { fail Refused { why: "${p.name()} is not a file any more" } }
-    if s.before is .Some(text) { return write_text_file(p, text)? }
+    let now = current_text(p)?
+    // The compiler keeps package.lock up to date by itself.
+    if now.is_some() && now != s.before && now != s.after && !s.path.ends_with("/package.lock") {
+        fail Refused { why: "${p.name()} changed afterwards" }
+    }
+    if s.before is .Some(text) {
+        if now != s.before { write_text_file(p, text, s.mode)? }
+        return
+    }
     if p.stat.is_some() { remove(p)? }
     // Folders that were made for the file go too, as long as nothing else is in them.
     for n in 1..p.parts.len() {
@@ -527,6 +610,19 @@ priv fn restore(root: str, s: Saved) -> () needs { std.sys.Fs } fails { Refused 
         check_empty_folder(dir) catch { Refused { .. } => return }
         remove(dir)?
     }
+}
+
+/// Removes the folder of a project that was new, once its files are gone. The program that Blood
+/// built in it goes too; anything else is the user's.
+priv fn restore_project(p: Place) -> () needs { std.sys.Fs } fails { Refused } {
+    if p.stat is .None { return }
+    if !p.is_dir() { fail Refused { why: "${p.name()} is not a folder any more" } }
+    let inside = try { std.sys.Fs.list(p.full)? } catch { e => fail cannot("list ${p.name()}", e) }
+    if inside.len() == 1 && inside[0].name == p.rel && is_build_result("${p.full}/${p.rel}", inside[0]) {
+        try { std.sys.Fs.remove("${p.full}/${p.rel}")? } catch { e => fail cannot("delete the program of ${p.name()}", e) }
+    }
+    check_empty_folder(p)?
+    remove(p)?
 }
 
 // Projects and the compiler
@@ -538,14 +634,27 @@ priv fn new_project(mut desk: Desk, name: str) -> ToolResult
     }
     if locate(desk.root, name)?.stat.is_some() { fail Refused { why: "there is already something called $name" } }
     permit(mut desk, .Edits, "Create the project $name?", "", "create the project $name")?
-    let ran = launch(desk, compiler(desk), ["new", name.clone()], desk.root, TOOL_SECONDS)?
-    let p = locate_project(desk.root, name) catch { Refused { .. } => fail Refused { why: "the project was not created: ${ran.out}" } }
+    // First, because /undo goes from the last to the first and the folder has to be empty.
+    keep_before(mut desk, name, .None, .None, .None)
+    // Stopping it halfway may leave files too.
+    let ended: Option<Ran> = try { Option.Some(launch(desk, compiler(desk), ["new", name.clone()], desk.root, TOOL_SECONDS)?) } catch {
+        Stopped {} => .None,
+        _ => ?,
+    }
+    let p = locate_project(desk.root, name) catch {
+        Refused { .. } => {
+            desk.undo.retain { s => s.path != name }
+            let .Some(ran) = ended else { fail Stopped {} }
+            fail Refused { why: "the project was not created: ${ran.out}" }
+        },
+    }
     let files = ""
     for e in try { std.sys.Fs.list(p.full)? } catch { e => fail cannot("list $name", e) } {
         if !(e.kind is .File) { continue }
-        keep_before(mut desk, "$name/${e.name}", .None)
+        keep_before(mut desk, "$name/${e.name}", .None, text_if_any(locate(desk.root, "$name/${e.name}")?), .None)
         files.push(" $name/${e.name}")
     }
+    let .Some(ran) = ended else { fail Stopped {} }
     desk.project = p.rel.clone()
     if !desk.dirty.contains(p.rel) { desk.dirty.push(p.rel.clone()) }
     step(true, "created the project $name")
@@ -670,14 +779,19 @@ priv fn add_package(mut desk: Desk, project: str, name: str) -> ToolResult
         let text = current_text(f)?
         before.push((f, text))
     }
-    let ran = launch(desk, compiler(desk), line, p.full, TOOL_SECONDS)?
+    // Stopping it halfway may leave changes too.
+    let ended: Option<Ran> = try { Option.Some(launch(desk, compiler(desk), line, p.full, TOOL_SECONDS)?) } catch {
+        Stopped {} => .None,
+        _ => ?,
+    }
     for (f, old) in before {
         let now = current_text(locate(desk.root, f.rel)?)?
         if now == old { continue }
-        keep_before(mut desk, f.rel, old)
+        keep_before(mut desk, f.rel, old, now, mode_of(f))
         touched(mut desk, f)
         if f.rel.ends_with(".blood") { show_diff(f.name(), old, now ?? "") }
     }
+    let .Some(ran) = ended else { fail Stopped {} }
     desk.project = p.rel.clone()
     step(ran.passed(), "${if ran.passed() { "added" } else { "could not add" }} the package $name")
     let result = ran.result()

@@ -43,16 +43,21 @@ need_blood() {
 
 has_clang() { xcode-select -p >/dev/null 2>&1 && xcrun --find clang >/dev/null 2>&1; }
 
-link() {
-  mkdir -p "$bin"
+# Before anything else, so that nothing is left half installed.
+can_link() {
   if [ -e "$bin/bloodthrall" ] && [ ! -L "$bin/bloodthrall" ]; then
     fail "$bin/bloodthrall already exists and is not a symbolic link. It was not modified."
   fi
+}
+
+link() {
+  mkdir -p "$bin"
   ln -sfn "$1/bin/bloodthrall" "$bin/bloodthrall"
 }
 
 build() {
   cd "$1"
+  can_link
   need_blood
   [ -z "$missing" ] || exit 1
   has_clang || fail "the Xcode Command Line Tools are missing. Run: xcode-select --install"
@@ -65,6 +70,7 @@ download() {
   # Tests replace this address with a server on the same Mac.
   from="${BLOODTHRALL_RELEASE:-$repository/releases/latest/download}"
   file=bloodthrall-macos-arm64.tar.gz
+  can_link
   [ ! -e "$app/.git" ] || fail "$app is a clone of the repository. Run ./install.sh there instead."
   if [ -e "$app" ] && [ ! -x "$app/bin/bloodthrall" ]; then
     fail "$app exists and is not a Bloodthrall installation. It was not modified."

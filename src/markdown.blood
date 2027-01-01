@@ -46,9 +46,23 @@ pub fn reveal(text: str) -> str {
     out
 }
 
+/// Where a row of `width` columns that starts at `at` ends, without looking at words.
+priv fn column_end(text: str, at: u64, width: u64) -> u64 {
+    let end = at
+    let col = 0u64
+    while end < text.len() {
+        let next = std.text.next_grapheme(text, end)
+        let w = std.text.grapheme_width(text[end..next])
+        if col > 0 && col + w > width { break }
+        col += w
+        end = next
+    }
+    end
+}
+
 /// Adds `text` in rows of `cols` columns. The first one starts with `lead`; the rest, with as
-/// many spaces.
-priv fn wrap_looks(mut out: Vec<Row>, text: str, looks: Vec<Look>, lead: Vec<Seg>, cols: u64) {
+/// many spaces. Rows break between words, unless the text has to be seen `exact`.
+priv fn wrap_looks(mut out: Vec<Row>, text: str, looks: Vec<Look>, lead: Vec<Seg>, cols: u64, exact: bool = false) {
     let margin = 0u64
     for s in lead { margin += std.text.str_width(s.text) }
     let width = if cols > margin { cols - margin } else { 1 }
@@ -62,18 +76,19 @@ priv fn wrap_looks(mut out: Vec<Row>, text: str, looks: Vec<Look>, lead: Vec<Seg
             segs.push(Seg { text: " ".repeat(margin), style: tui.Style {} })
         }
         first = false
-        let cut = ui.tokens.wrap_break(text, at, text.len(), width)
+        let (end, next) = if exact { let e = column_end(text, at, width); (e, e) }
+            else { let cut = ui.tokens.wrap_break(text, at, text.len(), width); (cut.end, cut.next) }
         let from = at
         for look in looks {
-            let to = std.num.min<u64>(look.end, cut.end)
+            let to = std.num.min<u64>(look.end, end)
             if to > from {
                 segs.push(Seg { text: text[from..to].clone(), style: look.style })
                 from = to
             }
         }
         out.push(Row { segs: move segs })
-        if cut.next <= at { break }
-        at = cut.next
+        if next <= at { break }
+        at = next
     }
 }
 
@@ -86,6 +101,16 @@ pub fn wrap_text(mut out: Vec<Row>, text: str, style: tui.Style, mark: str, mark
         wrap_looks(mut out, line, [Look { end: line.len(), style }], lead, cols)
         first = false
     }
+}
+
+/// Adds a line of a change as it is: every space counts, and the ones at the end are marked.
+pub fn wrap_change(mut out: Vec<Row>, line: str, style: tui.Style, cols: u64) {
+    let shown = line.clone()
+    if line.starts_with("+") || line.starts_with("-") {
+        let end = std.num.max<u64>(line.trim_end_view().len(), 1)
+        shown = "${line[0..end]}${"·".repeat(line.len() - end)}"
+    }
+    wrap_looks(mut out, shown, [Look { end: shown.len(), style }], [Seg { text: "    ", style }], cols, true)
 }
 
 /// Takes the marks out of a line: `**bold**` and `code`. A mark without its pair is left as it is.
@@ -147,7 +172,9 @@ pub fn wrap_markdown(mut out: Vec<Row>, source: str, mark: str, mark_style: tui.
         let body = line.trim_start_view()
         let indent = std.num.min<u64>(line.len() - body.len(), 12)
         let ticks = fence_mark(body)
-        if fence == 0 && ticks > 0 { fence = ticks; fence_byte = body.byte(0); continue }
+        // With more marks after it, it is code inside a line: ```let x = 1```.
+        let opens = ticks > 0 && (body.byte(0) == '~' || !body[ticks..body.len()].contains("`"))
+        if fence == 0 && opens { fence = ticks; fence_byte = body.byte(0); continue }
         if fence > 0 && ticks >= fence && body.byte(0) == fence_byte && body.trim_end_view().len() == ticks { fence = 0; continue }
         let lead: Vec<Seg> = [Seg { text: if first { mark.clone() } else { blank.clone() }, style: mark_style }]
         first = false

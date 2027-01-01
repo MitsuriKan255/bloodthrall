@@ -44,3 +44,8 @@ test "what the connection may reach" {
     assert !client_config(server_at("https://a.test/v1")).allow_http
     assert client_config(server_at("http://10.0.0.2:8000/v1")).allow_http
 }
+
+test "OpenRouter is OpenRouter however it is written" {
+    for given in ["https://OpenRouter.ai/api/v1", "https://openrouter.ai:443/api/v1/"] { assert server_at(given).openrouter }
+    assert server_at("http://127.0.0.1:80/v1").base == "http://127.0.0.1/v1"
+}

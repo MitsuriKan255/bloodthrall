@@ -123,8 +123,8 @@ priv fn write_changes(mut desk: Desk, project: Place, changes: Vec<Change>, from
     for c in changes {
         try {
             let now = locate(desk.root, c.place.rel)?
-            keep_before(mut desk, now.rel, c.before)
-            write_text_file(now, c.after)?
+            keep_before(mut desk, now.rel, c.before, .Some(c.after.clone()), mode_of(now))
+            write_text_file(now, c.after, mode_of(now))?
         } catch { Refused { why } => fail Refused { why: "$why. Some files may already be converted: /undo restores them" } }
     }
     desk.project = project.rel.clone()
@@ -170,7 +170,7 @@ pub fn Worker.migrate(mut w: Worker, origin: str)
         return
     }
     say(.Note, "Blood converted what it could. The model will now fix what still fails.")
-    w.go_on("I am moving the project $name from Blood $from to Blood $to. Blood's own conversion tool has already made the mechanical changes. What is left does not pass. Fix only what the new version broke, with the smallest changes, and keep the behaviour and the tests as they are. Look up each name that changed with `blood_docs`, kind `upgrade`, before replacing it.\n$report")?
+    w.go_on("/migrate", "I am moving the project $name from Blood $from to Blood $to. Blood's own conversion tool has already made the mechanical changes. What is left does not pass. Fix only what the new version broke, with the smallest changes, and keep the behaviour and the tests as they are. Look up each name that changed with `blood_docs`, kind `upgrade`, before replacing it.\n$report")?
 }
 
 /// What changed between versions, from the notes that come with the compiler: the summary of a

@@ -2,6 +2,7 @@
 namespace bloodthrall
 
 priv const MAX_SESSION: u64 = 64_000_000
+priv const LOST: str = "The result of this action was not saved."
 
 pub struct Session {
     pub id: str,
@@ -16,6 +17,10 @@ pub struct Session {
     pub tokens: u64 = 0,
     /// Every message after the system prompt, as the JSON objects sent to the model.
     pub messages: Vec<str> = [],
+    /// Its file when this window last read or wrote it, to notice another window's changes.
+    pub seen: Option<std.sys.Stat> = .None,
+    /// What was in it then, in short, so that nothing is written twice.
+    pub kept: str = "",
 }
 
 /// The model used with one server. An empty model has not been chosen yet.
@@ -30,6 +35,10 @@ pub struct Past { pub id: str, pub title: str, pub project: str }
 
 pub fn message(role: str, content: str) -> str {
     "{\"role\":${std.json.encode(role)},\"content\":${std.json.encode(content)}}"
+}
+
+pub fn tool_message(id: str, content: str) -> str {
+    "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(content)}}"
 }
 
 /// Missing or broken settings count as none.
@@ -88,13 +97,42 @@ priv fn head(s: Session) -> str {
     "{\"id\":${std.json.encode(s.id)},\"title\":${std.json.encode(s.title)},\"api\":${std.json.encode(s.api)},\"model\":${std.json.encode(s.model)},\"context\":${s.context},\"project\":${std.json.encode(s.project)},\"cost\":${cost},\"tokens\":${s.tokens}}"
 }
 
-pub fn Session.save(s: Session, settings: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if s.messages.len() == 0 { return }
+/// The file of a conversation.
+priv fn file_of(settings: str, id: str) -> str { "${settings}/sessions/${id}.jsonl" }
+
+priv fn state_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { try { std.sys.Fs.stat(path)? } }
+
+/// The content in short: messages are only added, or all replaced by a summary.
+priv fn brief(s: Session) -> str {
+    let size = 0u64
+    for m in s.messages { size += m.len() }
+    "${head(s)} ${s.messages.len()} ${size}"
+}
+
+/// Writes the conversation if it changed. If another window has written this file since, it gets a
+/// new `id`, and both are kept.
+pub fn Session.save(mut s: Session, settings: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.messages.len() == 0 || brief(s) == s.kept { return }
+    std.sys.Fs.make_dir_all("${settings}/sessions")?
+    let there = state_of(file_of(settings, s.id))
+    if there is .Some(_) && there != s.seen { s.id = free_id(settings, s.id) }
     let out = head(s)
     for m in s.messages { out.push("\n"); out.push(m) }
     out.push("\n")
-    std.sys.Fs.make_dir_all("${settings}/sessions")?
-    std.sys.Fs.write_atomic("${settings}/sessions/${s.id}.jsonl", out)?
+    std.sys.Fs.write_atomic(file_of(settings, s.id), out)?
+    s.seen = state_of(file_of(settings, s.id))
+    s.kept = brief(s)
+}
+
+/// The next id without a file: it only differs in the thousandths.
+priv fn free_id(settings: str, id: str) -> str needs { std.sys.Fs } {
+    let n = std.text.parse_u64(id[16..19]) ?? 0
+    for i in 1..1000 {
+        let digits = "${1000 + (n + i) % 1000}"
+        let other = "${id[0..16]}${digits[1..4]}"
+        if state_of(file_of(settings, other)) is .None { return other }
+    }
+    id.clone()
 }
 
 priv fn read_head(line: [u8]) -> Session fails { std.json.Bad } {
@@ -124,33 +162,67 @@ pub fn is_session_id(id: str) -> bool {
 pub fn Session.load(settings: str, id: str) -> Option<Session> needs { std.sys.Fs } {
     if !is_session_id(id) { return .None }
     try {
-        let text = std.sys.Fs.read_regular_bounded("${settings}/sessions/${id}.jsonl", MAX_SESSION)?.to_str()?
+        let seen = state_of(file_of(settings, id))
+        let text = std.sys.Fs.read_regular_bounded(file_of(settings, id), MAX_SESSION)?.to_str()?
         let lines = text.lines()
         let s = read_head(lines[0])?
         s.id = id.clone()
         for i in 1..lines.len() {
             // A line cut by a power failure is left out.
-            let c = std.json.Cursor.new(lines[i])
-            let good: Option<str> = try c.str_or("role", "")
-            if good is .Some(role) && role.len() > 0 { s.messages.push(lines[i].clone()) }
+            let whole: Option<bool> = try { std.json.Value.parse(lines[i])?.is_object() }
+            if !(whole ?? false) { continue }
+            let role: Option<str> = try std.json.Cursor.new(lines[i]).str_or("role", "")
+            if (role ?? "").len() > 0 { s.messages.push(lines[i].clone()) }
         }
+        s.seen = seen
+        s.kept = brief(s)
+        s.messages = with_results(s.messages)
         Option.Some(move s)
     } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .None }
 }
 
-/// Saved conversations, newest first.
+/// Models refuse a conversation where a call has no result, or a result has no call.
+pub fn with_results(messages: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let open: Vec<str> = []
+    for m in messages {
+        let c = std.json.Cursor.new(m)
+        let role: Option<str> = try c.str_or("role", "")
+        if (role ?? "") == "tool" {
+            let id: Option<str> = try c.str_or("tool_call_id", "")
+            let .Some(at) = open.find_index({ x => x == (id ?? "") }) else { continue }
+            let _ = open.remove(at) ?? ""
+            out.push(m.clone())
+            continue
+        }
+        for id in open { out.push(tool_message(id, LOST)) }
+        open.clear()
+        out.push(m.clone())
+        let _: Option<()> = try {
+            if c.opt_field("tool_calls")? is .Some(found) {
+                let list = found
+                while list.next_elem()? is .Some(call) { open.push(call.str_or("id", "")?) }
+            }
+        }
+    }
+    for id in open { out.push(tool_message(id, LOST)) }
+    out
+}
+
+/// Saved conversations, the last one used first.
 pub fn past_sessions(settings: str, limit: u64) -> Vec<Past> needs { std.sys.Fs } {
-    let names: Vec<str> = []
+    let names: Vec<(i64, str)> = []
     for e in std.sys.Fs.list("${settings}/sessions") ?? [] {
-        if e.name.ends_with(".jsonl") && is_session_id(e.name[0..e.name.len() - 6].clone()) { names.push(e.name[0..19].clone()) }
+        if !e.name.ends_with(".jsonl") || !is_session_id(e.name[0..e.name.len() - 6].clone()) { continue }
+        if state_of("${settings}/sessions/${e.name}") is .Some(stat) { names.push((stat.modified.ns, e.name[0..19].clone())) }
     }
     names.sort()
     names.reverse()
     let out: Vec<Past> = []
-    for id in names {
+    for (_, id) in names {
         if out.len() >= limit { break }
         let first: Option<Past> = try {
-            let fd = std.sys.Fs.open("${settings}/sessions/${id}.jsonl", .Read)?
+            let fd = std.sys.Fs.open(file_of(settings, id), .Read)?
             defer std.sys.Fs.close_quiet(move fd)
             let bytes = std.bytes.Bytes.new()
             let _ = std.sys.Fs.read_at(fd, 0, 8192, mut bytes)?

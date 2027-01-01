@@ -157,6 +157,7 @@ priv fn check_new_name(name: str) -> () fails { Refused } {
         } else {
             std.text.is_alphanumeric(c) && std.text.fold_char(c) >= 128
         }
+        if c >= 0x300 && c <= 0x36F { fail Refused { why: "write accented letters as one character, not as a letter and an accent, in new names: $name" } }
         if !plain { fail Refused { why: "use only letters, digits, spaces, `.`, `_` and `-` in new names: $name" } }
     }
 }
