@@ -16,7 +16,7 @@ test "feed returns the new text and reads usage" {
     assert r.feed("[DONE]")? == ""
     assert r.text == "Hi there 🩸"
     assert r.finish == "stop"
-    assert r.prompt_tokens == 11u64 && r.total_tokens == 18u64 && r.cost == 0.5
+    assert r.prompt_tokens == 11u64 && r.total_tokens == 18u64 && r.cost == .Some(0.5)
 }
 
 test "a tool call in pieces, at an index that does not start at zero" {
@@ -121,6 +121,16 @@ test "a plain model list has names and sometimes the context" {
     assert models[1u64].id == "big" && models[1u64].context == 65536u64
 }
 
+test "the models of Anthropic have the prices known here, and no others" {
+    let list = r#"{"data":[{"id":"claude-sonnet-5-6"},{"id":"claude-haiku-5-5"},{"id":"claude-haiku-4-5-20251001"},{"id":"claude-opus-9","pricing":{"prompt":"0"}}]}"#
+    let models = parse_plain_models(list, known_server("anthropic"))?
+    assert models[0].priced && models[0].input == 2.0 && models[0].output == 10.0 && models[0].long == 0
+    assert models[1].input == 0.1 && models[1].long == 100_000 && models[1].long_input == 0.5 && models[1].long_output == 2.5
+    assert models[2].priced && models[2].input == 1.0 && !models[3].priced
+    // The same name somewhere else has another price.
+    for s in [known_server("openai"), server_at("https://a.test/v1")] { for m in parse_plain_models(list, s)? { assert !m.priced } }
+}
+
 test "the loaded context, as Ollama and LM Studio tell it" {
     assert parse_loaded(r#"{"models":[{"name":"other:7b","context_length":1},{"name":"qwen3:latest","model":"qwen3:latest","context_length":4096}]}"#, "qwen3")? == 4096u64
     assert parse_loaded(r#"{"data":[{"id":"a","state":"not-loaded","max_context_length":9},{"id":"b","loaded_context_length":8192,"max_context_length":32768}]}"#, "b")? == 8192u64
@@ -188,7 +198,7 @@ test "servers that differ a little are still understood" {
     assert r.feed(r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":[]},{"type":"text","text":"hi"}]}}]}"#)? == "hi"
     let _ = r.feed(r#"{"choices":[],"usage":{"total_tokens":18.0,"prompt_tokens":"11","cost":"0.5"}}"#)?
     let _ = r.feed(r#"{"choices":[],"usage":{"total_tokens":{},"cost":null}}"#)?
-    assert r.total_tokens == 18u64 && r.prompt_tokens == 11u64 && r.cost == 0.5
+    assert r.total_tokens == 18u64 && r.prompt_tokens == 11u64 && r.cost == .Some(0.5)
 }
 
 test "the reason of a local failure is shown, and it is not tried again" {

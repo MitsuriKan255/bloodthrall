@@ -535,6 +535,10 @@ test "the status bar loses parts when narrow" {
     assert status_right(s, 20) == "$$0.0012 · /help"
     assert status_right(s, 8) == "$$0.0012"
     assert status_right(s, 3) == ""
+    let guess = Status { model: "m", project: "", cost: 0.0123, tokens: 5, estimated: true }
+    assert status_right(guess, 40) == "~$$0.0123 · /help"
+    guess.partial = true
+    assert status_right(guess, 40) == "at least ~$$0.0123 · /help" && status_right(guess, 12) == ""
     let local = Status { model: "m", project: "", cost: 0.0, tokens: 1234, priced: false, learn: true }
     assert status_right(local, 60) == "learning · 1234 tokens · /help"
 }

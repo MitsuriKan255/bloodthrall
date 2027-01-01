@@ -143,6 +143,13 @@ fn effort_about(level: str, usual: str) -> str {
         _ => "",
     }
 }
+/// What a session cost, as it is written over it and as it is read aloud.
+fn cost_of(t: Status) -> (str, str) {
+    let s = "$$"
+    std.text.push_f64(mut s, t.cost, if t.cost < 1.0 && t.cost != 0.0 { 4 } else { 2 })
+    let least = if t.partial { "at least " } else { "" }
+    ("$least${if t.estimated { "~" } else { "" }}$s", "${if t.estimated { "Estimated cost" } else { "Cost" }}: $least$s")
+}
 fn money(dollars: f64) -> str {
     let s = "$$"
     std.text.push_f64(mut s, dollars, if dollars >= 0.01 || dollars == 0.0 { 2 } else { 4 })

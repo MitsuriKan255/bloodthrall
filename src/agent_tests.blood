@@ -16,13 +16,13 @@ pub struct Script {
 
 
 pub layer Brain.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Brain {
-    fn complete(body: str) -> Reply fails { ApiError, Stopped } {
+    fn complete(body: str, mut lost: Vec<Usage>) -> Reply fails { ApiError, Stopped } {
         let next: Option<Reply> = book.with_mutex { mut s =>
             s.bodies.push(body.clone())
             if s.replies.len() == 0 { Option.None } else { Option.Some(s.replies.remove(0) ?? Reply {}) }
         }
         let .Some(r) = move next else { fail ApiError { text: "no more replies" } }
-        if r.finish == "STOP" { fail Stopped {} }
+        if r.finish == "STOP" { lost.push(r.usage); fail Stopped {} }
         move r
     }
     fn models() -> Vec<ModelInfo> fails { ApiError, Stopped } {
@@ -57,9 +57,9 @@ layer Front.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Front {
     }
 }
 
-priv fn says(text: str) -> Reply { Reply { text: text.clone(), finish: "stop", cost: 0.001, total_tokens: 100 } }
+priv fn says(text: str) -> Reply { Reply { text: text.clone(), finish: "stop", cost: .Some(0.001), total_tokens: 100 } }
 priv fn calls(name: str, args: str = "{}") -> Reply {
-    Reply { calls: [Call { id: "c1", name: name.clone(), args: args.clone() }], finish: "tool_calls", cost: 0.001, total_tokens: 100 }
+    Reply { calls: [Call { id: "c1", name: name.clone(), args: args.clone() }], finish: "tool_calls", cost: .Some(0.001), total_tokens: 100 }
 }
 
 /// A change to the program of the project.
@@ -330,6 +330,72 @@ test "a server with one model needs no choice, and a small context is noticed" {
             assert shows(s, "only 4096 tokens") && shows(s, "free, on Ollama")
             assert w.status().priced == false
         }, "", OLLAMA)?
+    }
+}
+
+priv const CLAUDE: str = "https://api.anthropic.com/v1"
+priv fn claude(id: str) -> ModelInfo { ModelInfo { id: id.clone(), name: id.clone(), input: 2.0, output: 10.0, context: 200_000 } }
+/// What Anthropic says of each reply: 1000 tokens read and 100 written.
+priv fn counts(text: str) -> Reply { Reply { text: text.clone(), finish: "stop", usage: Usage { input: 1000, output: 100 }, prompt_tokens: 1000, total_tokens: 1100 } }
+
+test "the cost with Anthropic is an estimate, and says so" {
+    provide { std.sys.Host } {
+        play(Script { replies: [counts("a"), counts("b")], plain: [claude("claude-sonnet-5-6")] }, ["/cost", "one", "two", "/cost", "/model"], { w, s =>
+            assert shows(s, "This conversation: $$0.00\n") && shows(s, "This conversation: $$0.0060, estimated\nIt uses Anthropic's prices as of") && !shows(s, "at least") && !shows(s, "not known")
+            assert shows(s, "$$2.00 in, $$10.00 out per million tokens")
+            let status = w.status()
+            assert status.priced && status.estimated && !status.partial
+            let again = Session.load(w.desk.settings, w.chat.id) ?? w.chat.clone()
+            assert again.estimated && !again.partial && std.f64.abs(again.cost - 0.006) < 0.000_001
+        }, "", CLAUDE)?
+        // A new conversation starts from nothing.
+        play(Script { replies: [counts("a")], plain: [claude("claude-sonnet-5-6")] }, ["one", "/new"], { w, _ =>
+            assert w.chat.cost == 0.0 && !w.chat.estimated && !w.chat.partial
+        }, "", CLAUDE)?
+    }
+}
+
+test "what is not known of the cost is said, and never looks like nothing" {
+    provide { std.sys.Host } {
+        // A model without a price.
+        play(Script { replies: [counts("a")], plain: [claude("claude-opus-9")] }, ["one", "/cost"], { w, s =>
+            assert shows(s, "This conversation: not known\nBloodthrall does not have the price of claude-opus-9.") && !shows(s, "$$0") && !w.status().priced
+        }, "", CLAUDE)?
+        // Stopped after the input was counted, and before.
+        let half = Reply { finish: "STOP", usage: Usage { input: 1000, output: 1 } }
+        play(Script { replies: [move half], plain: [claude("claude-sonnet-5-6")] }, ["one", "/cost"], { w, s =>
+            assert shows(s, "This conversation: at least $$0.0020, estimated") && shows(s, "only in part") && w.status().partial
+        }, "", CLAUDE)?
+        play(Script { replies: [Reply { finish: "STOP" }], plain: [claude("claude-sonnet-5-6")] }, ["one", "/cost"], { w, s =>
+            assert shows(s, "This conversation: not known") && !w.status().priced
+        }, "", CLAUDE)?
+        // Cut by the connection: the output was never counted.
+        play(Script { replies: [Reply { text: "hal", usage: Usage { input: 1000 } }], plain: [claude("claude-sonnet-5-6")] }, ["one", "/cost"], { _, s =>
+            assert shows(s, "at least $$0.0020, estimated")
+        }, "", CLAUDE)?
+        // OpenRouter stays exact, and a provider that says nothing is not free.
+        play(Script { replies: [says("a")] }, ["one", "/cost"]) { w, s => assert shows(s, "This conversation: $$0.0010\nLast") && !w.status().estimated }?
+        play(Script { replies: [says("a")], plain: [unpriced("gpt-5.4")] }, ["one", "/cost"], { w, s =>
+            assert shows(s, "not reported by OpenAI") && !w.status().priced && w.chat.partial
+        }, "", "https://api.openai.com/v1")?
+    }
+}
+
+test "the cost of a conversation with two providers is added up" {
+    provide { std.sys.Host } {
+        play(Script { replies: [counts("a")], plain: [claude("claude-sonnet-5-6")] }, ["hi", "/cost"], { w, _ =>
+            let s = w.chat.clone()
+            // With each other provider, what was there goes along.
+            for (api, text, partial) in [(OPENROUTER_BASE, "This conversation: $$0.0040, estimated", false), ("https://api.openai.com/v1", "This conversation: at least $$0.0030, estimated", true), (OLLAMA, "This conversation: $$0.0030, estimated", false)] {
+                let .Some(server) = Server.at(api) else { assert false; return }
+                let other = Worker { desk: w.desk.clone(), chat: s.clone(), skills: [], server }
+                let book = std.sync.Shared.new_mutex(Script { replies: [if api == OPENROUTER_BASE { says("b") } else { counts("b") }] })
+                defer std.sync.Shared.release_mutex(move book)
+                provide { Brain.Script(book), Front.Script(book) } { for l in ["more", "/cost"] { let _ = other.handle(l) } }
+                assert other.chat.partial == partial && other.chat.estimated
+                book.with_mutex { mut x => assert shows(x, text) }
+            }
+        }, "", CLAUDE)?
     }
 }
 

@@ -77,10 +77,14 @@ pub struct Status {
     pub effort: str = "",
     /// Folder of the current project, or empty.
     pub project: str,
-    /// Dollars spent in this session.
+    /// Dollars spent in this session, as far as they are known.
     pub cost: f64,
-    /// Whether the server says what requests cost.
+    /// Whether there is a cost to show.
     pub priced: bool = true,
+    /// Part of it was worked out here, with the prices of `prices.blood`.
+    pub estimated: bool = false,
+    /// Some request had a cost that is not known, so this is the least it can be.
+    pub partial: bool = false,
     /// Learning mode is on.
     pub learn: bool = false,
     /// Plan mode: nothing can be changed or run.
@@ -145,7 +149,10 @@ pub struct Reply {
     pub slots: Vec<(u64, u64)> = [],
     /// `stop`, `tool_calls`, `length`… or empty when the stream was cut.
     pub finish: str = "",
-    pub cost: f64 = 0.0,
+    /// In dollars, if the server says it.
+    pub cost: Option<f64> = .None,
+    /// Only Anthropic.
+    pub usage: Usage = Usage {},
     pub prompt_tokens: u64 = 0,
     pub total_tokens: u64 = 0,
 }
@@ -172,9 +179,13 @@ pub struct ModelInfo {
     /// Dollars per million tokens.
     pub input: f64,
     pub output: f64,
+    /// The prices of a request with more than `long` tokens, when they are others.
+    pub long: u64 = 0,
+    pub long_input: f64 = 0.0,
+    pub long_output: f64 = 0.0,
     /// 0 when the server does not say.
     pub context: u64,
-    /// Whether the server gives prices.
+    /// Whether the prices are known.
     pub priced: bool = true,
     /// The `EFFORTS` it takes, and the one it uses by itself. Empty when it has none or nobody says.
     pub efforts: Vec<str> = [],
@@ -184,8 +195,9 @@ pub struct ModelInfo {
 /// The model behind the agent. Tests use a scripted one: they never spend money.
 pub service Brain {
     /// Sends one request (a JSON body without the fields for streaming) and streams the
-    /// text to `Front` while it arrives.
-    fn complete(body: str) -> Reply fails { ApiError, Stopped };
+    /// text to `Front` while it arrives. `lost` gets what was used by each attempt that ended
+    /// without a reply but may be billed.
+    fn complete(body: str, mut lost: Vec<Usage>) -> Reply fails { ApiError, Stopped };
     /// Models that can use tools, as far as the server says.
     fn models() -> Vec<ModelInfo> fails { ApiError, Stopped };
     /// The context a local server has loaded the model with, or 0 if it does not say.

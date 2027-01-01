@@ -104,6 +104,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.note("get %s x-api-key: %s, authorization: %s" % (self.path, self.headers.get("x-api-key", "none"), self.headers.get("authorization", "none")))
             levels = {"supported": True, **{e: {"supported": True} for e in ("low", "medium", "high", "max")}}
             return self.send_json(200, {"data": [{"id": "claude-opus-5-6", "type": "model", "max_input_tokens": 1000000, "capabilities": {"effort": levels}},
+                                                 {"id": "claude-haiku-5-5", "type": "model", "max_input_tokens": 1000000, "capabilities": {"effort": levels}},
+                                                 # A model that came out later. Whatever it says of its price is not one that is known here.
+                                                 {"id": "claude-next-1", "type": "model", "max_input_tokens": 1000000, "pricing": {"prompt": "0", "completion": "0"}},
                                                  {"id": "claude-haiku-4-5", "type": "model", "max_input_tokens": 200000, "capabilities": {"effort": {"supported": False}}}]})
         if ARGS.openai:
             self.note("get %s authorization: %s" % (self.path, self.headers.get("authorization", "none")))
@@ -155,18 +158,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         reply, calls = SCRIPT[n], SCRIPT[n].get("calls") or []
         self.stream()
         if self.path.endswith("/messages"):
+            usage = reply.get("usage", {"input_tokens": 1, "cache_read_input_tokens": 10})
             def block(index, start, *deltas):
                 self.event({"type": "content_block_start", "index": index, "content_block": start})
                 for d in deltas:
                     self.event({"type": "content_block_delta", "index": index, "delta": d})
                 self.event({"type": "content_block_stop", "index": index})
-            self.event({"type": "message_start", "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": 10}}})
+            self.event({"type": "message_start", "message": {"usage": usage}})
             block(0, {"type": "thinking", "thinking": "", "signature": ""}, {"type": "signature_delta", "signature": "signed-%d" % n})
             block(1, {"type": "text", "text": ""}, {"type": "text_delta", "text": reply.get("text", "Working.")})
+            if reply.get("stall"):
+                return self.wait_for_close("stall")
             for i, c in enumerate(calls):
                 args = json.dumps(c["args"])
                 block(2 + i, {"type": "tool_use", "id": "toolu_%d_%d" % (n, i), "name": c["name"], "input": {}}, *({"type": "input_json_delta", "partial_json": p} for p in (args[:5], args[5:])))
-            self.event({"type": "message_delta", "delta": {"stop_reason": "tool_use" if calls else "end_turn"}, "usage": {"output_tokens": 7}})
+            self.event({"type": "message_delta", "delta": {"stop_reason": "tool_use" if calls else "end_turn"}, "usage": {"output_tokens": reply.get("output", 7)}})
             self.event({"type": "message_stop"})
         else:
             def item(whole):

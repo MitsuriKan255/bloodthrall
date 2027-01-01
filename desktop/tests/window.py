@@ -107,11 +107,12 @@ else:
 def engine(c, other=None):
     """What `bin/bloodthrall` does, with the folders and the server of the case. `other` is a case whose server is OpenAI."""
     known = subprocess.run([term.PROGRAM + "/bloodthrall", "--providers"], capture_output=True, text=True).stdout.splitlines()
-    engines = {"openrouter": term.Term.command(c.work, c.settings, c.api, [])}
+    first = c.plain or "openrouter"
+    engines = {first: term.Term.command(c.work, c.settings, c.api, [], plain=c.plain)}
     if other:
         engines["openai"] = term.Term.command(c.work, c.settings, other.api, [], plain="openai")
     with open(c.dir + "/default", "w") as f:
-        f.write("openrouter")
+        f.write(first)
     path = c.dir + "/launcher"
     with open(path, "w") as f:
         f.write(LAUNCHER % (sys.executable, json.dumps([c.work, c.dir + "/default", [k.split("|") for k in known], engines])))
@@ -332,6 +333,21 @@ def stops_what_it_runs(c):
     assert said.startswith("Ended with code ") and "code 0" not in said and "nothing" in said, said
 
 
+def shows_an_estimate(c):
+    """What Anthropic costs, over the session and in the list of models, also in a narrow window and with many sessions."""
+    window(c, engine(c), ["idle", "type /model opus", "key enter", "wait 300", "idle", "type one", "key enter", "wait 300", "idle", "type /cost", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/cost-1.png",
+                          "type two", "key enter", "wait 1200", "key esc", "wait 300", "idle", "wait 300", "shot SHOT/cost-2.png", "size 900 560", "wait 500", "shot SHOT/cost-3.png",
+                          "key cmd+,", "wait 300", "click 95 %d" % (238 - UP), "wait 500", "shot SHOT/cost-4.png", "size 1120 800", "wait 500", "shot SHOT/cost-5.png", "click 95 %d" % (106 - UP), "wait 400", "shot SHOT/cost-6.png", "quit"])
+    with open(c.settings + "/sessions/" + os.listdir(c.settings + "/sessions")[0]) as f:
+        kept = json.loads(f.readline())
+    assert abs(kept["cost"] - 0.036) < 0.0001 and kept["estimated"] and kept["partial"], kept
+    assert not alive(c), alive(c)
+
+
+shows_an_estimate.plain = "anthropic"
+shows_an_estimate.script = [run.estimated_cost.script[0], run.estimated_cost.script[3]]
+
+
 def turns_on_a_skill(c):
     """One click in the settings, and the next message already has it."""
     window(c, engine(c), ["idle", "type first", "key enter", "wait 300", "idle", "key cmd+,", "wait 300", "click 95 %d" % (337 - UP), "wait 400", "shot SHOT/skills-1.png", "click 1068 %d" % (475 - UP), "wait 400", "shot SHOT/skills-2.png",
@@ -458,7 +474,7 @@ def a_linux_desktop(c):
 
 a_linux_desktop.script = [{"text": "It is a señal."}, {"text": "Yes."}]
 
-CASES = [builds_a_program, denies, permissions, two_providers, first_steps, plans_builds_and_runs, stops_what_it_runs, turns_on_a_skill, packaged, a_linux_desktop]
+CASES = [builds_a_program, denies, permissions, two_providers, first_steps, plans_builds_and_runs, stops_what_it_runs, turns_on_a_skill, shows_an_estimate, packaged, a_linux_desktop]
 if __name__ == "__main__":
     wanted = sys.argv[2:]
     bad = 0

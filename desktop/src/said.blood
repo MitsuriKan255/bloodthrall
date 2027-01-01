@@ -16,6 +16,10 @@ pub struct Status {
     pub project: str = "",
     pub cost: f64 = 0.0,
     pub priced: bool = false,
+    /// It was worked out with the prices of the provider, which does not say the cost.
+    pub estimated: bool = false,
+    /// Some request had a cost that is not known: this is the least it can be.
+    pub partial: bool = false,
     pub learn: bool = false,
     /// Plan mode: nothing is changed or run.
     pub plan: bool = false,
@@ -31,7 +35,7 @@ pub struct Past { pub id: str, pub title: str, pub project: str }
 /// `source` is where an optional one comes from.
 pub struct Skill { pub name: str, pub about: str, pub optional: bool = false, pub on: bool = true, pub source: str = "" }
 pub struct Lists { pub folder: str = "", pub sessions: Vec<Past> = [], pub projects: Vec<str> = [], pub skills: Vec<Skill> = [] }
-pub struct Model { pub id: str, pub name: str, pub input: f64, pub output: f64, pub context: u64, pub priced: bool, pub efforts: Vec<str> = [], pub usual: str = "" }
+pub struct Model { pub id: str, pub name: str, pub input: f64, pub output: f64, pub context: u64, pub priced: bool, pub long: u64 = 0, pub long_input: f64 = 0.0, pub long_output: f64 = 0.0, pub efforts: Vec<str> = [], pub usual: str = "" }
 
 pub enum Said {
     Text { text: str },
@@ -67,7 +71,7 @@ priv fn read_line(line: str) -> Option<Said> fails { std.json.Bad } {
         "ask" => .Some(.Ask { ask: Ask { id: c.u64_or("id", 0)?, title: c.str_or("title", "")?, detail: c.str_or("detail", "")?, session: c.bool_or("session", false)? } }),
         "status" => .Some(.Status { status: Status {
             id: c.str_or("id", "")?, title: c.str_or("title", "")?, model: c.str_or("model", "")?, effort: c.str_or("effort", "")?, project: c.str_or("project", "")?,
-            cost: c.f64_or("cost", 0.0)?, priced: c.bool_or("priced", false)?, learn: c.bool_or("learn", false)?, plan: c.bool_or("plan", false)?, run: c.str_or("run", "")?,
+            cost: c.f64_or("cost", 0.0)?, priced: c.bool_or("priced", false)?, estimated: c.bool_or("estimated", false)?, partial: c.bool_or("partial", false)?, learn: c.bool_or("learn", false)?, plan: c.bool_or("plan", false)?, run: c.str_or("run", "")?,
             blood: c.str_or("blood", "")?, edits_ok: c.bool_or("edits_ok", false)?, runs_ok: c.bool_or("runs_ok", false)?, deletes_ok: c.bool_or("deletes_ok", false)?,
         } }),
         "replace" => {
@@ -115,7 +119,7 @@ pub fn read_models(line: str) -> Option<(Vec<Model>, str)> {
                     let each = levels
                     while each.next_elem()? is .Some(l) { efforts.push(l.as_str()?) }
                 }
-                out.push(Model { efforts: move efforts, usual: e.str_or("usual", "")?, id: e.str_or("id", "")?, name: e.str_or("name", "")?, input: e.f64_or("input", 0.0)?, output: e.f64_or("output", 0.0)?, context: e.u64_or("context", 0)?, priced: e.bool_or("priced", false)? })
+                out.push(Model { efforts: move efforts, usual: e.str_or("usual", "")?, id: e.str_or("id", "")?, name: e.str_or("name", "")?, input: e.f64_or("input", 0.0)?, output: e.f64_or("output", 0.0)?, context: e.u64_or("context", 0)?, priced: e.bool_or("priced", false)?, long: e.u64_or("long", 0)?, long_input: e.f64_or("long_input", 0.0)?, long_output: e.f64_or("long_output", 0.0)? })
             }
         }
         (move out, c.str_or("error", "")?)

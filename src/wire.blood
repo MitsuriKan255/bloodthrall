@@ -152,15 +152,24 @@ priv fn Reply.paragraph(mut r: Reply) -> str {
     "\n\n"
 }
 
+/// Takes the count of an event. Each one has the totals until then, and the last ones are the good
+/// ones, so they replace what was there.
+priv fn Reply.counted(mut r: Reply, u: std.json.Cursor) {
+    let was = r.usage
+    r.usage = Usage {
+        input: count(u, "input_tokens") ?? was.input, write: count(u, "cache_creation_input_tokens") ?? was.write,
+        read: count(u, "cache_read_input_tokens") ?? was.read, output: count(u, "output_tokens") ?? was.output,
+    }
+    r.prompt_tokens = r.usage.sent()
+}
+
 /// Applies one event of Messages and returns the new visible text.
 pub fn Reply.feed_anthropic(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError } {
     let root = std.json.Cursor.new(data)
     let event = root.str_or("type", "")?
     if event == "error" { fail model_error(root.field("error")?)? }
     if event == "message_start" {
-        if root.field("message")?.opt_field("usage")? is .Some(u) {
-            r.prompt_tokens = (count(u, "input_tokens") ?? 0) + (count(u, "cache_creation_input_tokens") ?? 0) + (count(u, "cache_read_input_tokens") ?? 0)
-        }
+        if root.field("message")?.opt_field("usage")? is .Some(u) { r.counted(u) }
     }
     if event == "content_block_start" {
         let b = root.field("content_block")?
@@ -191,7 +200,7 @@ pub fn Reply.feed_anthropic(mut r: Reply, data: str) -> str fails { std.json.Bad
         }
     }
     if event == "message_delta" {
-        if root.opt_field("usage")? is .Some(u) { r.total_tokens = r.prompt_tokens + (count(u, "output_tokens") ?? 0) }
+        if root.opt_field("usage")? is .Some(u) { r.counted(u); r.total_tokens = r.prompt_tokens + r.usage.output }
         if root.field("delta")?.opt_str("stop_reason")? is .Some(why) {
             r.finish = match why {
                 "tool_use" => "tool_calls",

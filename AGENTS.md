@@ -28,6 +28,7 @@ A coding agent for the Blood language, written in Blood 0.0.30. It comes in two 
 - `src/migrate.blood`: `/migrate`.
 - `src/openrouter.blood`: the only place that talks to the network. It serves every provider; what is only for OpenRouter checks `openrouter`.
 - `src/wire.blood`: the conversation in the formats of Anthropic (Messages) and OpenAI (Responses), and back. The signed or encrypted thinking of a model goes back unchanged, and only to the model that wrote it.
+- `src/prices.blood`: the prices of the models of Anthropic, which does not report costs, and the estimate of each request. It is the only table of prices. When one changes, or a model comes out, check it at the address written there and change the date, also in the README. Nothing is downloaded.
 - `src/tools.blood`, `src/paths.blood`, `src/diff.blood`, `src/privacy.blood`: the tools of the model and their restrictions.
 - `src/screen.blood`, `src/markdown.blood`, `src/art.blood`: rendering.
 - `src/store.blood`, `src/prompt.blood`: sessions, settings, skills and instructions.
@@ -48,6 +49,7 @@ A coding agent for the Blood language, written in Blood 0.0.30. It comes in two 
 - Which optional skills are on is a setting that the sandbox can write, so it only chooses among the ones of `share/catalog`. Do not say that a skill is verified beyond what `tests/skills.py` checks.
 - Each key belongs to one provider and is never sent to another. One program has one provider and one key: to change the provider of a conversation, the window opens another program, which resumes the session. The chosen provider is stored where the sandbox cannot write.
 - The provider of each session is kept in `desktop.json`, outside the sandbox. Never take it from a file that the sandbox can write.
+- A cost is never shown as complete or exact when it is not: what was worked out here is `estimated`, and what lacks a request is `partial`. The engine decides both, and the screen and the window only show them.
 - The logos of the providers belong to their owners (`TRADEMARKS.md`). Do not redraw them, change their shape or use them for anything else than naming the service.
 - `BLOODTHRALL_FAKE_PROVIDER` makes a server on this computer be treated as a known provider. Only for the tests.
 - Every path from the model goes through `locate`. Every tool result and model text is cleaned before it is drawn.

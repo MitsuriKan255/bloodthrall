@@ -1,0 +1,30 @@
+namespace bloodthrall
+
+priv fn is_near(got: Option<f64>, wanted: f64) -> bool { std.f64.abs((got ?? -1.0) - wanted) < 0.000_000_000_1 }
+
+test "a request of Anthropic is paid by parts" {
+    let million: u64 = 1_000_000
+    assert is_near(estimate("claude-sonnet-5-6", Usage { input: 1000, output: 500 }), 0.007)
+    assert is_near(estimate("claude-sonnet-5-6", Usage { input: 1000, write: 2000, read: 40_000, output: 500 }), 0.016)
+    assert is_near(estimate("claude-fable-5-2", Usage { input: million, write: million, read: million, output: million }), 58.2)
+    assert is_near(estimate("claude-opus-5-6", Usage {}), 0.0)
+}
+
+test "a long request to Haiku 5.5 costs more, all of it" {
+    let haiku = "claude-haiku-5-5"
+    // What counts is everything that is read, also from the cache. The output does not.
+    assert is_near(estimate(haiku, Usage { input: 10_000, write: 20_000, read: 70_000, output: 1000 }), 0.0047)
+    assert is_near(estimate(haiku, Usage { input: 10_001, write: 20_000, read: 70_000, output: 1000 }), 0.0235005)
+    assert is_near(estimate(haiku, Usage { input: 100_000 }), 0.01) && is_near(estimate(haiku, Usage { input: 100_001 }), 0.0500005)
+    assert is_near(estimate(haiku, Usage { input: 1, output: 200_000 }), 0.1000001)
+    // The others have one price.
+    assert is_near(estimate("claude-haiku-4-5", Usage { input: 150_000 }), 0.15)
+}
+
+test "only a name that is in the table has a price" {
+    assert is_near(estimate("claude-haiku-4-5-20251001", Usage { input: 1_000_000 }), 1.0)
+    assert is_near(estimate("claude-opus-5-20270101", Usage { input: 1_000_000 }), 5.0)
+    for other in ["", "claude", "claude-opus-5-7", "claude-opus-4-20250514", "claude-opus-5-6-fast", "claude-opus-5-6-2026110", "claude-opus-5-6-2026110x", "claude-opus-5-6-20261101-20261101", "anthropic/claude-opus-5-6", "Claude-Opus-5-6", "claude-sonnet-4-5", "gpt-5.4", "-20261101"] {
+        assert estimate(other, Usage { input: 1 }) is .None
+    }
+}
