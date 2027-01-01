@@ -1,0 +1,198 @@
+/// `/migrate`: moves a project to the installed version of Blood. Blood's own tool makes the
+/// mechanical changes on a copy, the user sees them, and the model only gets what still fails.
+namespace bloodthrall
+
+priv const COPY_FILES: u64 = 2000
+
+/// Three numbers, as in `0.0.30`.
+priv fn version_numbers(text: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for part in text.split(".") {
+        let n = std.text.parse_u64(part) ?? 1_000_000
+        if n >= 1_000_000 || part != "${n}" { return .None }
+        out.push(n)
+    }
+    if out.len() == 3 { .Some(out) } else { .None }
+}
+
+priv fn is_older(a: Vec<u64>, b: Vec<u64>) -> bool {
+    for i in 0..3u64 { if a[i] != b[i] { return a[i] < b[i] } }
+    false
+}
+
+/// The version in `toolchain: "0.0.30"`, if the manifest has one.
+priv fn pinned_version(manifest: str) -> Option<str> {
+    for line in manifest.lines() {
+        let text = line.trim()
+        if !text.starts_with("toolchain:") { continue }
+        let parts = text.split("\"")
+        if parts.len() >= 3 { return .Some(parts[1].clone()) }
+    }
+    .None
+}
+
+/// The installed version, from the folder where the compiler really is: `toolchains/v0.0.30`.
+pub fn installed_blood(home: str) -> str needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve("${home}/.blood/bin/blood") ?? ""
+    for part in real.split("/") {
+        if part.starts_with("v") && version_numbers(part[1..part.len()].clone()) is .Some(_) { return part[1..part.len()].clone() }
+    }
+    ""
+}
+
+/// A file of the project that the tool may change, as it is now.
+priv struct Original { rel: str, text: str }
+
+/// Every text file of a project, without the private ones.
+priv fn gather(mut out: Vec<Original>, dir: str, rel: str, depth: u64) -> () needs { std.sys.Fs } fails { Refused, Stopped } {
+    if depth > 20 { return }
+    for e in visible_entries(dir, rel)? {
+        if std.tasks.scope_cancelled() { fail Stopped {} }
+        let full = "$dir/${e.name}"
+        let inner = "$rel/${e.name}"
+        match e.kind {
+            .Dir => gather(mut out, full, inner, depth + 1)?,
+            .File => {
+                // Images and other data do not change, but no code may be left out.
+                let code = e.name.ends_with(".blood") || e.name == "package.lock"
+                let read = try { read_text_file(full, inner, FILE_MAX)? } catch { Refused { why } => if code { fail Refused { why } } else { .None } }
+                let .Some(text) = read else { continue }
+                if out.len() >= COPY_FILES { fail Refused { why: "the project has more than $COPY_FILES files" } }
+                out.push(Original { rel: inner, text })
+            },
+            _ => (),
+        }
+    }
+}
+
+priv struct Change { place: Place, before: Option<str>, after: str }
+
+/// Runs Blood's own conversion on a copy and returns what it would change.
+priv fn converted(desk: Desk, project: Place, from: str, to: str) -> Vec<Change>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, Stopped } {
+    let files: Vec<Original> = []
+    gather(mut files, project.full, project.rel, 0)?
+    let base = "${desk.tmp}/migrate-${std.sys.Clock.now()}"
+    let copy = "$base/${project.rel}"
+    defer erase(desk, base)
+    for f in files {
+        try {
+            let full = "$base/${f.rel}"
+            std.sys.Fs.make_dir_all(full[0..(full.rfind("/") ?? 0)])?
+            std.sys.Fs.write_atomic(full, f.text)?
+        } catch { e => fail cannot("copy ${f.rel}", e) }
+    }
+    // Newer packages first, as Blood's own guide says. Without a network the old ones may do.
+    let _ = launch(desk, compiler(desk), ["pkg", "update"], copy, TOOL_SECONDS, true)?
+    let ran = launch(desk, compiler(desk), ["rewrite", "--from", from.clone(), "--to", to.clone(), "--apply", "--allow-dirty"], copy, TOOL_SECONDS, true)?
+    if !ran.passed() { fail Refused { why: "Blood could not convert the project:\n${cut_middle(ran.out, 2000)}" } }
+
+    let after: Vec<Original> = []
+    gather(mut after, copy, project.rel, 0)?
+    let out: Vec<Change> = []
+    for a in after {
+        let before: Option<str> = .None
+        for f in files { if f.rel == a.rel { before = .Some(f.text.clone()) } }
+        if before == Option.Some(a.text.clone()) { continue }
+        let place = locate(desk.root, a.rel)?
+        check_writable(place)?
+        out.push(Change { place, before, after: a.text.clone() })
+    }
+    out
+}
+
+/// Deletes a copy made by `converted`. What is left behind goes in two days, with the launcher.
+priv fn erase(desk: Desk, folder: str) needs { std.sys.Process, std.sys.Clock } {
+    let _: Option<Ran> = try launch(desk, "/bin/rm", ["-rf", folder.clone()], "/", 30)
+}
+
+/// Shows every change, asks once and writes exactly what was shown.
+priv fn write_changes(mut desk: Desk, project: Place, changes: Vec<Change>, from: str, to: str) -> ()
+    needs { Front, std.sys.Fs } fails { Refused, Declined, Stopped } {
+    for c in changes { show_diff(c.place.name(), c.before, c.after) }
+    let name = project.name()
+    let detail = "${changes.len()} ${if changes.len() == 1 { "file changes" } else { "files change" }}, as shown above. /undo can restore them."
+    permit(mut desk, .EveryTime, "Move $name from Blood $from to $to?", detail, "move $name to Blood $to")?
+    // The user may have taken a while: everything is checked before anything is written.
+    for c in changes {
+        let now = locate(desk.root, c.place.rel)?
+        check_writable(now)?
+        if current_text(now)? != c.before { fail Refused { why: "${now.name()} changed in the meantime. Type /migrate again" } }
+    }
+    desk.undo.clear()
+    for c in changes {
+        try {
+            let now = locate(desk.root, c.place.rel)?
+            keep_before(mut desk, now.rel, c.before)
+            write_text_file(now, c.after)?
+        } catch { Refused { why } => fail Refused { why: "$why. Some files may already be converted: /undo restores them" } }
+    }
+    desk.project = project.rel.clone()
+    if !desk.dirty.contains(project.rel) { desk.dirty.push(project.rel.clone()) }
+    step(true, "converted $name to Blood $to")
+}
+
+pub fn Worker.migrate(mut w: Worker, origin: str)
+    needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
+    if w.desk.project.len() == 0 { say(.Note, "Choose a project first with /project <name>."); return }
+    let name = w.desk.project.clone()
+    let to = installed_blood(w.desk.home)
+    let .Some(target) = version_numbers(to) else { fail ApiError { text: "The installed version of Blood could not be read from ~/.blood." } }
+    let moved: Option<str> = try {
+        let project = blood_project(w.desk, name)?
+        let manifest = current_text(locate(w.desk.root, "$name/package.blood")?)? ?? ""
+        let from = pinned_version(manifest) ?? origin.clone()
+        if from.len() == 0 {
+            say(.Note, "$name does not say which version of Blood it was written for. Type /migrate and that version, for example /migrate 0.0.27.")
+            return
+        }
+        let .Some(start) = version_numbers(from) else {
+            say(.Note, "\"${safe_line(from)}\" is not a version of Blood. Versions look like 0.0.27.")
+            return
+        }
+        if start == target { say(.Note, "$name already uses Blood $to, the installed version."); return }
+        if is_older(target, start) {
+            say(.Note, "$name was written for Blood $from, which is newer than the installed $to. Close Bloodthrall and update Blood with:\n~/.blood/bin/blood update")
+            return
+        }
+        say(.Note, "Converting $name from Blood $from to $to…")
+        let changes = converted(w.desk, project, from, to)?
+        if changes.len() > 0 { write_changes(mut w.desk, project, changes, from, to)? } else { w.desk.undo.clear(); w.desk.dirty.push(name.clone()) }
+        Option.Some(from)
+    } catch {
+        Refused { why } => fail ApiError { text: "$name was not migrated: $why" },
+        Declined { .. } => { say(.Note, "$name was not changed."); .None },
+        _ => ?,
+    }
+    let .Some(from) = moved else { return }
+    let .Some(report) = w.verify()? else {
+        say(.Note, "$name now uses Blood $to.")
+        return
+    }
+    say(.Note, "Blood converted what it could. The model will now fix what still fails.")
+    w.go_on("I am moving the project $name from Blood $from to Blood $to. Blood's own conversion tool has already made the mechanical changes. What is left does not pass. Fix only what the new version broke, with the smallest changes, and keep the behaviour and the tests as they are. Look up each name that changed with `blood_docs`, kind `upgrade`, before replacing it.\n$report")?
+}
+
+/// What changed between versions, from the notes that come with the compiler: the summary of a
+/// version, or every note about a name.
+priv fn upgrade_notes(desk: Desk, query: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let folder = "${desk.home}/.blood/default/share/migrations"
+    let names = [e.name.clone() for e in std.sys.Fs.list(folder) ?? [] if e.name.starts_with("to-") && e.name.ends_with(".blood")]
+    names.sort()
+    let versions = [n[3..n.len() - 6].clone() for n in names]
+    let one = versions.contains(query)
+    if !one && version_numbers(query) is .Some(_) { fail Refused { why: "there are no notes for $query; there are for ${std.text.join(versions, ", ")}" } }
+    let out = ""
+    for v in versions {
+        if one && v != query { continue }
+        let text = read_text_file("$folder/to-$v.blood", "the notes of $v", FILE_MAX)? ?? ""
+        for line in text.split("\n") {
+            if one {
+                if line.starts_with("//") { out.push("${line[2..line.len()].trim_view()}\n") }
+            } else if line.contains(query) {
+                out.push("$v: ${line.trim()}\n")
+            }
+        }
+    }
+    out
+}

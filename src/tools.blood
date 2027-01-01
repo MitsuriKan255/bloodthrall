@@ -33,7 +33,7 @@ pub fn tool_specs() -> str {
 {"type":"function","function":{"name":"new_project","description":"Create a Blood project in its own folder, with main.blood and package.blood.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"Lowercase letters, digits and `-`, starting with a letter"}},"required":["name"]}}},
 {"type":"function","function":{"name":"blood","description":"Use the Blood compiler on a project. `run` and `test` have no keyboard input and no screen control, so programs must finish by themselves; `run` is stopped after 60 seconds.","parameters":{"type":"object","properties":{"command":{"type":"string","enum":["check","lint","test","build","run"]},"project":{"type":"string","description":"Folder name of the project"},"args":{"type":"array","items":{"type":"string"},"description":"Arguments for the program, only with `run`"}},"required":["command","project"]}}},
 {"type":"function","function":{"name":"add_package","description":"Add one of Blood's own packages to a project. The user is always asked. Look for it first with blood_docs.","parameters":{"type":"object","properties":{"project":{"type":"string"},"name":{"type":"string","description":"Like regex or http"}},"required":["project","name"]}}},
-{"type":"function","function":{"name":"blood_docs","description":"Look up the Blood language, its standard library and its packages. Blood is new: check here instead of guessing. guide: a topic of the official guide (`list` shows them). find: signatures matching a pattern such as std.*read_text*. show: the source and docs of one name. packages: search the packages. package: one package with its signatures.","parameters":{"type":"object","properties":{"kind":{"type":"string","enum":["guide","find","show","packages","package"]},"query":{"type":"string"}},"required":["kind","query"]}}},
+{"type":"function","function":{"name":"blood_docs","description":"Look up the Blood language, its standard library and its packages. Blood is new: check here instead of guessing. guide: a topic of the official guide (`list` shows them). find: signatures matching a pattern such as std.*read_text*. show: the source and docs of one name. packages: search the packages. package: one package with its signatures. upgrade: what changed between versions of Blood; give a version such as 0.0.29 for its summary, or a name to see what became of it.","parameters":{"type":"object","properties":{"kind":{"type":"string","enum":["guide","find","show","packages","package","upgrade"]},"query":{"type":"string"}},"required":["kind","query"]}}},
 {"type":"function","function":{"name":"skill","description":"Read the instructions of a skill before doing the kind of work it covers.","parameters":{"type":"object","properties":{"name":{"type":"string"},"file":{"type":"string","description":"Another file of the skill that its instructions mention, like references/language.md"}},"required":["name"]}}},
 {"type":"function","function":{"name":"privacy_scan","description":"Look for keys and personal data in a project. The values found are never shown.","parameters":{"type":"object","properties":{"project":{"type":"string"}},"required":["project"]}}}
 ]"#
@@ -592,6 +592,9 @@ priv fn blood(mut desk: Desk, command: str, project: str, args: Vec<str>) -> Too
     run_blood(desk, p.rel, line, if command == "run" { RUN_SECONDS } else { TOOL_SECONDS })?
 }
 
+/// What Blood says about a project written for an older version.
+pub const OLD_PIN: str = "older than the minimum allowed checkout pin"
+
 /// Runs the compiler on a project, without asking, and shows one line with the result.
 pub fn run_blood(desk: Desk, project: str, args: Vec<str>, seconds: u64) -> ToolResult
     needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped } {
@@ -608,6 +611,10 @@ pub fn run_blood(desk: Desk, project: str, args: Vec<str>, seconds: u64) -> Tool
             } else if count_after(ran.out, " passed=") is .Some(passed) && count_after(ran.out, " failed=") is .Some(failed) {
                 if failed > 0 { about = ": $passed passed, $failed failed" } else if result.ok { about = ": $passed passed" }
             }
+        }
+        if ran.out.contains(OLD_PIN) {
+            result.text.push("\nThis project was written for an older Blood. Do not change its `toolchain`: tell the user to type /migrate, which converts it.")
+            about = ": written for an older Blood, type /migrate"
         }
         if !result.ok && about.is_empty() { about = ": ${ran.ending(seconds)}" }
         step(result.ok, "blood ${safe_line(verb)} ${p.name()}$about")
@@ -701,13 +708,18 @@ priv fn blood_docs(desk: Desk, kind: str, query: str) -> ToolResult
     if q.starts_with("-") || q.contains("/") || std.text.escape_term_hazards(q) != q {
         fail Refused { why: "`query` cannot start with `-` or have `/` or control characters" }
     }
+    if kind == "upgrade" {
+        let notes = upgrade_notes(desk, q)?
+        step(true, "look up $kind ${safe_line(q)}")
+        return ToolResult { ok: true, text: if notes.is_empty() { "Nothing found." } else { cut_middle(notes, TEXT_MAX) } }
+    }
     let line: Vec<str> = match kind {
         "guide" => ["guide", q.clone()],
         "find" => ["map", "--sig", if q.contains("*") { q.clone() } else { "*$q*" }, "--limit", "40"],
         "show" => ["show", q.clone()],
         "packages" => ["pkg", "search", q.clone()],
         "package" => ["pkg", "show", q.clone()],
-        _ => fail Refused { why: "`kind` must be guide, find, show, packages or package" },
+        _ => fail Refused { why: "`kind` must be guide, find, show, packages, package or upgrade" },
     }
     let cwd = if kind == "find" || kind == "show" { any_project(desk)? } else { desk.root.clone() }
     let ran = launch(desk, compiler(desk), line, cwd, TOOL_SECONDS)?
@@ -796,7 +808,7 @@ priv const LINGER_NS: u64 = 500_000_000
 
 priv struct Ran { exit: Option<std.sys.Exit>, out: str, ms: u64 }
 
-priv fn Ran.passed(r: Ran) -> bool { r.exit is .Some(.Code { code: 0 }) }
+pub fn Ran.passed(r: Ran) -> bool { r.exit is .Some(.Code { code: 0 }) }
 
 priv fn Ran.ending(r: Ran, seconds: u64) -> str {
     match r.exit {
@@ -827,12 +839,13 @@ priv fn cut_middle(s: str, max: u64) -> str {
 
 /// Runs one program until it ends, its time is over or the user presses Esc, and then kills
 /// whatever is left of it. It gets no keyboard and none of our environment.
-priv fn launch(desk: Desk, program: str, args: Vec<str>, cwd: str, seconds: u64) -> Ran
+/// `local` makes Blood open a project written for an older version.
+priv fn launch(desk: Desk, program: str, args: Vec<str>, cwd: str, seconds: u64, local: bool = false) -> Ran
     needs { std.sys.Process, std.sys.Clock } fails { Refused, Stopped } {
     let cmd = std.sys.command(program)
     cmd.args = args.clone()
     cmd.cwd = cwd.clone()
-    cmd.env = .Some([
+    let env: Vec<str> = [
         "HOME=${desk.home}",
         "PATH=/usr/bin:/bin",
         "TMPDIR=${desk.tmp}",
@@ -841,7 +854,9 @@ priv fn launch(desk: Desk, program: str, args: Vec<str>, cwd: str, seconds: u64)
         "TERM=dumb",
         "NO_COLOR=1",
         "GIT_CONFIG_GLOBAL=/dev/null",
-    ])
+    ]
+    if local { env.push("BLOOD_TOOLCHAIN=local") }
+    cmd.env = .Some(env)
     let started = std.sys.Clock.now()
     let child = try {
         std.sys.spawn_io(cmd, std.sys.SpawnOptions {

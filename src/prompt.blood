@@ -32,8 +32,24 @@ priv const RULES: str = r#"You are Bloodthrall, a coding agent in the user's ter
 - Never put the user's name, email or other personal details in a request to an outside service.
 - Ask before adding a package: its name, what for, and whether it uses native code. Tests must never call paid services nor use real data.
 - Do not use `crypto.Unaudited` or `tls.Unaudited` outside tests.
-- Do not update Blood or move a project to another version unless asked.
+- Do not update Blood or move a project to another version yourself: the user does it with /migrate.
 "#
+
+priv const LEARN: str = "
+# Learning mode
+The user is learning Blood and turned this mode on. Teach while you work:
+- Before each change, say in one or two sentences what it will do and why it is done that way.
+- After it, explain each Blood idea that appears for the first time in this conversation, next to the line that uses it: what it is, why Blood has it and, when it helps, how it differs from other languages. Do not explain the same idea twice.
+- When the compiler or a test reports an error, say in plain words what it means and what gave it away before fixing it.
+- Teach only what you have checked with `blood_docs` or the `blood` skill, and name the guide topic where the user can read more.
+- Take smaller steps than usual and keep each explanation short. The user can always ask for more.
+- At the end, suggest one small exercise on what was just done, without its solution.
+"
+
+/// What `/learn <topic>` asks for.
+pub fn lesson(topic: str) -> str {
+    "Teach me this about Blood: ${topic}\nLook it up first. Explain it from the beginning with one small example that you have checked with the compiler, in the project `lessons` (create it if it does not exist), and finish with an exercise for me."
+}
 
 pub const INIT: str = "Look at this project and write (or improve) its `AGENTS.md`: what it is, how to start it, how it is organised, its rules and anything a newcomer would get wrong. Short, only facts you have checked in the files. Keep what the user wrote."
 
@@ -46,6 +62,7 @@ pub fn system_prompt(desk: Desk, skills: Vec<Skill>) -> str needs { std.sys.Fs }
         out.push("\n# Skills\nLoad one with the `skill` tool before doing what it describes.\n")
         for s in skills { out.push("- ${s.name}: ${s.about}\n") }
     }
+    if desk.learn { out.push(LEARN) }
     let mine = read_small("${desk.settings}/memory.md")
     if mine.trim_view().len > 0 { out.push("\n# The user's own rules\n${mine.trim()}\n") }
     let folder = read_small("${desk.root}/AGENTS.md")

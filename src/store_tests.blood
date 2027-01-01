@@ -9,7 +9,7 @@ priv fn with_folder(body: str -> () fails E) needs { std.sys.Env, std.sys.Fs } f
 test "a conversation is saved and read back" {
     provide { std.sys.Host } {
         with_folder { dir =>
-            let s = Session.new(load_choice(dir))
+            let s = Session.new(load_settings(dir).choice(Server.official()))
             assert s.model == DEFAULT_MODEL && is_session_id(s.id)
             s.save(dir)?
             assert past_sessions(dir, 10).len() == 0
@@ -34,7 +34,7 @@ test "a broken file never stops the program" {
             std.sys.Fs.write_atomic("${dir}/sessions/20270101-120000-000.jsonl", "nonsense")?
             std.sys.Fs.write_atomic("${dir}/sessions/20270101-120001-000.jsonl", "{\"title\":\"x\"}\n{\"role\":\"user\",\"content\":\"a\"}\n{\"role\":\"us")?
             std.sys.Fs.write_atomic("${dir}/settings.json", "{{{")?
-            assert load_choice(dir).model == DEFAULT_MODEL
+            assert load_settings(dir).choice(Server.official()).model == DEFAULT_MODEL
             assert Session.load(dir, "20270101-120000-000") is .None
             assert Session.load(dir, "../../etc/passwd") is .None
             let .Some(s) = Session.load(dir, "20270101-120001-000") else { assert false; return }
@@ -47,9 +47,23 @@ test "a broken file never stops the program" {
 test "the chosen model is remembered" {
     provide { std.sys.Host } {
         with_folder { dir =>
-            save_choice(dir, Choice { model: "a/b", context: 1000 })?
-            let c = load_choice(dir)
-            assert c.model == "a/b" && c.context == 1000
+            std.sys.Fs.write_atomic("${dir}/settings.json", "{\"model\":\"old/one\",\"context\":5}")?
+            let official = Server.official()
+            let mine = server_at("http://localhost:11434/v1/")
+            // The file of version 0.1.0.
+            assert load_settings(dir).choice(official).model == "old/one" && !load_settings(dir).learn
+            let empty = load_settings(dir).choice(mine)
+            assert empty.model == "" && empty.context == 32_000
+            save_choice(dir, Choice { api: mine.base.clone(), model: "qwen", context: 0 })?
+            save_choice(dir, Choice { api: OPENROUTER_BASE, model: "a/b", context: 1000 })?
+            let s = load_settings(dir)
+            s.learn = true
+            s.save(dir)?
+            save_choice(dir, Choice { api: OPENROUTER_BASE, model: "a/c", context: 2000 })?
+            let back = load_settings(dir)
+            let c = back.choice(official)
+            assert c.model == "a/c" && c.context == 2000 && back.learn && back.choices.len() == 2
+            assert back.choice(mine).model == "qwen" && back.choice(mine).context == 32_000
         }?
     }
 }

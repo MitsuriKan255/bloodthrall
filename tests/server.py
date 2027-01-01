@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Fake OpenRouter for tests. Standard library only, listens on 127.0.0.1.
+"""Fake OpenRouter for tests, or with --plain a local server like Ollama. Standard library only,
+listens on 127.0.0.1.
 
-    server.py [--port N] [--scenario NAME] [--script replies.json] [--log bodies.jsonl]
+    server.py [--plain] [--port N] [--scenario NAME] [--script replies.json] [--log bodies.jsonl]
 
 The port is printed on the first line (0, the default, picks a free one).
 Without --scenario or --script, the scenario is the last user message.
@@ -81,7 +82,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.raw("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n")
 
     def end(self):
-        self.event(USAGE)
+        usage = json.loads(json.dumps(USAGE))
+        if ARGS.plain:
+            del usage["usage"]["cost"]
+        self.event(usage)
         self.raw("data: [DONE]\n\n")
         self.wfile.write(b"0\r\n\r\n")
 
@@ -95,6 +99,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
     def do_GET(self):
+        if ARGS.plain:
+            self.note("get %s authorization: %s" % (self.path, self.headers.get("authorization", "none")))
+            if self.path == "/v1/models":
+                return self.send_json(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in ("qwen3:latest", "gemma:latest", "nomic-embed-text:latest")]})
+            if self.path == "/api/ps":
+                return self.send_json(200, {"models": [{"name": "qwen3:latest", "model": "qwen3:latest", "context_length": 4096}]})
+            return self.error(404, "no such path")
         if not self.path.endswith("/models"):
             return self.error(404, "no such path")
 
@@ -130,6 +141,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.error(400, "script exhausted")
         reply = SCRIPT[n]
         self.stream()
+        if reply.get("thinks"):
+            self.event(delta({"content": "", "reasoning_content": reply["thinks"]}))
         if reply.get("text"):
             self.event(delta({"content": reply["text"]}))
         calls = reply.get("calls") or []
@@ -231,6 +244,7 @@ def main():
     global ARGS, SCRIPT
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--plain", action="store_true")
     parser.add_argument("--scenario")
     parser.add_argument("--script")
     parser.add_argument("--log")

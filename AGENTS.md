@@ -6,16 +6,19 @@ A terminal coding agent for the Blood language, written in Blood 0.0.30. The int
 
 - `blood check`, `blood test`, `blood lint`: after every edit.
 - `blood build --release`: makes `./bloodthrall`, which is what the `bloodthrall` command opens.
-- `python3 tests/run.py [case…]`: the real program in its sandbox against a fake OpenRouter on this Mac. Requires a release build. Incurs no cost.
+- `python3 tests/run.py [case…]`: the real program in its sandbox against a fake OpenRouter, or a fake local server, on this Mac. Requires a release build. Incurs no cost.
 - `python3 docs/images/make.py`: generates the README images from the real program.
+- `scripts/release.sh`: prepares the files of a release in `.blood/release`. Publishes nothing. The version is in `package.blood` and `src/types.blood`.
 - `blood guide <topic>` and `blood map --sig '<pattern>'` for syntax and signatures. Do not trust memory: the language changes. `share/skills/blood` has the official skill.
 
 ## Parts
 
-- `bin/bloodthrall`: the command. Asks for the folder and the key the first time, then opens the program in its sandbox.
+- `bin/bloodthrall`: the command. Asks for the folder, the provider and the key the first time, then opens the program in its sandbox.
 - `src/main.blood`: start, arguments, key, and the three threads (screen, animation, worker).
 - `src/agent.blood`: the conversation loop, slash commands, limits, and the check and test it always runs.
-- `src/openrouter.blood`: the only place that talks to the network.
+- `src/server.blood`: which addresses are accepted, and which of them may get a key.
+- `src/migrate.blood`: `/migrate`.
+- `src/openrouter.blood`: the only place that talks to the network. It serves every provider; what is only for OpenRouter checks `openrouter`.
 - `src/tools.blood`, `src/paths.blood`, `src/diff.blood`, `src/privacy.blood`: the tools of the model and their restrictions.
 - `src/screen.blood`, `src/markdown.blood`, `src/art.blood`: rendering.
 - `src/store.blood`, `src/prompt.blood`: sessions, settings, skills and instructions.
@@ -25,8 +28,9 @@ A terminal coding agent for the Blood language, written in Blood 0.0.30. The int
 ## Rules
 
 - The key goes from the Keychain to the program through a pipe (file descriptor 3). Never put it in a file, the environment, an argument, a log or the screen.
+- Each key belongs to one provider and is never sent to another. The chosen provider is stored where the sandbox cannot write.
 - Every path from the model goes through `locate`. Every tool result and model text is cleaned before it is drawn.
-- A change to `src/tools.blood`, `src/paths.blood`, `src/openrouter.blood`, `bin/` or `share/sandbox.sb` needs its attack case in `tests/run.py`.
+- A change to `src/tools.blood`, `src/paths.blood`, `src/server.blood`, `src/openrouter.blood`, `bin/`, `install.sh` or `share/sandbox.sb` needs its attack case in `tests/run.py`.
 - Tests never use the real OpenRouter, a real key or `~/.bloodthrall`.
 - Do not change the design of the start screen unless requested.
-- `share/skills/blood` is a copy of Blood's own skill: do not edit it. Replace it whole when the version of Blood changes.
+- `share/skills/blood` is a copy of Blood's own skill: do not edit it. Replace it whole when the version of Blood changes, with its `.version`.

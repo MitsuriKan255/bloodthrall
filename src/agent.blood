@@ -7,6 +7,8 @@ priv const MAX_STEPS: u64 = 40
 priv const MAX_FIXES: u64 = 5
 /// A longer conversation is summarised: every request pays for all of it again.
 priv const MAX_TOKENS: u64 = 200_000
+/// Less context than this does not hold the instructions, the tools and some work.
+priv const SMALL_CONTEXT: u64 = 16_000
 /// Marks messages written by Bloodthrall itself, which `/resume` does not show.
 priv const OWN: str = "[Bloodthrall] "
 
@@ -14,14 +16,19 @@ pub struct Worker {
     pub desk: Desk,
     pub chat: Session,
     pub skills: Vec<Skill>,
+    pub server: Server,
+    /// The server has been asked how much context the model really has.
+    pub measured: bool = false,
     /// Calls the model made that have no result yet. Each needs one or the next request is refused.
     pub open_calls: Vec<str> = [],
 }
 
-pub fn Worker.new(move desk: Desk) -> Worker needs { std.sys.Fs, std.sys.Clock } {
-    let chat = Session.new(load_choice(desk.settings))
+pub fn Worker.new(move desk: Desk, move server: Server) -> Worker needs { std.sys.Fs, std.sys.Clock } {
+    let saved = load_settings(desk.settings)
+    let chat = Session.new(saved.choice(server))
     let skills = load_skills(desk.settings)
-    Worker { desk: move desk, chat: move chat, skills: move skills }
+    desk.learn = saved.learn
+    Worker { desk: move desk, chat: move chat, skills: move skills, server: move server }
 }
 
 /// How an order ended.
@@ -30,8 +37,12 @@ pub enum Outcome { Ok, Stopped, Failed { text: str } }
 
 pub fn say(kind: Kind, move text: str) needs { Front } { Front.tell(.Add { entry: Entry.new(kind, move text) }) }
 
-pub fn Worker.status(w: Worker) -> Status {
-    Status { model: w.chat.model.clone(), project: w.desk.project.clone(), cost: w.chat.cost, tokens: w.chat.tokens }
+pub fn Worker.status(w: Worker) -> Status needs { std.sys.Fs } {
+    Status {
+        model: if w.chat.model.len() > 0 { w.chat.model.clone() } else { "no model yet" },
+        project: w.desk.project.clone(), cost: w.chat.cost, tokens: w.chat.tokens,
+        priced: w.server.openrouter, learn: w.desk.learn, blood: installed_blood(w.desk.home),
+    }
 }
 
 /// Carries out one line from the user. It may run inside a cancelled scope: what must happen
@@ -84,6 +95,8 @@ priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs,
     else if word == "/project" { w.pick_project(rest) }
     else if word == "/skills" { w.list_skills() }
     else if word == "/permissions" { w.permissions(rest) }
+    else if word == "/migrate" { w.migrate(rest)? }
+    else if word == "/learn" { w.learn(rest)? }
     else if word == "/undo" { w.undo_last() }
     else if word == "/cost" { w.cost() }
     else {
@@ -100,7 +113,7 @@ priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs,
 
 /// The body of the next request.
 priv fn Worker.body(w: Worker, with_tools: bool) -> str needs { std.sys.Fs } {
-    let out = "{\"model\":${std.json.encode(w.chat.model)},\"max_tokens\":32000,\"messages\":["
+    let out = "{\"model\":${std.json.encode(w.chat.model)},${if w.server.openrouter { "\"max_tokens\":32000," } else { "" }}\"messages\":["
     out.push(message("system", system_prompt(w.desk, w.skills)))
     for m in w.chat.messages { out.push(","); out.push(m) }
     out.push("]")
@@ -113,6 +126,7 @@ priv fn Worker.ask_model(mut w: Worker, with_tools: bool) -> Reply needs { Brain
     let r = Brain.complete(w.body(with_tools))?
     w.chat.cost += r.cost
     if r.total_tokens > 0 { w.chat.tokens = r.total_tokens }
+    if w.server.local && !w.measured { w.measure()? }
     Front.tell(.Status { status: w.status() })
     r
 }
@@ -120,6 +134,12 @@ priv fn Worker.ask_model(mut w: Worker, with_tools: bool) -> Reply needs { Brain
 /// One request from the user: the model answers and acts until it has nothing left to do.
 priv fn Worker.request(mut w: Worker, text: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
     w.desk.undo.clear()
+    w.go_on(text)?
+}
+
+/// The same, adding its changes to the ones `/undo` would already revert.
+pub fn Worker.go_on(mut w: Worker, text: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
+    if w.chat.model.len() == 0 { w.first_model()? }
     if w.chat.title.len() == 0 {
         let first = text.replace("\n", " ")
         w.chat.title = first[0..first.floor_char_boundary(std.num.min<u64>(first.len(), 60))].clone()
@@ -168,10 +188,16 @@ priv fn passes_tests(c: Call) -> bool {
 }
 
 /// Checks the changed projects before the model may call them done. Returns what failed.
-priv fn Worker.verify(mut w: Worker) -> Option<str> needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped } {
+pub fn Worker.verify(mut w: Worker) -> Option<str> needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped } {
     while w.desk.dirty.len() > 0 {
         let p = w.desk.dirty[0].clone()
         let check = run_blood(w.desk, p, ["check"], 300)?
+        if !check.ok && check.text.contains(OLD_PIN) {
+            // The model is not allowed to solve this one.
+            say(.Note, "${p} was written for an older version of Blood, so it could not be checked. Type /migrate to convert it.")
+            w.desk.dirty.retain { x => x != p }
+            continue
+        }
         if !check.ok { return .Some("`blood check` in ${p}:\n${check.text}") }
         if !w.desk.runs_ok {
             match Front.ask(Ask { title: "Run the tests of ${p}?", detail: "It changed and has not been tested since.", session: true })? {
@@ -207,7 +233,7 @@ priv fn Worker.compact(mut w: Worker) needs { Brain, Front, std.sys.Fs } fails {
 }
 
 priv fn Worker.start_again(mut w: Worker) needs { Front, std.sys.Clock } {
-    w.chat = Session.new(Choice { model: w.chat.model.clone(), context: w.chat.context })
+    w.chat = Session.new(Choice { api: w.server.base.clone(), model: w.chat.model.clone(), context: w.chat.context })
     w.desk.undo.clear()
     w.desk.dirty.clear()
     w.desk.edits_ok = false
@@ -225,9 +251,11 @@ priv fn prices(m: ModelInfo) -> str { "${price(m.input)} in, ${price(m.output)} 
 
 priv fn Worker.pick_model(mut w: Worker, query: str) needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped, std.sys.IoError } {
     if query.len() == 0 {
+        if !w.server.openrouter { return w.list_models()? }
         say(.Note, "Current model: ${w.chat.model}\nType /model and part of a name to search, for example /model deepseek.")
         return
     }
+    if !w.server.openrouter { return w.pick_plain_model(query)? }
     let wanted = std.text.ascii_lower_str(query)
     let all = Brain.models()?
     let found: Vec<str> = []
@@ -237,11 +265,7 @@ priv fn Worker.pick_model(mut w: Worker, query: str) needs { Brain, Front, std.s
             let title = "Use ${m.id}?"
             let answer = Front.ask(Ask { title, detail: "${prices(m)}. Context: ${m.context / 1000}k tokens.", session: false })?
             if answer == .No { say(.Note, "Still using ${w.chat.model}."); return }
-            w.chat.model = m.id.clone()
-            w.chat.context = m.context
-            save_choice(w.desk.settings, Choice { model: m.id.clone(), context: m.context })?
-            say(.Note, "Now using ${m.id}.")
-            return
+            return w.use_model(m.id, m.context)?
         }
         if std.text.ascii_lower_str(m.id).contains(wanted) || std.text.ascii_lower_str(m.name).contains(wanted) {
             hits += 1
@@ -251,6 +275,97 @@ priv fn Worker.pick_model(mut w: Worker, query: str) needs { Brain, Front, std.s
     if hits == 0 { say(.Note, "No model that can use tools matches \"${query}\"."); return }
     let more = if hits > found.len() { "\n…and ${hits - found.len()} more." } else { "" }
     say(.Note, "${std.text.join(found, "\n")}${more}\nType /model and the whole name to use one.")
+}
+
+priv fn Worker.use_model(mut w: Worker, id: str, context: u64) needs { Front, std.sys.Fs } fails { std.sys.IoError } {
+    save_choice(w.desk.settings, Choice { api: w.server.base.clone(), model: id.clone(), context })?
+    w.chat.model = id.clone()
+    w.chat.context = if context > 0 { context } else { w.server.usual_context() }
+    w.measured = false
+    say(.Note, "Now using ${id}.")
+}
+
+/// Finds a model when none has been chosen for this server.
+priv fn Worker.first_model(mut w: Worker) needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped, std.sys.IoError } {
+    let all = Brain.models()?
+    if all.len() == 1 { return w.use_model(all[0].id, all[0].context)? }
+    w.show_models(all)
+    fail ApiError { text: if all.len() == 0 { "${w.server.name} has no models yet. Download one there first." } else { "Choose a model first: type /model and its name." } }
+}
+
+/// Before the first request, so that a server that is not running is noticed at once.
+pub fn Worker.welcome(mut w: Worker) needs { Brain, Front, std.sys.Fs } {
+    if w.chat.model.len() > 0 { return }
+    try { w.first_model()? } catch {
+        ApiError { text } => say(.Problem, text),
+        // Only when the program closes.
+        Stopped {} => (),
+        std.sys.IoError { .. } => say(.Problem, "The chosen model could not be saved."),
+    }
+}
+
+priv fn Worker.show_models(w: Worker, all: Vec<ModelInfo>) needs { Front } {
+    if all.len() == 0 { return }
+    let list = "Models of ${w.server.name}:"
+    for i in 0..std.num.min<u64>(all.len(), 30) {
+        list.push("\n${if all[i].id == w.chat.model { "›" } else { " " }} ${all[i].id}")
+        if all[i].context > 0 { list.push("  (${all[i].context / 1000}k tokens)") }
+    }
+    if all.len() > 30 { list.push("\n…and ${all.len() - 30} more.") }
+    say(.Note, move list)
+}
+
+priv fn Worker.list_models(w: Worker) needs { Brain, Front } fails { ApiError, Stopped } {
+    w.show_models(Brain.models()?)
+    say(.Note, "Type /model and a name to use one. It must be able to use tools. If the server does not report its context, add the tokens: /model name 65536.")
+}
+
+/// `/model` with a server that has no prices and may not even have a list: `name` or `name tokens`.
+priv fn Worker.pick_plain_model(mut w: Worker, query: str) needs { Brain, Front, std.sys.Fs } fails { Stopped, std.sys.IoError } {
+    let words = query.split(" ")
+    let tokens = if words.len() == 2 { std.text.parse_u64(words[1]) ?? 0 } else { 0 }
+    if words.len() > 2 || (words.len() == 2 && tokens < 1000) { say(.Note, "Type /model, a name and, if needed, its context in tokens: /model name 65536."); return }
+    let wanted = std.text.ascii_lower_str(words[0])
+    let all = try { Brain.models()? } catch { ApiError { text } => { say(.Note, text); [] }, _ => ? }
+    let near: Vec<ModelInfo> = []
+    for m in all {
+        if m.id == words[0] { return w.use_model(m.id, if tokens > 0 { tokens } else { m.context })? }
+        if std.text.ascii_lower_str(m.id).contains(wanted) { near.push(m.clone()) }
+    }
+    if near.len() == 1 { return w.use_model(near[0].id, if tokens > 0 { tokens } else { near[0].context })? }
+    if near.len() > 1 { w.show_models(near); return }
+    // Some servers do not list everything they have.
+    let answer = Front.ask(Ask { title: "Use ${words[0]} anyway?", detail: "${w.server.name} does not list a model with that name.", session: false })?
+    if answer != .No { w.use_model(words[0], tokens)? }
+}
+
+/// Local servers often load a model with much less context than it can take, and drop what does
+/// not fit without a word.
+priv fn Worker.measure(mut w: Worker) needs { Brain, Front } fails { Stopped } {
+    w.measured = true
+    let context = Brain.context(w.chat.model)?
+    if context == 0 { return }
+    w.chat.context = context
+    if context >= SMALL_CONTEXT { return }
+    let how = match w.server.name {
+        "Ollama" => "Set a larger context length in the settings of the Ollama app, or start it with OLLAMA_CONTEXT_LENGTH=32768 ollama serve",
+        "LM Studio" => "Load the model again in LM Studio with a larger context length",
+        _ => "Load the model again with a larger context",
+    }
+    say(.Problem, "${w.server.name} loaded this model with a context of only ${context} tokens, so it forgets its instructions. ${how}. 32768 is the recommended minimum.")
+}
+
+priv fn Worker.learn(mut w: Worker, rest: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
+    if rest.len() > 0 && rest != "on" && rest != "off" { return w.request(lesson(rest))? }
+    let on = if rest == "off" { false } else if rest == "on" { true } else { !w.desk.learn }
+    if on != w.desk.learn {
+        let s = load_settings(w.desk.settings)
+        s.learn = on
+        s.save(w.desk.settings)?
+        w.desk.learn = on
+        Front.tell(.Status { status: w.status() })
+    }
+    say(.Note, if on { "Learning mode is on. Each change and each new idea of Blood will be explained. Type /learn and a topic for a lesson, or /learn off." } else { "Learning mode is off." })
 }
 
 priv fn Worker.resume(mut w: Worker, which: str) needs { Front, std.sys.Fs } {
@@ -272,6 +387,14 @@ priv fn Worker.resume(mut w: Worker, which: str) needs { Front, std.sys.Fs } {
         say(.Problem, "That conversation cannot be read.")
         return
     }
+    if s.api != w.server.base {
+        // Another server may refuse the thinking of a model it does not have.
+        s.messages = [without_thinking(m) for m in s.messages]
+        s.api = w.server.base.clone()
+        s.model = w.chat.model.clone()
+        s.context = w.chat.context
+    }
+    w.measured = false
     w.chat = move s
     w.desk.undo.clear()
     w.desk.dirty.clear()
@@ -342,5 +465,6 @@ priv fn Worker.undo_last(mut w: Worker) needs { Front, std.sys.Fs } {
 }
 
 priv fn Worker.cost(w: Worker) needs { Front } {
-    say(.Note, "This conversation: ${price(w.chat.cost)}\nLast request: ${w.chat.tokens} tokens\nModel: ${w.chat.model}")
+    let cost = if w.server.openrouter { price(w.chat.cost) } else if w.server.local { "free, on ${w.server.name}" } else { "not reported by ${w.server.name}" }
+    say(.Note, "This conversation: ${cost}\nLast request: ${w.chat.tokens} tokens\nModel: ${w.chat.model}")
 }

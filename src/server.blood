@@ -1,0 +1,79 @@
+/// Where the model is: OpenRouter, a server on this Mac or its network, or any other service with
+/// an API like OpenAI's.
+namespace bloodthrall
+
+pub const OPENROUTER_BASE: str = "https://openrouter.ai/api/v1"
+
+pub struct Server {
+    /// Address without a final slash, like `http://127.0.0.1:11434/v1`.
+    pub base: str,
+    /// How it is called on the screen.
+    pub name: str,
+    pub openrouter: bool = false,
+    /// On this Mac or the local network.
+    pub local: bool = false,
+    /// On this Mac.
+    pub here: bool = false,
+}
+
+pub fn Server.official() -> Server { Server { base: OPENROUTER_BASE, name: "OpenRouter", openrouter: true } }
+
+/// Checks an address. Outside the local network it has to be encrypted.
+pub fn Server.at(address: str) -> Option<Server> {
+    let plain = address.trim()
+    for end in ["/", "/chat/completions", "/"] {
+        if plain.ends_with(end) { plain = plain[0..plain.len() - end.len()].clone() }
+    }
+    if plain == OPENROUTER_BASE { return .Some(Server.official()) }
+    for i in 0..plain.len() {
+        let b = plain.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '_' && b != ':' && b != '/' { return .None }
+    }
+    let secure = plain.starts_with("https://")
+    let scheme = if secure { "https://" } else { "http://" }
+    if !plain.starts_with(scheme) { return .None }
+    let rest = plain[scheme.len()..plain.len()].clone()
+    if rest.contains("//") || rest.contains("..") { return .None }
+    let slash = rest.find_byte_in(0, rest.len, '/')
+    let path = rest[slash..rest.len].clone()
+    let parts = rest[0..slash].clone().split(":")
+    if parts.len() > 2 || parts[0].len() == 0 || parts[0].contains("_") { return .None }
+    let port = if parts.len() == 2 { parts[1].clone() } else { "" }
+    if parts.len() == 2 {
+        let n = std.text.parse_u64(port) ?? 0
+        if n == 0 || n > 65_535 { return .None }
+    }
+    // Ollama and LM Studio listen on this one, and `localhost` may mean another.
+    let host = if std.text.ascii_lower_str(parts[0]) == "localhost" { "127.0.0.1" } else { parts[0].clone() }
+    let here = host.starts_with("127.") && is_local(host)
+    let local = is_local(host)
+    if !secure && !local { return .None }
+    let place = if port.len() > 0 { "${host}:${port}" } else { host.clone() }
+    let name = if local && port == "11434" { "Ollama" } else if local && port == "1234" { "LM Studio" } else { place.clone() }
+    .Some(Server { base: "${scheme}${place}${path}", name, local, here })
+}
+
+/// An IPv4 address of this Mac or of a private network.
+priv fn is_local(host: str) -> bool {
+    let n: Vec<u64> = []
+    for part in host.split(".") {
+        let v = std.text.parse_u64(part) ?? 256
+        // `010` means eight for some programs and ten for others.
+        if v > 255 || part != "${v}" { return false }
+        n.push(v)
+    }
+    if n.len() != 4 { return false }
+    n[0] == 127 || n[0] == 10 || (n[0] == 192 && n[1] == 168) || (n[0] == 172 && n[1] >= 16 && n[1] <= 31)
+        || (n[0] == 100 && n[1] >= 64 && n[1] <= 127)
+}
+
+/// A key never travels unencrypted, except inside this Mac.
+pub fn Server.takes_key(s: Server) -> bool { s.here || s.base.starts_with("https://") }
+
+/// Context used when nothing says how much the model takes.
+pub fn Server.usual_context(s: Server) -> u64 { if s.openrouter { 1_000_000 } else if s.local { 32_000 } else { 128_000 } }
+
+/// Plain HTTP only for addresses that start with it, and OpenRouter must be a public address.
+pub fn client_config(s: Server) -> http.ClientReactorConfig {
+    http.ClientReactorConfig { allow_http: s.base.starts_with("http://"), allow_private_ips: !s.openrouter || s.here }
+}

@@ -5,7 +5,9 @@ namespace bloodthrall
 
 priv const FRAME_MS: u64 = 60
 
-priv const USAGE: str = "Bloodthrall ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloodthrall                 start a conversation\n  bloodthrall \"prompt\"        start with a request\n  bloodthrall --continue      resume the last conversation\n  bloodthrall key             store or replace the OpenRouter key\n  bloodthrall folder [path]   show or change the work folder\n  bloodthrall --version       show the version\n"
+priv const USAGE: str = "Bloodthrall ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloodthrall                 start a conversation\n  bloodthrall \"prompt\"        start with a request\n  bloodthrall --continue      resume the last conversation\n  bloodthrall provider        choose OpenRouter, a local model or another API\n  bloodthrall key             store or replace the key of the provider\n  bloodthrall folder [path]   show or change the work folder\n  bloodthrall --version       show the version\n"
+
+priv const BAD_ADDRESS: str = "This address cannot be used. It must start with https://, or with http:// for a server on this Mac or on a private IPv4 address, like http://127.0.0.1:8000/v1."
 
 /// Answers go from the screen to the worker, which waits for them inside a layer.
 priv fn release_answers(move shared: std.sync.Shared<std.sync.Channel<Answer>>) {
@@ -48,6 +50,8 @@ priv fn animate(inbox: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std
 /// Carries out the user's orders one by one. Esc cancels only the one under way.
 priv fn work(mut w: Worker, orders: std.sync.Channel<str>, stops: std.sync.Channel<()>) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sync.ChannelClosed } {
     Front.tell(.Status { status: w.status() })
+    w.welcome()
+    Front.tell(.Status { status: w.status() })
     while true {
         let line = orders.recv()?
         while stops.try_recv() is .Ok(_) {}
@@ -83,6 +87,13 @@ pub fn main() -> u8 {
         let first = if args.len() > 0 { args[0].clone() } else { "" }
         if first == "--version" { std.sys.Stdio.eprintln(VERSION); return 0 }
         if first == "--help" || first == "-h" { std.sys.Stdio.eprintln(USAGE); return 0 }
+        // For the launcher: what an address is, checked here and nowhere else.
+        if first == "--server" {
+            let .Some(s) = Server.at(if args.len() > 1 { args[1] } else { "" }) else { std.sys.Stdio.eprintln(BAD_ADDRESS); return 2 }
+            let key = if s.openrouter { "required" } else if !s.takes_key() { "never" } else if s.local { "no" } else { "optional" }
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${s.base}\n${s.name}\n${key}\n"))
+            return 0
+        }
         if first.starts_with("-") && first != "--continue" && first != "-c" {
             std.sys.Stdio.eprintln("bloodthrall: unknown option ${first}\n\n${USAGE}")
             return 2
@@ -99,35 +110,36 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("The work folder ${root} does not exist.")
             return 1
         }
-        // Tests point this at a fake server on this Mac. Then the real key is never used.
-        let base = (std.sys.Env.var("BLOODTHRALL_API") ?? OPENROUTER_BASE).clone()
-        let official = base == OPENROUTER_BASE
-        if !base_is_allowed(base) {
-            std.sys.Stdio.eprintln("BLOODTHRALL_API can only be OpenRouter or a test server on this Mac.")
+        let address = std.sys.Env.var("BLOODTHRALL_API") ?? OPENROUTER_BASE
+        let .Some(server) = Server.at(address) else {
+            std.sys.Stdio.eprintln(BAD_ADDRESS)
             return 2
         }
-        let secret = if official { read_key() } else { "test" }
-        if secret.len() == 0 {
+        // Tests have a fake OpenRouter on this Mac. The real key never goes to it.
+        let fake = server.here && std.sys.Env.var("BLOODTHRALL_FAKE_OPENROUTER") is .Some(_)
+        if fake { server = Server { name: "OpenRouter", openrouter: true, ..server } }
+        let secret = if fake { "test" } else { read_key() }
+        if secret.len() == 0 && server.openrouter {
             std.sys.Stdio.eprintln("Bloodthrall has no OpenRouter key. Save yours with:\n\n  bloodthrall key\n\nIt asks for it and keeps it in the macOS Keychain.")
             return 1
         }
 
         let opening = if first == "--continue" || first == "-c" { "/resume latest" } else { std.text.join(args, " ").trim() }
         let desk = Desk { root: move real, home, settings, tmp: (std.sys.Env.var("TMPDIR") ?? "/tmp").clone() }
-        if official {
+        if server.base.starts_with("https://") {
             provide { Roots, http.DnsLookup, crypto.awslc.Live, tls.awslc.Live } {
-                provide { http.Client.Reactor(client_config(base)) } { open(desk, opening, secret, base) }
+                provide { http.Client.Reactor(client_config(server)) } { open(desk, opening, secret, server) }
             }
         } else {
             provide { http.DnsLookup, tls.Disabled } {
-                provide { http.Client.Reactor(client_config(base)) } { open(desk, opening, secret, base) }
+                provide { http.Client.Reactor(client_config(server)) } { open(desk, opening, secret, server) }
             }
         }
     }
 }
 
 /// Opens the screen and stays until the user leaves. Returns the exit status.
-priv fn open(desk: Desk, opening: str, secret: str, base: str) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, http.Client } {
+priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, http.Client } {
     let config = tui.RunConfig { title: "Bloodthrall", mouse: false }
     let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
     rt.set_theme(no_background(rt.theme()))
@@ -148,8 +160,8 @@ priv fn open(desk: Desk, opening: str, secret: str, base: str) -> u8 needs { std
     scope {
         let a = fork { animate(inbox, waker) ?? () }
         let b = fork {
-            provide { Front.Live(inbox.sink(), waker, answers.share()), Brain.Live(secret.clone(), base.clone()) } {
-                let worker = Worker.new(desk.clone())
+            provide { Front.Live(inbox.sink(), waker, answers.share()), Brain.Live(secret.clone(), server.clone()) } {
+                let worker = Worker.new(desk.clone(), server.clone())
                 work(mut worker, orders, stops) ?? ()
             }
         }

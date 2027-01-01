@@ -8,11 +8,11 @@ TOKEN = re.compile(r"\x1b\[([0-9;:?<>=]*)([ -/]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x
 
 
 class Term:
-    def __init__(self, work, settings, api=None, args=(), cols=100, rows=36, key=None, sandbox=True, cmd=None, env=None):
+    def __init__(self, work, settings, api=None, args=(), cols=100, rows=36, key=None, sandbox=True, cmd=None, env=None, plain=False):
         self.c, self.r, self.raw, self.rest, self.code = cols, rows, "", "", None
         self.reset()
         if cmd is None:
-            cmd, env = self.command(work, settings, api, args, sandbox)
+            cmd, env = self.command(work, settings, api, args, sandbox, plain)
         pipe = os.pipe() if key else None
         if pipe:
             os.write(pipe[1], key.encode())
@@ -27,17 +27,19 @@ class Term:
             os.close(pipe[0])
         self.size(cols, rows, False)
 
-    def command(self, work, settings, api, args, sandbox):
+    def command(self, work, settings, api, args, sandbox, plain):
         env = {"HOME": HOME, "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "TERM": "xterm-256color",
                "COLORTERM": "truecolor", "LANG": "en_US.UTF-8", "TMPDIR": settings + "/tmp",
                "XDG_CACHE_HOME": settings + "/cache", "BLOODTHRALL_WORK": work, "BLOODTHRALL_HOME": settings}
         if api:
             env["BLOODTHRALL_API"] = api
+            if not plain:
+                env["BLOODTHRALL_FAKE_OPENROUTER"] = "1"
         cmd = [PROGRAM + "/bloodthrall", *args]
         if sandbox:
             real = os.path.realpath(work)
             cmd = ["/usr/bin/sandbox-exec", "-D", "HOME=" + HOME, "-D", "WORK=" + real, "-D", "PARENT=" + os.path.dirname(real),
-                   "-D", "SETTINGS=" + os.path.realpath(settings), "-D", "PROGRAM=" + PROGRAM, "-f", PROGRAM + "/share/sandbox.sb", *cmd]
+                   "-D", "SETTINGS=" + os.path.realpath(settings), "-D", "PROGRAM=" + PROGRAM, "-D", "LOCKS=/private/tmp/blood-locks-%d" % os.getuid(), "-f", PROGRAM + "/share/sandbox.sb", *cmd]
         return cmd, env
 
     def reset(self):

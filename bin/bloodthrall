@@ -1,14 +1,16 @@
 #!/bin/zsh -f
-# Opens Bloodthrall inside its sandbox. The OpenRouter key goes from the Keychain to the program
-# through a pipe: it is never in a file, in the environment or in the arguments.
+# Opens Bloodthrall inside its sandbox. The key goes from the Keychain to the program through a
+# pipe: it is never in a file, in the environment or in the arguments.
 emulate -R zsh
 setopt no_unset
 program=${0:A:h:h}
 settings=$HOME/.bloodthrall
-# Kept out of `settings`, because programs inside the sandbox can write there.
+# Kept out of `settings`, because programs inside the sandbox can write there: none of them may
+# choose which server gets the key.
 choice=$HOME/.config/bloodthrall/folder
+provider=$HOME/.config/bloodthrall/provider
 service=bloodthrall
-api=https://openrouter.ai/api/v1
+openrouter=https://openrouter.ai/api/v1
 
 red=$'\e[1;38;2;255;45;60m' dim=$'\e[38;2;170;105;110m' off=$'\e[0m'
 [[ -n ${NO_COLOR-} || ! -t 1 ]] && red= dim= off=
@@ -41,59 +43,149 @@ ask_folder() {
   print -r -- "   Location for your projects. Bloodthrall can only modify files in this folder."
   while true; do
     read -r "answer?   Folder [~/Bloodthrall]: " || exit 1
-    save_folder ${answer:-$HOME/Bloodthrall} && break
+    save_folder "${answer:-$HOME/Bloodthrall}" && break
   done
+}
+
+# Sets `api`, `name` and `wants` (a key: required, optional, no or never) for an address. The
+# program checks it, so the rules are in one place.
+use_server() {
+  local -a said
+  said=("${(@f)$($program/bloodthrall --server "$1" 2>/dev/null)}")
+  (( $#said == 3 )) || { print -u2 -- "   This address cannot be used. It must start with https://, or with http:// for a server"; print -u2 -- "   on this Mac or on a private IPv4 address, for example http://127.0.0.1:8000/v1."; return 1 }
+  api=$said[1] name=$said[2] wants=$said[3]
+  account=$api
+  [[ $wants != required ]] || account=openrouter
+}
+
+save_provider() {
+  mkdir -p -- ${provider:h} && print -r -- $api > $provider
+}
+
+ask_provider() {
+  local answer address
+  print -r -- "${red}$1Model provider${off}"
+  print -r -- "   1  OpenRouter   hundreds of models, paid by use ${dim}(recommended)${off}"
+  print -r -- "   2  Ollama       models on this Mac, without a key or cost"
+  print -r -- "   3  LM Studio    models on this Mac, without a key or cost"
+  print -r -- "   4  Other        any service with an OpenAI-compatible API"
+  while true; do
+    read -r "answer?   Provider [1]: " || exit 1
+    case ${answer:-1} in
+      1) address=openrouter ;;
+      2) address=ollama ;;
+      3) address=lmstudio ;;
+      4) read -r "address?   Address, ending in /v1 in most services: " || exit 1 ;;
+      *) print "   Type a number from 1 to 4."; continue ;;
+    esac
+    choose_provider "$address" && break
+  done
+}
+
+# One of the known names or an address.
+choose_provider() {
+  local address=$1
+  case ${1:l} in
+    openrouter) address=$openrouter ;;
+    ollama) address=http://127.0.0.1:11434/v1 ;;
+    lmstudio|lm-studio) address=http://127.0.0.1:1234/v1 ;;
+  esac
+  use_server "$address" && save_provider
+}
+
+# Says whether a local server answers. It only matters later, so it stops nothing.
+look_for_server() {
+  [[ $wants == (no|never) ]] || return 0
+  print -rn -- "   Looking for $name… "
+  case $(/usr/bin/curl -q -s -m 5 -o /dev/null -w '%{http_code}' $api/models </dev/null) in
+    000|"") print -r -- "not running at $api. Start it before using Bloodthrall." ;;
+    *) print "found." ;;
+  esac
 }
 
 # The key is typed into `read` and handed over through standard input, so `ps` never shows it.
 ask_key() {
-  local key code
-  print -r -- "${red}$1OpenRouter key${off}"
-  print -r -- "   Create a key at ${red}https://openrouter.ai/settings/keys${off}. Setting a spending limit is recommended."
+  local key code check=$api/models
+  print -r -- "${red}$1$name key${off}"
+  if [[ $wants == required ]]; then
+    check=$api/key
+    print -r -- "   Create a key at ${red}https://openrouter.ai/settings/keys${off}. Setting a spending limit is recommended."
+  else
+    print -r -- "   It is only sent to $api. Press Enter if the server does not need one."
+  fi
   print -r -- "   ${dim}The key is stored in the macOS Keychain. Input is hidden.${off}"
   while true; do
     read -rs "key?   Paste the key and press Enter: " || { print; exit 1 }
     print
     key=${key//[[:space:]]/}
-    [[ -n $key ]] || { print "   No key was entered."; continue }
-    [[ $key != *[^A-Za-z0-9_-]* ]] || { print "   Invalid key format: unexpected characters."; continue }
+    if [[ -z $key ]]; then
+      print "   No key was entered."
+      [[ $wants == required ]] && continue
+      return
+    fi
+    [[ $key != *[^A-Za-z0-9._~+/=-]* && $key != -* ]] || { print "   Invalid key format: unexpected characters."; continue }
     print -rn -- "   Validating… "
-    code=$(print -r -- "header = \"Authorization: Bearer $key\"" | /usr/bin/curl -q -s -m 15 -o /dev/null -w '%{http_code}' -K - $api/key)
+    code=$(print -r -- "header = \"Authorization: Bearer $key\"" | /usr/bin/curl -q -s -m 15 -o /dev/null -w '%{http_code}' -K - $check)
     case $code in
       200) print "valid." ;;
-      401|403) print "OpenRouter rejected the key. Try again."; continue ;;
-      *) print "OpenRouter could not be reached. The key was saved without validation." ;;
+      401|403) print -r -- "$name rejected the key. Try again."; continue ;;
+      000|"") print -r -- "$name could not be reached. The key was saved without validation." ;;
+      *) print -r -- "$name did not confirm it (HTTP $code). The key was saved without validation." ;;
     esac
-    print -r -- "add-generic-password -U -s $service -a openrouter -l \"Bloodthrall (OpenRouter)\" -w $key" | /usr/bin/security -i >/dev/null \
+    print -r -- "add-generic-password -U -s $service -a $account -l \"Bloodthrall ($name)\" -w $key" | /usr/bin/security -i >/dev/null \
       || die "the key could not be saved in the Keychain."
     return
   done
 }
 
-has_key() { /usr/bin/security find-generic-password -s $service -a openrouter >/dev/null 2>&1 }
+has_key() { /usr/bin/security find-generic-password -s $service -a $account >/dev/null 2>&1 }
+
+[[ -x $program/bloodthrall ]] || die "the program is not installed correctly. Install it again: https://github.com/MitsuriKan255/bloodthrall#installation"
+# Until another one is chosen, it is OpenRouter.
+if [[ -r $provider ]]; then
+  if ! use_server "$(<$provider)" 2>/dev/null; then
+    [[ ${1-} == (provider|folder|--version|--help|-h) ]] && use_server $openrouter \
+      || die "the saved provider cannot be used. Choose it again with: bloodthrall provider"
+  fi
+else
+  use_server $openrouter || die "the program does not start. Install it again: https://github.com/MitsuriKan255/bloodthrall#installation"
+fi
 
 case ${1-} in
   key)
     [[ -t 0 ]] || die "this command requires an interactive terminal."
+    [[ $wants != never ]] || die "$name has no encryption (http), so a key cannot be sent to it."
     ask_key ""
-    print "   Key saved. Run: bloodthrall"
+    print "   Done. Run: bloodthrall"
+    exit ;;
+  provider)
+    if (( $# > 1 )); then
+      choose_provider "$2" || exit 1
+    elif [[ -t 0 ]]; then
+      print -r -- "   Current provider: $name ${dim}($api)${off}"
+      ask_provider ""
+    fi
+    print -r -- "   Provider: $name ${dim}($api)${off}"
+    if [[ -t 0 && $wants == (required|optional) ]] && ! has_key; then ask_key ""; fi
+    look_for_server
     exit ;;
   folder)
-    if (( $# > 1 )); then save_folder $2 || exit 1; fi
+    if (( $# > 1 )); then save_folder "$2" || exit 1; fi
     if [[ -r $choice ]]; then print -r -- "$(<$choice)"; else print -r -- "$HOME/Bloodthrall"; fi
     exit ;;
   --version|--help|-h) exec $program/bloodthrall $1 ;;
 esac
 
-[[ -x $program/bloodthrall ]] || die "the program has not been built. Run: ${(q)program}/install.sh"
 [[ -t 0 && -t 1 ]] || die "an interactive terminal is required; input and output cannot be redirected."
 
 # The first time, it asks for what is missing.
-if [[ ! -r $choice ]] || ! has_key; then
+if [[ ! -r $choice ]] || { [[ $wants == required ]] && ! has_key }; then
   print -r -- $'\n'"${red}BLOODTHRALL${off} ${dim}· the coding agent for the Blood language${off}"$'\n'
   if [[ ! -r $choice ]]; then ask_folder; print; fi
-  if ! has_key; then ask_key "2. "; print; fi
-  print -r -- "   Setup complete. ${dim}If a firewall reports bloodthrall, allow its connection to openrouter.ai.${off}"
+  if [[ ! -r $provider ]] && ! has_key; then ask_provider "2. "; print; fi
+  if [[ $wants == (required|optional) ]] && ! has_key; then ask_key "3. "; print; fi
+  look_for_server
+  print -r -- "   Setup complete. ${dim}If a firewall reports bloodthrall, allow its connection to ${${api#*://}%%/*}.${off}"
   read -rs "?   Press Enter to start. " || exit 1
   print
 fi
@@ -109,6 +201,17 @@ find $settings/tmp -mindepth 1 -mtime +2 -delete 2>/dev/null
 for skill in $program/share/skills/*(/); do
   [[ -e $settings/skills/${skill:t} ]] || cp -R $skill $settings/skills/
 done
+# The guide to the language has to match the compiler. The one it replaces is kept.
+guide=$HOME/.blood/default/share/skill
+if [[ -r $guide/SKILL.md && -r $guide/.version && -d $settings/skills/blood ]]; then
+  new=$(<$guide/.version) old=0.0.30
+  [[ -r $settings/skills/blood/.version ]] && old=$(<$settings/skills/blood/.version)
+  if [[ $new != $old && $new$old != *[^0-9.]* && $(print -l $old $new | sort -V | tail -1) == $new ]]; then
+    mkdir -p $settings/skills/.replaced
+    mv $settings/skills/blood $settings/skills/.replaced/blood-$old-$(date +%Y%m%d%H%M%S) && cp -R $guide $settings/skills/blood \
+      && rm -f $settings/skills/blood/std.sig $settings/skills/blood/pkg.sig
+  fi
+fi
 [[ -e $settings/memory.md ]] || cp $program/share/memory.md $settings/memory.md
 [[ -e $work/AGENTS.md ]] || cp $program/share/AGENTS.md $work/AGENTS.md
 # Its own compiler cache: a program written by the model must not touch the one you use outside.
@@ -118,13 +221,13 @@ if [[ ! -d $settings/cache/blood ]]; then
   [[ -d $HOME/.cache/blood/v1/pkgs ]] && cp -Rc $HOME/.cache/blood/v1/pkgs $settings/cache/blood/v1/
 fi
 
-key=$(/usr/bin/security find-generic-password -s $service -a openrouter -w 2>/dev/null)
+key=$(/usr/bin/security find-generic-password -s $service -a $account -w 2>/dev/null)
 # A clean environment: whatever keys your terminal holds stay out of its reach.
-clean=(HOME=$HOME PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null XDG_CACHE_HOME=$settings/cache TMPDIR=$settings/tmp BLOODTHRALL_WORK=$work)
+clean=(HOME=$HOME PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null XDG_CACHE_HOME=$settings/cache TMPDIR=$settings/tmp BLOODTHRALL_WORK=$work BLOODTHRALL_API=$api)
 for name in TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION LANG LC_ALL LC_CTYPE NO_COLOR; do
   [[ -n ${(P)name-} ]] && clean+=("$name=${(P)name}")
 done
 cd $work || exit 1
 exec /usr/bin/env -i $clean /usr/bin/sandbox-exec \
-  -D HOME=${HOME:A} -D WORK=${work:A} -D PARENT=${work:A:h} -D SETTINGS=${settings:A} -D PROGRAM=$program \
+  -D HOME=${HOME:A} -D WORK=${work:A} -D PARENT=${work:A:h} -D SETTINGS=${settings:A} -D PROGRAM=$program -D LOCKS=/private/tmp/blood-locks-$UID \
   -f $program/share/sandbox.sb $program/bloodthrall "$@" 3< <(print -rn -- "$key")

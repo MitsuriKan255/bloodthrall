@@ -25,7 +25,7 @@ This folder holds many separate projects, all written in Blood. Each one lives i
 - Ask before adding a package, even an official one. Say its name, what it is for and whether it needs native code (`allow_ffi`).
 - Read the compiler's errors in full: they usually say how to fix the problem. Fix the first one first, because it can cause the rest.
 - Do not use `crypto.Unaudited` or `tls.Unaudited` outside tests. For real connections use `crypto.awslc` and `tls.awslc`.
-- Do not update Blood or migrate a project to another version unless the user asks.
+- Do not update Blood or move a project to another version yourself. The user does it with `/migrate`.
 
 ## Before saying it is done
 

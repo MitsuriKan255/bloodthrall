@@ -10,6 +10,10 @@
   (subpath (param "WORK"))
   (subpath (param "SETTINGS"))
   (subpath "/dev"))
+; Blood keeps its locks here, wherever its cache is, and adds no packages without them. They are
+; empty files. No links, which could lead a compiler outside the sandbox somewhere else.
+(allow file-write* (subpath (param "LOCKS")))
+(deny file-write-create (require-all (subpath (param "LOCKS")) (vnode-type SYMLINK)))
 ; Its own rules are the user's: a program written by the model must not be able to change them.
 (deny file-write*
   (literal (string-append (param "WORK") "/AGENTS.md"))

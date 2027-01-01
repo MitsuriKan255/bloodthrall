@@ -9,6 +9,9 @@ priv struct Script {
     asked: Vec<str> = [],
     /// Esc is pressed when the program asks.
     escape: bool = false,
+    /// What a server without prices has.
+    plain: Vec<ModelInfo> = [],
+    context: u64 = 0,
 }
 
 
@@ -23,11 +26,14 @@ layer Brain.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Brain {
         move r
     }
     fn models() -> Vec<ModelInfo> fails { ApiError, Stopped } {
+        let plain = book.with_mutex { mut s => s.plain.clone() }
+        if plain.len() > 0 { return plain }
         [
             ModelInfo { id: "cheap/one", name: "Cheap One", input: 0.1, output: 0.5, context: 1000 },
             ModelInfo { id: "dear/two", name: "Dear Two", input: 10.0, output: 50.0, context: 200000 },
         ]
     }
+    fn context(model: str) -> u64 fails { Stopped } { book.with_mutex { mut s => s.context } }
 }
 
 layer Front.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Front {
@@ -59,25 +65,31 @@ priv fn calls(name: str, args: str = "{}") -> Reply {
 priv fn writes() -> Reply { calls("write_file", "{\"path\":\"demo/main.blood\",\"content\":\"namespace demo\\n\"}") }
 
 /// Stands in for the compiler: says which command it got, and fails if the project has `fail-<command>.txt`.
-priv const COMPILER: str = "#!/bin/sh\nif [ -e \"fail-$$1.txt\" ]; then echo \"result of $$1\"; exit 1; fi\necho \"result of $$1 passed=1 failed=0\"\n"
+/// Its `rewrite` renames `old_name` and, as the real one, raises the pin.
+priv const COMPILER: str = "#!/bin/sh\nif [ $$1 = rewrite ]; then [ $$BLOOD_TOOLCHAIN = local ] || exit 3; echo \"$$*\" > /dev/null; for f in *.blood; do /usr/bin/sed -e s/old_name/new_name/ -e s/0.0.27/0.0.30/ $$f > x.tmp; /bin/mv x.tmp $$f; done; exit 0; fi\nif [ -e \"fail-$$1.txt\" ]; then /bin/cat \"fail-$$1.txt\"; echo \" result of $$1\"; exit 1; fi\necho \"result of $$1 passed=1 failed=0\"\n"
 
 /// Runs `lines` in a temporary folder with the project `demo` and returns what happened.
-priv fn play(move script: Script, lines: Vec<str>, check: (Worker, Script) -> (), broken: str = "") needs { std.sys.Host } fails { std.sys.IoError } {
+priv fn play(move script: Script, lines: Vec<str>, check: (Worker, Script) -> (), broken: str = "", server: str = OPENROUTER_BASE, manifest: str = "", reason: str = "x", data: str = "") needs { std.sys.Host } fails { std.sys.IoError } {
     let t = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close_quiet(move t)
     let root = "${t.path()}/work"
     std.sys.Fs.make_dir_all("${root}/demo")?
     std.sys.Fs.make_dir_all("${t.path()}/settings/skills/review")?
     std.sys.Fs.write_atomic("${t.path()}/settings/skills/review/SKILL.md", "---\ndescription: Finds bugs.\n---\nLOOK CLOSELY")?
-    std.sys.Fs.write_atomic("${root}/demo/package.blood", "")?
-    if broken.len() > 0 { std.sys.Fs.write_atomic("${root}/demo/fail-${broken}.txt", "x")? }
+    std.sys.Fs.write_atomic("${root}/demo/package.blood", manifest)?
+    std.sys.Fs.write_atomic("${root}/demo/lib.blood", "namespace demo\n\npub fn old_name() {}\n")?
+    if broken.len() > 0 { std.sys.Fs.write_atomic("${root}/demo/fail-${broken}.txt", reason)? }
+    if data.len() > 0 { std.sys.Fs.write_atomic("${root}/demo/data.txt", data)? }
+    let real = "${t.path()}/home/.blood/toolchains/v0.0.30"
     std.sys.Fs.make_dir_all("${t.path()}/home/.blood/bin")?
-    std.sys.Fs.write_atomic("${t.path()}/home/.blood/bin/blood", COMPILER)?
-    let _ = std.sys.run_argvs([["/bin/chmod", "755", "${t.path()}/home/.blood/bin/blood"]], 1)?
+    std.sys.Fs.make_dir_all(real)?
+    std.sys.Fs.make_dir_all("${t.path()}/tmp")?
+    std.sys.Fs.write_atomic("${real}/blood", COMPILER)?
+    let _ = std.sys.run_argvs([["/bin/chmod", "755", "${real}/blood"], ["/bin/ln", "-s", "${real}/blood", "${t.path()}/home/.blood/bin/blood"]], 1)?
     let book = std.sync.Shared.new_mutex(move script)
     defer std.sync.Shared.release_mutex(move book)
     provide { Brain.Script(book), Front.Script(book) } {
-        let w = Worker.new(Desk { root, home: "${t.path()}/home", settings: "${t.path()}/settings" })
+        let w = Worker.new(Desk { root, home: "${t.path()}/home", settings: "${t.path()}/settings", tmp: "${t.path()}/tmp" }, Server.at(server) ?? Server.official())
         for l in lines {
             let how = w.handle(l)
             w.finish(how)
@@ -178,7 +190,7 @@ test "the model is chosen seeing its price first" {
     provide { std.sys.Host } {
         play(Script { answers: [.No, .Yes] }, ["/model", "/model DEAR", "/model dear/two", "/model cheap/one", "/model zzz"]) { w, s =>
             assert shows(s, "$$10.00 in, $$50.00 out") && shows(s, "Still using")
-            assert w.chat.model == "cheap/one" && load_choice(w.desk.settings).model == "cheap/one"
+            assert w.chat.model == "cheap/one" && load_settings(w.desk.settings).choice(w.server).model == "cheap/one"
             assert s.asked.len() == 2 && s.asked[1].contains("$$0.10 in") && shows(s, "matches \"zzz\"")
         }?
     }
@@ -226,6 +238,123 @@ test "what was allowed does not outlive the conversation" {
     provide { std.sys.Host } {
         play(Script { replies: [writes(), says("ok")], answers: [.Always] }, ["go", "/new"]) { w, _ =>
             assert !w.desk.runs_ok && !w.desk.edits_ok
+        }?
+    }
+}
+
+// Other servers
+
+priv fn unpriced(id: str, context: u64 = 0) -> ModelInfo { ModelInfo { id: id.clone(), name: id.clone(), input: 0.0, output: 0.0, context, priced: false } }
+
+priv const OLLAMA: str = "http://localhost:11434/v1"
+
+test "a server with one model needs no choice, and a small context is noticed" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("hi"), says("again")], plain: [unpriced("qwen3")], context: 4096 }, ["hello", "more", "/cost"], { w, s =>
+            assert w.chat.model == "qwen3" && w.chat.context == 4096
+            assert !s.bodies[0].contains("max_tokens") && s.bodies[0].contains("\"model\":\"qwen3\"")
+            assert shows(s, "only 4096 tokens") && shows(s, "free, on Ollama")
+            assert w.status().priced == false
+        }, "", OLLAMA)?
+    }
+}
+
+test "with several models the user chooses, and it is remembered apart from OpenRouter" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("hi")], plain: [unpriced("qwen3"), unpriced("gemma", 65536)], answers: [.No, .Yes] },
+            ["hello", "/model", "/model gem", "/model QWEN 40000", "/model other", "/model a b c", "/model other 9000", "hello"], { w, s =>
+            assert shows(s, "Choose a model first") && shows(s, "gemma  (65k tokens)") && shows(s, "Now using gemma") && shows(s, "Now using qwen3")
+            assert s.asked.len() == 2 && s.asked[0].contains("anyway") && shows(s, "/model name 65536")
+            assert w.chat.model == "other" && w.chat.context == 9000 && s.bodies.len() == 1
+            let saved = load_settings(w.desk.settings)
+            assert saved.choice(w.server).model == "other" && saved.choice(Server.official()).model == DEFAULT_MODEL
+        }, "", OLLAMA)?
+    }
+}
+
+test "a conversation goes on with another server, without the thinking" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("next")], plain: [unpriced("qwen3")] }, ["/resume 1"], { w, _ =>
+            let s = Session.new(Settings {}.choice(Server.official()))
+            s.title = "old"
+            s.messages = [message("user", "hi"), "{\"role\":\"assistant\",\"content\":\"yes\",\"reasoning\":\"hmm\"}"]
+            s.save(w.desk.settings) ?? ()
+            let again = Worker.new(w.desk.clone(), w.server.clone())
+            let other = Session.load(w.desk.settings, s.id)
+            assert other is .Some(x) && x.api == OPENROUTER_BASE && again.chat.api == "http://127.0.0.1:11434/v1"
+        }, "", OLLAMA)?
+    }
+}
+
+// Learning mode
+
+test "learning mode changes the instructions and is remembered" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("a"), says("b"), says("c")] }, ["one", "/learn", "two", "/learn ownership", "/learn off"]) { w, s =>
+            assert !s.bodies[0].contains("# Learning mode") && s.bodies[1].contains("# Learning mode")
+            assert s.bodies[2].contains("Teach me this about Blood: ownership") && shows(s, "Learning mode is off")
+            assert !w.desk.learn && !load_settings(w.desk.settings).learn
+        }?
+        // One lesson does not turn it on.
+        play(Script { replies: [says("a")] }, ["/learn ownership"]) { w, _ => assert !w.desk.learn && !load_settings(w.desk.settings).learn }?
+        play(Script {}, ["/learn"]) { w, _ => assert Worker.new(w.desk.clone(), Server.official()).desk.learn }?
+    }
+}
+
+// Moving to another version of Blood
+
+priv const OLD: str = "Package {\n    toolchain: \"0.0.27\"\n    name: \"demo\"\n}\n"
+
+test "migrate converts, asks once, checks and can be undone" {
+    provide { std.sys.Host } {
+        play(Script { answers: [.Yes, .Yes] }, ["/project demo", "/migrate"], { w, s =>
+            let lib = read_small("${w.desk.root}/demo/lib.blood")
+            assert lib.contains("new_name") && read_small("${w.desk.root}/demo/package.blood").contains("0.0.30")
+            assert s.asked.len() == 2 && s.asked[0].contains("Move demo from Blood 0.0.27 to 0.0.30?") && s.asked[0].contains("2 files change")
+            assert shows(s, "+pub fn new_name") && shows(s, "demo now uses Blood 0.0.30") && s.bodies.len() == 0
+            assert (std.sys.Fs.list(w.desk.tmp) ?? []).len() == 0
+        }, "", OPENROUTER_BASE, OLD)?
+    }
+}
+
+test "migrate gives the model only what still fails, and everything can be undone" {
+    provide { std.sys.Host } {
+        play(Script { replies: [calls("write_file", "{\"path\":\"demo/main.blood\",\"content\":\"namespace demo\\n\"}"), calls("delete_file", "{\"path\":\"demo/fail-check.txt\"}"), says("fixed")], answers: [.Yes, .Yes, .Yes, .Yes] },
+            ["/project demo", "/migrate", "/undo"], { w, s =>
+            assert s.bodies[0].contains("from Blood 0.0.27 to Blood 0.0.30") && s.bodies[0].contains("result of check")
+            assert read_small("${w.desk.root}/demo/lib.blood").contains("old_name") && read_small("${w.desk.root}/demo/main.blood") == ""
+        }, "check", OPENROUTER_BASE, OLD)?
+    }
+}
+
+test "a project for an older Blood is not sent back to the model" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), says("ready"), says("hi")], answers: [.Yes, .Yes] }, ["do it", "hello"], { w, s =>
+            assert s.bodies.len() == 3 && shows(s, "Type /migrate to convert it") && w.desk.dirty.len() == 0
+        }, "check", OPENROUTER_BASE, "", "older than the minimum allowed checkout pin")?
+    }
+}
+
+test "migrate that does nothing keeps what can be undone, and big data is no obstacle" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), says("ready")], answers: [.Yes, .Yes] }, ["do it", "/migrate", "/undo"], { _, s =>
+            assert shows(s, "already uses Blood") && shows(s, "Restored: demo/main.blood")
+        }, "", OPENROUTER_BASE, OLD.replace("27", "30"))?
+        play(Script { answers: [.Yes, .Yes] }, ["/project demo", "/migrate"], { _, s =>
+            assert shows(s, "demo now uses Blood 0.0.30")
+        }, "", OPENROUTER_BASE, OLD, "", "x".repeat(1_200_000))?
+    }
+}
+
+test "migrate changes nothing when refused, up to date, newer or unclear" {
+    provide { std.sys.Host } {
+        play(Script { answers: [.No] }, ["/migrate", "/project demo", "/migrate"], { w, s =>
+            assert shows(s, "Choose a project first") && shows(s, "was not changed") && read_small("${w.desk.root}/demo/package.blood") == OLD
+        }, "", OPENROUTER_BASE, OLD)?
+        play(Script {}, ["/project demo", "/migrate"], { _, s => assert shows(s, "already uses Blood 0.0.30") }, "", OPENROUTER_BASE, OLD.replace("27", "30"))?
+        play(Script {}, ["/project demo", "/migrate"], { _, s => assert shows(s, "newer than the installed") && s.asked.len() == 0 }, "", OPENROUTER_BASE, OLD.replace("27", "31"))?
+        play(Script {}, ["/project demo", "/migrate", "/migrate --help", "/migrate 0.0.30.1"]) { _, s =>
+            assert shows(s, "does not say which version") && shows(s, "is not a version") && s.asked.len() == 0
         }?
     }
 }

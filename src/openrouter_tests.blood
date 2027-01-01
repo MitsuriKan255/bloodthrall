@@ -91,48 +91,72 @@ test "the history message has calls, null content and valid arguments" {
 }
 
 test "the stream options are added to the request" {
-    let body = stream_body(r#"{"model":"m"}"#) ?? ""
+    let body = stream_body(r#"{"model":"m"}"#, true) ?? ""
     assert std.json.Value.parse(body)?.is_object()
     assert body.starts_with(r#"{"model":"m","stream":true"#) && body.contains(r#""data_collection":"deny""#)
-    assert stream_body("[1]") is .None
+    assert stream_body("[1]", true) is .None
 }
 
-test "only OpenRouter and this machine get the key" {
-    assert base_is_allowed("https://openrouter.ai/api/v1")
-    assert base_is_allowed("http://127.0.0.1:8917")
-    assert base_is_allowed("http://127.0.0.1:8917/api/v1")
-    assert !base_is_allowed("http://openrouter.ai/api/v1")
-    assert !base_is_allowed("https://openrouter.ai.evil.test/api/v1")
-    assert !base_is_allowed("http://127.0.0.1:80@evil.test")
-    assert !base_is_allowed("http://127.0.0.1:")
-    assert !client_config(OPENROUTER_BASE).allow_http
-    assert !client_config("http://evil.test").allow_private_ips
-    assert client_config("http://127.0.0.1:1").allow_http
+test "other servers get no options of OpenRouter" {
+    let body = stream_body(r#"{"model":"m"}"#, false) ?? ""
+    assert std.json.Value.parse(body)?.is_object()
+    assert body.contains(r#""include_usage":true"#) && !body.contains("provider") && !body.contains(r#""usage""#)
+}
+
+test "thinking goes back under the name it came with, and leaves for another server" {
+    let r = Reply {}
+    let _ = r.feed(r#"{"choices":[{"delta":{"reasoning_content":"hmm"}}]}"#)?
+    let _ = r.feed(r#"{"choices":[{"delta":{"reasoning_content":" ok","reasoning":"twice","content":"hi"}}]}"#)?
+    assert r.reasoning == "hmm ok"
+    assert r.to_message() == r#"{"role":"assistant","content":"hi","reasoning_content":"hmm ok"}"#
+    assert without_thinking(r.to_message()) == r#"{"role":"assistant","content":"hi"}"#
+    assert without_thinking(r#"{"role":"assistant","content":null,"reasoning":"a","reasoning_details":[{"a":1}],"tool_calls":[{"id":"x"}]}"#)
+        == r#"{"role":"assistant","content":null,"tool_calls":[{"id":"x"}]}"#
+    assert without_thinking("broken") == "broken"
+}
+
+test "a plain model list has names and sometimes the context" {
+    let models = parse_plain_models(r#"{"object":"list","data":[{"id":"qwen3","object":"model"},{"id":"nomic-embed-text"},{"id":"big","max_model_len":65536}]}"#)?
+    assert models.len() == 2u64 && !models[0u64].priced && models[0u64].context == 0u64
+    assert models[1u64].id == "big" && models[1u64].context == 65536u64
+}
+
+test "the loaded context, as Ollama and LM Studio tell it" {
+    assert parse_loaded(r#"{"models":[{"name":"other:7b","context_length":1},{"name":"qwen3:latest","model":"qwen3:latest","context_length":4096}]}"#, "qwen3")? == 4096u64
+    assert parse_loaded(r#"{"data":[{"id":"a","state":"not-loaded","max_context_length":9},{"id":"b","loaded_context_length":8192,"max_context_length":32768}]}"#, "b")? == 8192u64
+    assert parse_loaded(r#"{"data":[{"id":"a","max_context_length":9}]}"#, "a")? == 0u64
+    assert parse_loaded(r#"{"error":"no"}"#, "a")? == 0u64
+}
+
+test "a server that is off is explained and not tried again" {
+    let f = unreachable(server_at("http://localhost:11434/v1"))
+    assert f.text.contains("Ollama at http://127.0.0.1:11434/v1") && f.text.contains("ollama serve") && !f.retry
+    assert unreachable(Server.official()).retry
 }
 
 test "error texts say what to do and never show the key" {
     let key = "test-key-123456"
     let echo = "{\"error\":{\"code\":400,\"message\":\"you sent Bearer ${key}\"}}"
-    let f = status_failure(400u16, echo, key, 0u64)
+    let f = status_failure(400u16, echo, Server.official(), key, 0u64)
     assert !f.text.contains(key) && f.text.contains("[key]") && !f.retry
-    assert !status_failure(400u16, "plain ${key}", key, 0u64).text.contains(key)
-    assert status_failure(401u16, "", key, 0u64).text.contains("bloodthrall key")
-    assert status_failure(402u16, "", key, 0u64).text.contains("openrouter.ai/credits")
-    assert status_failure(404u16, "", key, 0u64).text.contains("/model")
-    assert status_failure(413u16, "", key, 0u64).text.contains("/compact")
-    assert status_failure(400u16, r#"{"error":{"message":"maximum context length is 5"}}"#, key, 0u64).text.contains("/compact")
-    assert status_failure(429u16, "", key, 7u64).retry
-    assert status_failure(503u16, "", key, 0u64).retry
-    assert !status_failure(403u16, "", key, 0u64).retry
+    assert !status_failure(400u16, "plain ${key}", Server.official(), key, 0u64).text.contains(key)
+    assert status_failure(401u16, "", Server.official(), key, 0u64).text.contains("bloodthrall key")
+    assert status_failure(402u16, "", Server.official(), key, 0u64).text.contains("openrouter.ai/credits")
+    assert status_failure(404u16, "", Server.official(), key, 0u64).text.contains("/model")
+    assert status_failure(413u16, "", Server.official(), key, 0u64).text.contains("/compact")
+    assert status_failure(400u16, r#"{"error":{"message":"maximum context length is 5"}}"#, Server.official(), key, 0u64).text.contains("/compact")
+    assert status_failure(429u16, "", Server.official(), key, 7u64).retry
+    assert status_failure(503u16, "", Server.official(), key, 0u64).retry
+    assert !status_failure(403u16, "", Server.official(), key, 0u64).retry
 }
 
 test "a long provider message is cut, not in the middle of a letter or a key" {
     let long = ""
     for _ in 0..200u64 { long.push("é") }
-    assert status_failure(400u16, long, "k", 0u64).text.len() < 420u64
+    assert status_failure(400u16, long, Server.official(), "k", 0u64).text.len() < 420u64
     let pad = ""
     for _ in 0..295u64 { pad.push("a") }
-    assert !status_failure(400u16, "${pad}secretsecret", "secretsecret", 0u64).text.contains("secre")
+    assert !status_failure(400u16, "${pad}secretsecret", Server.official(), "secretsecret", 0u64).text.contains("secre")
 }
 
 test "model list: tools only, prices per million, no routers" {
@@ -146,4 +170,34 @@ test "model list: tools only, prices per million, no routers" {
     assert models.len() == 2u64
     assert models[0u64].id == "a/b" && models[0u64].input == 1.0 && models[0u64].output == 2.0 && models[0u64].context == 1000u64
     assert models[1u64].name == "free" && models[1u64].context == 0u64
+}
+
+test "servers that differ a little are still understood" {
+    assert parse_plain_models(r#"{"object":"list","data":null}"#)?.len() == 0u64 && parse_plain_models("{}")?.len() == 0u64
+    let bare = parse_plain_models(r#"[{"id":"a","context_length":"32768"},{"name":"no id"},{"id":5},{"id":"b","context_length":4096.0},{"id":"c","context_length":"many"}]"#)?
+    assert bare.len() == 3u64 && bare[0u64].context == 32768u64 && bare[1u64].context == 4096u64 && bare[2u64].context == 0u64
+    let r = Reply {}
+    assert r.feed(r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":[]},{"type":"text","text":"hi"}]}}]}"#)? == "hi"
+    let _ = r.feed(r#"{"choices":[],"usage":{"total_tokens":18.0,"prompt_tokens":"11","cost":"0.5"}}"#)?
+    let _ = r.feed(r#"{"choices":[],"usage":{"total_tokens":{},"cost":null}}"#)?
+    assert r.total_tokens == 18u64 && r.prompt_tokens == 11u64 && r.cost == 0.5
+}
+
+test "the reason of a local failure is shown, and it is not tried again" {
+    let mine = Server.at("http://localhost:11434/v1") ?? Server.official()
+    let f = status_failure(500u16, r#"{"error":{"message":"model requires more system memory"}}"#, mine, "", 0u64)
+    assert f.text.contains("more system memory") && !f.retry
+    assert status_failure(400u16, r#"{"error":"plain reason"}"#, mine, "", 0u64).text.contains("(plain reason)")
+    let broken = Reply {}
+    let text = try { let _ = broken.feed(r#"{"error":"out of memory"}"#)?; "" } catch { ApiError { text } => text, std.json.Bad { .. } => "bad" }
+    assert text.contains("out of memory")
+}
+
+test "what a model adds to its calls goes back, but not to another server" {
+    let r = Reply {}
+    let _ = r.feed(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list","arguments":"{}"},"extra_content":{"google":{"thought_signature":"s"}}}]},"finish_reason":"tool_calls"}]}"#)?
+    r.seal()
+    let m = r.to_message()
+    assert std.json.Value.parse(m)?.is_object() && m.contains(r#""extra_content":{"google":{"thought_signature":"s"}}"#)
+    assert !without_thinking(m).contains("extra_content") && without_thinking(m).contains(r#""arguments":"{}""#)
 }

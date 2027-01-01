@@ -1,14 +1,14 @@
 /// What stays on disk in `~/.bloodthrall`: the chosen model, the conversations and the skills.
 namespace bloodthrall
 
-/// Context used when the chosen model does not say how much it takes.
-priv const DEFAULT_CONTEXT: u64 = 1_000_000
 priv const MAX_SESSION: u64 = 64_000_000
 
 pub struct Session {
     pub id: str,
     /// First words of the first request.
     pub title: str = "",
+    /// Address of the server it was had with.
+    pub api: str = OPENROUTER_BASE,
     pub model: str,
     pub context: u64,
     pub project: str = "",
@@ -18,7 +18,11 @@ pub struct Session {
     pub messages: Vec<str> = [],
 }
 
-pub struct Choice { pub model: str, pub context: u64 }
+/// The model used with one server. An empty model has not been chosen yet.
+pub struct Choice { pub api: str, pub model: str, pub context: u64 }
+
+/// `settings.json`.
+pub struct Settings { pub learn: bool = false, pub choices: Vec<Choice> = [] }
 
 pub struct Skill { pub name: str, pub about: str }
 
@@ -28,30 +32,60 @@ pub fn message(role: str, content: str) -> str {
     "{\"role\":${std.json.encode(role)},\"content\":${std.json.encode(content)}}"
 }
 
-pub fn load_choice(settings: str) -> Choice needs { std.sys.Fs } {
-    let saved: Option<Choice> = try {
+/// Missing or broken settings count as none.
+pub fn load_settings(settings: str) -> Settings needs { std.sys.Fs } {
+    let saved: Option<Settings> = try {
         let bytes = std.sys.Fs.read_regular_bounded("${settings}/settings.json", 64_000)?
         let c = std.json.Cursor.new(bytes.view_of())
-        Choice { model: c.str_or("model", DEFAULT_MODEL)?, context: c.u64_or("context", DEFAULT_CONTEXT)? }
+        let s = Settings { learn: c.bool_or("learn", false)? }
+        // Version 0.1.0 only knew OpenRouter and kept its model here.
+        if c.opt_str("model")? is .Some(model) {
+            s.choices.push(Choice { api: OPENROUTER_BASE, model, context: c.u64_or("context", 0)? })
+        }
+        if c.opt_field("choices")? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(item) {
+                s.choices.push(Choice { api: item.str_or("api", "")?, model: item.str_or("model", "")?, context: item.u64_or("context", 0)? })
+            }
+        }
+        move s
     }
-    saved ?? Choice { model: DEFAULT_MODEL.clone(), context: DEFAULT_CONTEXT }
+    saved ?? Settings {}
 }
 
-pub fn save_choice(settings: str, c: Choice) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic("${settings}/settings.json", "{\"model\":${std.json.encode(c.model)},\"context\":${c.context}}\n")?
+pub fn Settings.save(s: Settings, settings: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let list = ["{\"api\":${std.json.encode(c.api)},\"model\":${std.json.encode(c.model)},\"context\":${c.context}}" for c in s.choices]
+    std.sys.Fs.write_atomic("${settings}/settings.json", "{\"learn\":${s.learn},\"choices\":[${std.text.join(list, ",")}]}\n")?
+}
+
+/// The model chosen for this server. Only OpenRouter has one from the start.
+pub fn Settings.choice(s: Settings, server: Server) -> Choice {
+    for c in s.choices {
+        if c.api == server.base && c.model.len() > 0 {
+            return Choice { api: c.api.clone(), model: c.model.clone(), context: if c.context > 0 { c.context } else { server.usual_context() } }
+        }
+    }
+    Choice { api: server.base.clone(), model: if server.openrouter { DEFAULT_MODEL } else { "" }, context: server.usual_context() }
+}
+
+pub fn save_choice(settings: str, move c: Choice) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = load_settings(settings)
+    s.choices.retain { old => old.api != c.api }
+    s.choices.push(move c)
+    s.save(settings)?
 }
 
 pub fn Session.new(c: Choice) -> Session needs { std.sys.Clock } {
     let now = std.sys.Clock.wall()
     let when = std.time.format_civil(std.time.local(now) ?? std.time.utc(now), "%Y%m%d-%H%M%S-%N")
     // Thousandths are enough to tell two sessions apart.
-    Session { id: when[0..19].clone(), model: c.model.clone(), context: c.context }
+    Session { id: when[0..19].clone(), api: c.api.clone(), model: c.model.clone(), context: c.context }
 }
 
 priv fn head(s: Session) -> str {
     let cost = ""
     std.text.push_f64(mut cost, s.cost, 6)
-    "{\"id\":${std.json.encode(s.id)},\"title\":${std.json.encode(s.title)},\"model\":${std.json.encode(s.model)},\"context\":${s.context},\"project\":${std.json.encode(s.project)},\"cost\":${cost},\"tokens\":${s.tokens}}"
+    "{\"id\":${std.json.encode(s.id)},\"title\":${std.json.encode(s.title)},\"api\":${std.json.encode(s.api)},\"model\":${std.json.encode(s.model)},\"context\":${s.context},\"project\":${std.json.encode(s.project)},\"cost\":${cost},\"tokens\":${s.tokens}}"
 }
 
 pub fn Session.save(s: Session, settings: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -68,8 +102,9 @@ priv fn read_head(line: [u8]) -> Session fails { std.json.Bad } {
     Session {
         id: c.str_or("id", "")?,
         title: c.str_or("title", "")?,
+        api: c.str_or("api", OPENROUTER_BASE)?,
         model: c.str_or("model", DEFAULT_MODEL)?,
-        context: c.u64_or("context", DEFAULT_CONTEXT)?,
+        context: c.u64_or("context", 1_000_000)?,
         project: c.str_or("project", "")?,
         cost: c.f64_or("cost", 0.0)?,
         tokens: c.u64_or("tokens", 0)?,

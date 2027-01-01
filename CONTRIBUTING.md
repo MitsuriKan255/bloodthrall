@@ -10,7 +10,7 @@ Include the steps to reproduce the issue, the expected and actual results, and t
 
 1. Install the requirements listed in the [README](README.md#requirements).
 2. Implement the change and add tests for the affected behaviour. The interface, code, comments and tests are written in English.
-3. Run all checks. They use temporary folders and a simulated OpenRouter server, require no API key and incur no cost:
+3. Run all checks. They use temporary folders and simulated model servers, require no API key and incur no cost:
 
    ```bash
    blood check && blood test && blood lint
@@ -26,6 +26,6 @@ Include the steps to reproduce the issue, the expected and actual results, and t
 ## Guidelines
 
 - [AGENTS.md](AGENTS.md) describes the structure of the code and the rules that apply to it.
-- Changes to `src/tools.blood`, `src/paths.blood`, `src/openrouter.blood`, `bin/` or `share/sandbox.sb` affect the security of the application and require a corresponding attack case in `tests/run.py`.
+- Changes to `src/tools.blood`, `src/paths.blood`, `src/server.blood`, `src/openrouter.blood`, `bin/`, `install.sh` or `share/sandbox.sb` affect the security of the application and require a corresponding attack case in `tests/run.py`.
 - Changes to the interface require the README images to be regenerated with `python3 docs/images/make.py`.
 - Contributions are accepted under the [MIT License](LICENSE).

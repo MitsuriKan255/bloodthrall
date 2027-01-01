@@ -85,6 +85,8 @@ pub fn App.new(skills: Vec<(str, str)>) -> App {
         Command { name: "/init", alias: "", about: "write the project's AGENTS.md" },
         Command { name: "/skills", alias: "", about: "see the skills" },
         Command { name: "/permissions", alias: "", about: "see or reset what you allowed" },
+        Command { name: "/learn", alias: "", about: "explain each change, or teach a topic" },
+        Command { name: "/migrate", alias: "", about: "move the project to the installed Blood" },
         Command { name: "/undo", alias: "", about: "undo the last file changes" },
         Command { name: "/cost", alias: "", about: "what this session has cost" },
         Command { name: "/exit", alias: "/quit", about: "close Bloodthrall" },
@@ -226,7 +228,7 @@ priv fn paint_art(cells: Vec<Cell>, shape: ArtShape, y: u64, cols: u64, mut v: t
 }
 
 priv fn paint_info(status: Status, i: u64, mut v: tui.View<Msg>) {
-    let (label, value) = if i == 0 { ("[Version]", "${VERSION} · Blood 0.0.30") }
+    let (label, value) = if i == 0 { ("[Version]", "${VERSION}${if status.blood.len() > 0 { " · Blood ${status.blood}" } else { "" }}") }
         else if i == 1 { ("[Model]", status.model.clone()) }
         else if i == 2 { ("[Project]", if status.project.len() == 0 { "none yet" } else { status.project.clone() }) }
         else { ("[Keys]", "Enter sends · Esc stops · Ctrl+C exits") }
@@ -342,8 +344,9 @@ priv fn ask_view(a: App, ask: Ask, cols: u64, room: u64) -> AskView {
 
 /// Right side of the status bar: the longest version that leaves `room`.
 priv fn status_right(s: Status, room: u64) -> str {
-    let cost = "$$"
-    std.text.push_f64(mut cost, s.cost, 4)
+    let cost = if s.priced { "$$" } else { "${s.tokens} tokens" }
+    if s.priced { std.text.push_f64(mut cost, s.cost, 4) }
+    if s.learn { cost = "learning · ${cost}" }
     let tries: Vec<str> = ["${cost} · /help", cost.clone(), ""]
     if s.project.len() > 0 { let _ = tries.insert(0, "${s.project} · ${cost} · /help") ?? () }
     for t in tries { if std.text.str_width(t) <= room { return t.clone() } }
@@ -501,7 +504,7 @@ pub fn receive(mut a: App, move m: Msg) -> tui.Action {
             a.up = 0
         },
         .Status { status } => {
-            a.status = Status { model: one_line(status.model), project: one_line(status.project), cost: status.cost, tokens: status.tokens }
+            a.status = Status { model: one_line(status.model), project: one_line(status.project), cost: status.cost, tokens: status.tokens, priced: status.priced, learn: status.learn, blood: one_line(status.blood) }
         },
         .Replace { entries } => {
             a.blocks.clear()

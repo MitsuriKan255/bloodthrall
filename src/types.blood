@@ -1,7 +1,7 @@
 /// Types and services shared by every part of Bloodthrall.
 namespace bloodthrall
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
 
 /// The user pressed Esc, or the program is closing.
@@ -66,6 +66,12 @@ pub struct Status {
     pub project: str,
     /// Dollars spent in this session.
     pub cost: f64,
+    /// Whether the server says what requests cost.
+    pub priced: bool = true,
+    /// Learning mode is on.
+    pub learn: bool = false,
+    /// Installed version of Blood.
+    pub blood: str = "",
     /// Tokens the last request took.
     pub tokens: u64,
 }
@@ -78,13 +84,21 @@ pub service Front {
 }
 
 /// A tool call the model asks for. `args` is the raw JSON text it wrote.
-pub struct Call { pub id: str, pub name: str, pub args: str }
+pub struct Call {
+    pub id: str,
+    pub name: str,
+    pub args: str,
+    /// Raw `extra_content`: Gemini refuses the next request without it.
+    pub extra: str = "",
+}
 
 /// A whole reply from the model.
 pub struct Reply {
     pub text: str = "",
     /// Thinking text; it goes back with the reply, or some models refuse the next request.
     pub reasoning: str = "",
+    /// The field that text came in.
+    pub thinks_as: str = "reasoning",
     /// Raw `reasoning_details` items joined with commas, only when they carry a signature.
     pub details: str = "",
     pub calls: Vec<Call> = [],
@@ -104,16 +118,21 @@ pub struct ModelInfo {
     /// Dollars per million tokens.
     pub input: f64,
     pub output: f64,
+    /// 0 when the server does not say.
     pub context: u64,
+    /// Whether the server gives prices.
+    pub priced: bool = true,
 }
 
 /// The model behind the agent. Tests use a scripted one: they never spend money.
 pub service Brain {
-    /// Sends one request (a JSON body without `stream`, `usage` or `provider`) and streams the
+    /// Sends one request (a JSON body without the fields for streaming) and streams the
     /// text to `Front` while it arrives.
     fn complete(body: str) -> Reply fails { ApiError, Stopped };
-    /// Models that can use tools.
+    /// Models that can use tools, as far as the server says.
     fn models() -> Vec<ModelInfo> fails { ApiError, Stopped };
+    /// The context a local server has loaded the model with, or 0 if it does not say.
+    fn context(model: str) -> u64 fails { Stopped };
 }
 
 /// What a tool gives back to the model.
@@ -141,4 +160,6 @@ pub struct Desk {
     /// Projects with changes that have not passed `check` and `test` yet.
     pub dirty: Vec<str> = [],
     pub undo: Vec<Saved> = [],
+    /// Learning mode: explain the code to somebody who is learning Blood.
+    pub learn: bool = false,
 }

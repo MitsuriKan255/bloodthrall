@@ -1,17 +1,16 @@
-/// The real model behind the agent: OpenRouter over HTTP with streamed replies.
+/// The real model behind the agent, over HTTP with streamed replies. It speaks the API of OpenAI,
+/// and OpenRouter's additions when the server is OpenRouter.
 ///
 /// Main nests the `provide`s, because `std.sys.Host` cannot share one with its parts:
 ///
 ///     provide { std.sys.Host, std.tasks.PoolTasks } {
 ///         provide { Roots, http.DnsLookup, crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live } {
-///             provide { http.Client.Reactor(client_config(base)) } {
-///                 provide { Front.…, Brain.Live(key, base) } { … }
+///             provide { http.Client.Reactor(client_config(server)) } {
+///                 provide { Front.…, Brain.Live(key, server) } { … }
 ///             }
 ///         }
 ///     }
 namespace bloodthrall
-
-pub const OPENROUTER_BASE: str = "https://openrouter.ai/api/v1"
 
 priv const MAX_REPLY_BYTES: u64 = 8_388_608u64
 priv const MAX_ERROR_BYTES: u64 = 65_536u64
@@ -25,30 +24,17 @@ pub layer Roots: std.sys.TlsRoots needs { std.sys.Fs } {
     }
 }
 
-/// The key only ever goes to OpenRouter, or to a test server on this machine.
-pub fn base_is_allowed(base: str) -> bool {
-    if base == OPENROUTER_BASE { return true }
-    let prefix = "http://127.0.0.1:"
-    if !base.starts_with(prefix) { return false }
-    let rest = base[prefix.len()..base.len()]
-    let port = if rest.ends_with("/api/v1") { rest[0..rest.len() - 7u64] } else { rest }
-    let n = std.text.parse_u64(port) ?? 0u64
-    n > 0u64 && n <= 65_535u64
-}
-
-/// HTTPS and public addresses only, unless `base` is the local test server.
-pub fn client_config(base: str) -> http.ClientReactorConfig {
-    let local = base != OPENROUTER_BASE && base_is_allowed(base)
-    http.ClientReactorConfig { allow_http: local, allow_private_ips: local }
-}
-
-pub layer Brain.Live(move key: str, move base: str): Brain needs { http.Client, Front, std.tasks.Tasks } {
+pub layer Brain.Live(move key: str, move server: Server): Brain needs { http.Client, Front, std.tasks.Tasks } {
     fn complete(body: str) -> Reply fails { ApiError, Stopped } {
-        ask_model(key, base, body)?
+        ask_model(key, server, body)?
     }
 
     fn models() -> Vec<ModelInfo> fails { ApiError, Stopped } {
-        list_models(key, base)?
+        list_models(key, server)?
+    }
+
+    fn context(model: str) -> u64 fails { Stopped } {
+        loaded_context(key, server, model)?
     }
 }
 
@@ -78,15 +64,13 @@ priv fn retry_or_fail(f: Failure, attempt: u64, key: str) needs { Front, std.tas
     stop_check()?
 }
 
-priv fn ask_model(key: str, base: str, body: str) -> Reply
+priv fn ask_model(key: str, s: Server, body: str) -> Reply
     needs { http.Client, Front, std.tasks.Tasks } fails { ApiError, Stopped } {
-    if !base_is_allowed(base) { fail ApiError { text: "Refusing to send the API key to an unknown server." } }
-    let .Some(payload) = stream_body(body) else { fail ApiError { text: "Internal error: the request is not a JSON object." } }
-    let url = "${base}/chat/completions"
-    loop (attempt: u64 = 1u64) {
+    let .Some(payload) = stream_body(body, s.openrouter) else { fail ApiError { text: "Internal error: the request is not a JSON object." } }
+        loop (attempt: u64 = 1u64) {
         stop_check()?
         let done: Option<Reply> = try {
-            Option.Some(stream_once(key, url, payload)?)
+            Option.Some(stream_once(key, s, payload)?)
         } catch {
             Failure { text, retry, status, after } => {
                 retry_or_fail(Failure { text, retry, status, after }, attempt, key)?
@@ -99,28 +83,37 @@ priv fn ask_model(key: str, base: str, body: str) -> Reply
     }
 }
 
-priv fn stream_body(body: str) -> Option<str> {
+priv fn stream_body(body: str, openrouter: bool) -> Option<str> {
     let trimmed = body.trim()
     if !trimmed.starts_with("{") || !trimmed.ends_with("}") || trimmed.len() < 3u64 { return .None }
     let open = trimmed[0..trimmed.len() - 1u64]
-    .Some("${open},\"stream\":true,\"usage\":{\"include\":true},\"provider\":{\"data_collection\":\"deny\"}}")
+    let more = if openrouter { "\"usage\":{\"include\":true},\"provider\":{\"data_collection\":\"deny\"}" } else { "\"stream_options\":{\"include_usage\":true}" }
+    .Some("${open},\"stream\":true,${more}}")
 }
 
-priv fn stream_once(key: str, url: str, payload: str) -> Reply
-    needs { http.Client, Front } fails { Failure, Stopped } {
-    let req = try {
-        http.ClientRequest.post(url)
-            .with_bearer(key)?
-            .with_header("accept", "text/event-stream")?
-            .with_json_body(payload)
-            .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 120_000, idle_ms: 120_000, total_ms: 1_800_000 })
-            .with_max_response_bytes(MAX_REPLY_BYTES)
-    } catch {
+/// The request with the key, if there is one and this server may get it.
+priv fn signed(move req: http.ClientRequest, s: Server, key: str) -> http.ClientRequest fails { Failure } {
+    if key == "" || !s.takes_key() { return req }
+    try { req.with_bearer(key)? } catch {
         e => fail Failure { text: "The API key has characters that are not allowed. Run `bloodthrall key`." },
+    }
+}
+
+priv fn stream_once(key: str, s: Server, payload: str) -> Reply
+    needs { http.Client, Front } fails { Failure, Stopped } {
+    // A model on this Mac may have to load first, and reads a long request slowly.
+    let quiet: u64 = if s.local { 900_000 } else { 120_000 }
+    let plain = http.ClientRequest.post("${s.base}/chat/completions")
+        .with_json_body(payload)
+        .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: quiet, idle_ms: quiet, total_ms: 3_600_000 })
+        .with_max_response_bytes(MAX_REPLY_BYTES)
+    let req = try { signed(move plain, s, key)?.with_header("accept", "text/event-stream")? } catch {
+        Failure { text, .. } => fail Failure { text },
+        e => fail Failure { text: "Internal error: the request could not be prepared." },
     }
     let opened = try { http.Client.open(req)? } catch { e => {
         stop_check()?
-        fail client_failure(e, key)
+        fail client_failure(e, s, key)
     } }
     let after = opened.retry_after_secs() ?? 0u64
     let (status, _, body) = opened.into_parts()
@@ -129,7 +122,7 @@ priv fn stream_once(key: str, url: str, payload: str) -> Reply
     if status < 200u16 || status > 299u16 {
         let raw = read_some(mut handle, MAX_ERROR_BYTES)
         stop_check()?
-        fail status_failure(status, raw, key, after)
+        fail status_failure(status, raw, s, key, after)
     }
 
     let parser = http.SseParser.new()
@@ -147,13 +140,13 @@ priv fn stream_once(key: str, url: str, payload: str) -> Reply
         if seen > MAX_REPLY_BYTES { fail Failure { text: "The reply was over 8 MB, so it was dropped. Ask for something smaller." } }
         let at = 0u64
         while !over && at < chunk.data.len() {
-            let event = try { parser.step(chunk.data[..], mut at)? } catch { e => fail unreadable() }
+            let event = try { parser.step(chunk.data[..], mut at)? } catch { e => fail unreadable(s) }
             if move event is .Some(ev) {
                 if ev.data == "[DONE]" {
                     over = true
                 } else {
                     let text = try { reply.feed(ev.data)? } catch {
-                        std.json.Bad { at, field, expected, found } => fail unreadable(),
+                        std.json.Bad { at, field, expected, found } => fail unreadable(s),
                         ApiError { text } => fail Failure { text },
                     }
                     if text.len() > 0u64 { Front.tell(.Text { text }) }
@@ -172,8 +165,8 @@ priv fn stream_once(key: str, url: str, payload: str) -> Reply
     reply
 }
 
-priv fn unreadable() -> Failure {
-    Failure { text: "OpenRouter sent a reply that could not be read. Try again or pick another model with /model." }
+priv fn unreadable(s: Server) -> Failure {
+    Failure { text: "${s.name} sent a reply that could not be read. Try again or pick another model with /model." }
 }
 
 priv fn read_some(mut handle: http.BodyHandle, limit: u64) -> str needs { http.Client } {
@@ -190,12 +183,24 @@ priv fn read_some(mut handle: http.BodyHandle, limit: u64) -> str needs { http.C
     std.text.from_utf8_lossy(out.view_range(0u64, std.num.min(out.len(), limit)))
 }
 
-priv fn client_failure(e: http.ClientError, key: str) -> Failure {
+/// What to do when nothing answers at the address of the server.
+priv fn unreachable(s: Server) -> Failure {
+    if s.openrouter || !s.local {
+        return Failure { text: "Can't reach ${s.name}. Check your internet connection, and that your firewall lets bloodthrall through.", retry: true }
+    }
+    let how = match s.name {
+        "Ollama" => "Open the Ollama app, or run `ollama serve`",
+        "LM Studio" => "Start its server in LM Studio, or run `lms server start`",
+        _ => "Start the server",
+    }
+    Failure { text: "Can't reach ${s.name} at ${s.base}. ${how}, and check that your firewall lets bloodthrall through." }
+}
+
+priv fn client_failure(e: http.ClientError, s: Server, key: str) -> Failure {
     match e {
         .Request { kind, .. } => match kind {
-            .Dns { .. } | .Connect { .. } | .Transport { .. } | .BodyRead { .. } =>
-                Failure { text: "Can't reach OpenRouter. Check your internet connection, and that your firewall lets bloodthrall through.", retry: true },
-            .Timeout { .. } => Failure { text: "OpenRouter did not answer in time. Try again.", retry: true },
+            .Dns { .. } | .Connect { .. } | .Transport { .. } | .BodyRead { .. } => unreachable(s),
+            .Timeout { .. } => Failure { text: "${s.name} did not answer in time. Try again.", retry: true },
             .Tls { kind: tls_kind, .. } => match tls_kind {
                 .BadCert | .UnknownCa | .HostnameMismatch | .Expired | .Disabled =>
                     Failure { text: "Secure connection failed: certificate problem. Check the date and any proxy or VPN." },
@@ -204,7 +209,7 @@ priv fn client_failure(e: http.ClientError, key: str) -> Failure {
             },
             _ => Failure { text: "The request could not be sent. Check your connection and try again." },
         },
-        .Response { status, body, .. } => status_failure(status, std.text.from_utf8_lossy(body[0..std.num.min(body.len(), MAX_ERROR_BYTES)]), key, 0u64),
+        .Response { status, body, .. } => status_failure(status, std.text.from_utf8_lossy(body[0..std.num.min(body.len(), MAX_ERROR_BYTES)]), s, key, 0u64),
     }
 }
 
@@ -219,11 +224,12 @@ priv fn shorten(s: str, limit: u64) -> str {
     s[0..cut].clone()
 }
 
-/// `error.message` of an OpenRouter error body, or the raw body.
+/// `error.message` of an error body, or the raw body.
 priv fn provider_message(body: str) -> str {
     try {
         let src = std.bytes.of_str(body)
         let error = std.json.Cursor.new(src[..]).field("error")?
+        if error.kind()? is .Str { return error.as_str()? }
         let message = error.str_or("message", "")?
         let raw = ""
         if error.opt_field("metadata")? is .Some(meta) {
@@ -237,7 +243,7 @@ priv fn provider_message(body: str) -> str {
     }
 }
 
-priv fn status_failure(status: u16, body: str, key: str, after: u64) -> Failure {
+priv fn status_failure(status: u16, body: str, s: Server, key: str, after: u64) -> Failure {
     // Scrub before cutting, or half a key could survive the cut.
     let full = terminal.sanitize(scrub(provider_message(body), key))
     let said = full.trim()
@@ -245,26 +251,28 @@ priv fn status_failure(status: u16, body: str, key: str, after: u64) -> Failure 
     let long = said.contains("context length") || said.contains("context_length") || said.contains("context window") || said.contains("too long")
     let text = if status == 413u16 || (status == 400u16 && long) {
         "The conversation is too long for this model. Use /compact or /new."
+    } else if status == 400u16 && said.contains("does not support tools") {
+        "This model cannot use tools, which Bloodthrall needs to work. Pick another with /model."
     } else if status == 400u16 {
-        "OpenRouter rejected the request${detail}. Try /new or another model with /model."
+        "${s.name} rejected the request${detail}. Try /new or another model with /model."
     } else if status == 401u16 {
-        "OpenRouter refused the API key. Run `bloodthrall key` to set a new one."
+        "${s.name} refused the API key. Run `bloodthrall key` to set a new one."
     } else if status == 402u16 {
-        "Insufficient OpenRouter credit. Add credit at openrouter.ai/credits."
+        if s.openrouter { "Insufficient OpenRouter credit. Add credit at openrouter.ai/credits." } else { "${s.name} asks for payment${detail}. Check your account." }
     } else if status == 403u16 {
-        "OpenRouter blocked this request${detail}. Check your account or use /model."
+        "${s.name} blocked this request${detail}. Check your account or use /model."
     } else if status == 404u16 {
-        "This model is not available: it was removed, or no provider accepts the no-data-collection setting. Pick another with /model."
+        if s.openrouter { "This model is not available: it was removed, or no provider accepts the no-data-collection setting. Pick another with /model." } else { "${s.name} does not have this model, or its address is not right${detail}. Pick another with /model, or check the address with `bloodthrall provider`." }
     } else if status == 408u16 {
-        "OpenRouter timed out waiting for the request. Try again."
+        "${s.name} timed out waiting for the request. Try again."
     } else if status == 429u16 {
         "Too many requests right now. Wait a moment and try again, or pick another model with /model."
     } else if status >= 500u16 {
-        "OpenRouter or the model provider is failing (HTTP ${status}). Try again later or use /model."
+        "${if s.openrouter { "OpenRouter or the model provider" } else { s.name.clone() }} is failing (HTTP ${status})${detail}. Try again later or use /model."
     } else {
-        "OpenRouter answered HTTP ${status}${detail}."
+        "${s.name} answered HTTP ${status}${detail}."
     }
-    Failure { text, status, after, retry: status == 408u16 || status == 429u16 || status >= 500u16 }
+    Failure { text, status, after, retry: status == 408u16 || status == 429u16 || (status >= 500u16 && !(s.local && !s.openrouter)) }
 }
 
 /// Applies one `data:` payload of the stream and returns the new visible text.
@@ -275,9 +283,9 @@ pub fn Reply.feed(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError
     let root = std.json.Cursor.new(src[..])
     if root.opt_field("error")? is .Some(error) { fail model_error(error)? }
     if root.opt_field("usage")? is .Some(usage) {
-        r.cost = usage.opt_f64("cost")? ?? r.cost
-        r.prompt_tokens = usage.opt_u64("prompt_tokens")? ?? r.prompt_tokens
-        r.total_tokens = usage.opt_u64("total_tokens")? ?? r.total_tokens
+        r.cost = number(usage, "cost") ?? r.cost
+        r.prompt_tokens = count(usage, "prompt_tokens") ?? r.prompt_tokens
+        r.total_tokens = count(usage, "total_tokens") ?? r.total_tokens
     }
     let .Some(found) = root.opt_field("choices")? else { return out }
     let choices = found
@@ -285,11 +293,18 @@ pub fn Reply.feed(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError
     if choice.opt_field("error")? is .Some(error) { fail model_error(error)? }
     if choice.opt_str("finish_reason")? is .Some(reason) { r.finish = reason.clone() }
     let .Some(delta) = choice.opt_field("delta")? else { return out }
-    if delta.opt_str("content")? is .Some(text) {
+    if delta.opt_field("content")? is .Some(content) {
+        let text = visible_text(content)?
         r.text.push(text)
         out.push(text)
     }
-    if delta.opt_str("reasoning")? is .Some(text) { r.reasoning.push(text) }
+    // Each server has its own name for the thinking text, and expects it back under the same one.
+    for name in ["reasoning", "reasoning_content"] {
+        if delta.opt_str(name)? is .Some(text) && text.len() > 0u64 && (r.reasoning == "" || r.thinks_as == name) {
+            r.thinks_as = name.clone()
+            r.reasoning.push(text)
+        }
+    }
     if delta.opt_field("reasoning_details")? is .Some(items) {
         let list = items
         while list.next_elem()? is .Some(item) {
@@ -304,8 +319,34 @@ pub fn Reply.feed(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError
     out
 }
 
+/// A number that a server may also write as text or leave out. Not worth losing a reply.
+priv fn number(c: std.json.Cursor, key: str) -> Option<f64> {
+    try {
+        let .Some(v) = c.opt_field(key)? else { return .None }
+        if v.kind()? is .Str { return .Some(std.num.parse_f64(v.as_str()?) ?? 0.0) }
+        Option.Some(v.as_f64()?)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn count(c: std.json.Cursor, key: str) -> Option<u64> {
+    let .Some(n) = number(c, key) else { return .None }
+    if n >= 0.0 && n < 1_000_000_000_000.0 { .Some(n.to_u64()) } else { .None }
+}
+
+/// Some models send the text as a list of parts, among others that are not text.
+priv fn visible_text(content: std.json.Cursor) -> str fails { std.json.Bad } {
+    if content.kind()? is .Str { return content.as_str()? }
+    let out = ""
+    if !(content.kind()? is .Array) { return out }
+    let list = content
+    while list.next_elem()? is .Some(part) {
+        if part.kind()? is .Object && part.str_or("type", "")? == "text" { out.push(part.str_or("text", "")?) }
+    }
+    out
+}
+
 priv fn model_error(error: std.json.Cursor) -> ApiError fails { std.json.Bad } {
-    let message = terminal.sanitize(error.str_or("message", "unknown error")?)
+    let message = terminal.sanitize(if error.kind()? is .Str { error.as_str()? } else { error.str_or("message", "unknown error")? })
     ApiError { text: "The model stopped with an error: ${shorten(message, 300u64)}. Try again or use /model." }
 }
 
@@ -342,6 +383,7 @@ priv fn Reply.add_call(mut r: Reply, item: std.json.Cursor) fails { std.json.Bad
     if r.calls[at].id == "" { r.calls[at].id = id.clone() }
     if r.calls[at].name == "" { r.calls[at].name = name.clone() }
     r.calls[at].args.push(args)
+    if item.opt_field("extra_content")? is .Some(extra) { r.calls[at].extra = std.text.from_utf8_lossy(extra.raw()?) }
 }
 
 /// Tidies a finished stream: real calls only, each with an id; details only when signed.
@@ -351,7 +393,7 @@ pub fn Reply.seal(mut r: Reply) {
     for c in r.calls {
         if c.name != "" && (!cut || is_object(c.args)) {
             let id = if c.id == "" { "call_${std.sync.next_unique_id()}" } else { c.id.clone() }
-            calls.push(Call { id, name: c.name.clone(), args: c.args.clone() })
+            calls.push(Call { id, name: c.name.clone(), args: c.args.clone(), extra: c.extra.clone() })
         }
     }
     r.calls = calls
@@ -431,7 +473,7 @@ pub fn Reply.to_message(r: Reply) -> str {
     if r.details != "" {
         out.push(",\"reasoning_details\":[${r.details}]")
     } else if r.reasoning != "" {
-        out.push(",\"reasoning\":${std.json.encode(r.reasoning)}")
+        out.push(",\"${r.thinks_as}\":${std.json.encode(r.reasoning)}")
     }
     if r.calls.len() > 0u64 {
         out.push(",\"tool_calls\":[")
@@ -439,7 +481,9 @@ pub fn Reply.to_message(r: Reply) -> str {
             if i > 0u64 { out.push(",") }
             // Providers reject broken JSON in the history.
             let args = if is_object(r.calls[i].args) { r.calls[i].args.clone() } else { "{}" }
-            out.push("{\"id\":${std.json.encode(r.calls[i].id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(r.calls[i].name)},\"arguments\":${std.json.encode(args)}}}")
+            out.push("{\"id\":${std.json.encode(r.calls[i].id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(r.calls[i].name)},\"arguments\":${std.json.encode(args)}}")
+            if r.calls[i].extra != "" { out.push(",\"extra_content\":${r.calls[i].extra}") }
+            out.push("}")
         }
         out.push("]")
     }
@@ -447,14 +491,47 @@ pub fn Reply.to_message(r: Reply) -> str {
     out
 }
 
-priv fn list_models(key: str, base: str) -> Vec<ModelInfo>
+/// A message without what only the model that wrote it can take back.
+pub fn without_thinking(message: str) -> str {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(message)
+    let .Some(value) = parsed else { return message.clone() }
+    let out = ""
+    push_plain(mut out, value)
+    out
+}
+
+priv fn push_plain(mut out: str, value: std.json.Value) {
+    match value {
+        .Object { keys, values } => {
+            out.push("{")
+            let first = true
+            for i in 0..keys.len() {
+                if keys[i].starts_with("reasoning") || keys[i] == "extra_content" { continue }
+                if !first { out.push(",") }
+                first = false
+                out.push("${std.json.encode(keys[i])}:")
+                push_plain(mut out, values[i])
+            }
+            out.push("}")
+        },
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                push_plain(mut out, items[i])
+            }
+            out.push("]")
+        },
+        _ => out.push("$value"),
+    }
+}
+
+priv fn list_models(key: str, s: Server) -> Vec<ModelInfo>
     needs { http.Client, Front, std.tasks.Tasks } fails { ApiError, Stopped } {
-    if !base_is_allowed(base) { fail ApiError { text: "Connection to an unknown server refused." } }
-    let url = "${base}/models"
     loop (attempt: u64 = 1u64) {
         stop_check()?
         let done: Option<Vec<ModelInfo>> = try {
-            Option.Some(models_once(key, url)?)
+            Option.Some(models_once(key, s)?)
         } catch {
             Failure { text, retry, status, after } => {
                 retry_or_fail(Failure { text, retry, status, after }, attempt, key)?
@@ -467,20 +544,78 @@ priv fn list_models(key: str, base: str) -> Vec<ModelInfo>
     }
 }
 
-/// The list is public, so the key is not sent.
-priv fn models_once(key: str, url: str) -> Vec<ModelInfo>
+/// OpenRouter's list is public, so the key is not sent there.
+priv fn models_once(key: str, s: Server) -> Vec<ModelInfo>
     needs { http.Client } fails { Failure, Stopped } {
-    let req = http.ClientRequest.get(url)
+    let plain = http.ClientRequest.get("${s.base}/models")
         .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 30_000, idle_ms: 30_000, total_ms: 90_000 })
+    let req = if s.openrouter { plain } else { signed(move plain, s, key)? }
     let r = try { http.Client.execute(req)? } catch { e => {
         stop_check()?
-        fail client_failure(e, key)
+        fail client_failure(e, s, key)
     } }
     if r.status < 200u16 || r.status > 299u16 {
         let raw = std.text.from_utf8_lossy(r.body[0..std.num.min(r.body.len(), MAX_ERROR_BYTES)])
-        fail status_failure(r.status, raw, key, r.retry_after_secs() ?? 0u64)
+        fail status_failure(r.status, raw, s, key, r.retry_after_secs() ?? 0u64)
     }
-    try { parse_models(std.text.from_utf8_lossy(r.body[..]))? } catch { e => fail unreadable() }
+    let text = std.text.from_utf8_lossy(r.body[..])
+    try { if s.openrouter { parse_models(text)? } else { parse_plain_models(text)? } } catch { e => fail unreadable(s) }
+}
+
+/// The context a local server gave the model when it loaded it, or 0 if it does not say. The API of
+/// OpenAI has no place for it, so this asks the way Ollama and LM Studio each have.
+priv fn loaded_context(key: str, s: Server, model: str) -> u64 needs { http.Client } fails { Stopped } {
+    if !s.local { return 0u64 }
+    let root = if s.base.ends_with("/v1") { s.base[0..s.base.len() - 3u64].clone() } else { s.base.clone() }
+    for path in ["/api/ps", "/api/v0/models"] {
+        stop_check()?
+        let found: Option<u64> = try {
+            let plain = http.ClientRequest.get("${root}${path}")
+                .with_timeout(http.ClientTimeout { connect_ms: 3_000, headers_ms: 3_000, idle_ms: 3_000, total_ms: 5_000 })
+            let r = http.Client.execute(signed(move plain, s, key)?)?
+            if r.status == 200u16 { parse_loaded(std.text.from_utf8_lossy(r.body[..]), model)? } else { 0u64 }
+        }
+        if (found ?? 0u64) > 0u64 { return found ?? 0u64 }
+    }
+    stop_check()?
+    0u64
+}
+
+priv fn parse_loaded(body: str, model: str) -> u64 fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    for name in ["models", "data"] {
+        let .Some(found) = root.opt_field(name)? else { continue }
+        let list = found
+        while list.next_elem()? is .Some(item) {
+            let id = item.str_or("name", item.str_or("id", "")?)?
+            if id != model && id != "${model}:latest" { continue }
+            return item.opt_u64("context_length")? ?? item.opt_u64("loaded_context_length")? ?? 0u64
+        }
+    }
+    0u64
+}
+
+/// The list of any other server: it has names, and sometimes the context. Each one writes it in
+/// its own way, and what cannot be read is left out.
+priv fn parse_plain_models(body: str) -> Vec<ModelInfo> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let models: Vec<ModelInfo> = []
+    let list = root
+    if root.kind()? is .Object {
+        let .Some(data) = root.opt_field("data")? else { return models }
+        list = data
+    }
+    while list.next_elem()? is .Some(item) {
+        let named: Option<str> = try item.str_or("id", "")
+        let id = terminal.sanitize(named ?? "")
+        if id == "" || id.contains("embed") { continue }
+        let context = 0u64
+        for name in ["context_length", "context_window", "max_model_len", "max_context_length"] {
+            if context == 0u64 { context = count(item, name) ?? 0u64 }
+        }
+        models.push(ModelInfo { id: id.clone(), name: id, input: 0.0, output: 0.0, context, priced: false })
+    }
+    models
 }
 
 /// Models that can use tools and have a fixed price.

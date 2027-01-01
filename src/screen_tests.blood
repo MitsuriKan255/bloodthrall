@@ -62,12 +62,13 @@ priv fn title(t: tui.TestApp<Msg>) -> str {
 test "80x24 shows the whole start screen" {
     let a = app()
     a.ms = 60000
+    a.status.blood = "0.0.30"
     let t = look(mut a, 80, 24)
     assert title(t) == "stacked"
     assert t.row(0).starts_with("   ${BLOOD_TOP}") && t.row(6).starts_with("   ${THRALL_TOP}")
     // The last row of letters, which the blood comes out over.
     assert t.row(10).starts_with("      ██║   ██║  ██║██║  ██║██║  ██║███████╗███████╗") && t.row(11).contains("═")
-    assert t.contains("[Version] 0.1.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
+    assert t.contains("[Version] 0.2.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
     assert t.contains("[Project] none yet") && t.contains("[Keys]    Enter sends · Esc stops · Ctrl+C exits")
     assert t.row(21).contains("❯ describe what to build in Blood…")
     assert t.row(23).contains("deepseek/deepseek-v4.1-flash-1214") && t.row(23).trim_end().ends_with("$$0.0000 · /help")
@@ -251,7 +252,7 @@ test "the menu filters, moves, completes and runs" {
     a.ms = 60000
     write(mut a, "/")
     let t = look(mut a, 80, 24)
-    assert t.contains("❯ /help") && t.contains("/skills") && !t.contains("/permissions") && t.contains("1/13")
+    assert t.contains("❯ /help") && t.contains("/skills") && !t.contains("/permissions") && t.contains("1/15")
     assert t.row(0).contains(BLOOD_TOP) && row_with(t, "❯ /") is .Some(_)
     for _ in 0..8 { let _ = press_key(mut a, terminal.KEY_DOWN) }
     assert look(mut a, 80, 24).contains("❯ /permissions")
@@ -478,4 +479,6 @@ test "the status bar loses parts when narrow" {
     assert status_right(s, 20) == "$$0.0012 · /help"
     assert status_right(s, 8) == "$$0.0012"
     assert status_right(s, 3) == ""
+    let local = Status { model: "m", project: "", cost: 0.0, tokens: 1234, priced: false, learn: true }
+    assert status_right(local, 60) == "learning · 1234 tokens · /help"
 }

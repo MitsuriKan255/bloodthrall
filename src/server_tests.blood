@@ -1,0 +1,46 @@
+namespace bloodthrall
+
+priv fn server_at(address: str) -> Server { Server.at(address) ?? Server { base: "", name: "refused" } }
+
+test "addresses" {
+    for (given, base, name) in [
+        ("https://openrouter.ai/api/v1/", "https://openrouter.ai/api/v1", "OpenRouter"),
+        ("http://localhost:11434/v1", "http://127.0.0.1:11434/v1", "Ollama"),
+        (" http://127.0.0.1:1234/v1 ", "http://127.0.0.1:1234/v1", "LM Studio"),
+        ("http://192.168.1.20:8000/v1/chat/completions", "http://192.168.1.20:8000/v1", "192.168.1.20:8000"),
+        ("https://api.example.com/v1", "https://api.example.com/v1", "api.example.com"),
+        ("https://api.example.com:8443", "https://api.example.com:8443", "api.example.com:8443"),
+    ] {
+        let .Some(s) = Server.at(given) else { assert given == ""; return }
+        assert s.base == base && s.name == name && s.openrouter == (name == "OpenRouter")
+    }
+}
+
+test "refused addresses" {
+    for bad in [
+        "", "ftp://127.0.0.1/v1", "http://openrouter.ai/api/v1", "http://8.8.8.8/v1", "http://evil.test/v1",
+        "http://127.0.0.1:80@evil.test/v1", "https://user:pass@evil.test/v1", "http://127.0.0.1:", "http://127.0.0.1:99999/v1",
+        "http://127.0.0.1.evil.test/v1", "http://010.0.0.1/v1", "http://172.32.0.1/v1", "https://", "https:///v1",
+        "https://a.test/v1?key=1", "https://a.test/v1#x", "https://a.test/../v1", "https://a.test/v1\nhost: b", "https://a b.test/v1",
+        "HTTP://127.0.0.1/v1", "http://[::1]:80/v1", "https://a.test:80:90/v1",
+    ] {
+        assert Server.at(bad) is .None
+    }
+}
+
+test "a look-alike of OpenRouter is only another server" {
+    let .Some(s) = Server.at("https://openrouter.ai.evil.test/api/v1") else { assert false; return }
+    assert !s.openrouter && s.name == "openrouter.ai.evil.test"
+}
+
+test "keys travel encrypted or stay in this Mac" {
+    assert server_at("http://127.0.0.1:8000/v1").takes_key() && server_at("https://a.test/v1").takes_key()
+    assert !server_at("http://192.168.1.20:8000/v1").takes_key()
+}
+
+test "what the connection may reach" {
+    let official = client_config(Server.official())
+    assert !official.allow_http && !official.allow_private_ips
+    assert !client_config(server_at("https://a.test/v1")).allow_http
+    assert client_config(server_at("http://10.0.0.2:8000/v1")).allow_http
+}
