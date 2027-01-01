@@ -97,6 +97,8 @@ priv fn commands_with(skills: Vec<Skill>) -> Vec<Command> {
         Command { name: "/new", alias: "/clear", about: "start a new conversation" },
         Command { name: "/model", alias: "", about: "see or change the model" },
         Command { name: "/effort", alias: "", about: "see or change how long it thinks" },
+        Command { name: "/plan", alias: "", about: "decide first: it reads and plans, and changes nothing" },
+        Command { name: "/build", alias: "", about: "go back to changing files and running programs" },
         Command { name: "/project", alias: "", about: "see or change the project" },
         Command { name: "/resume", alias: "", about: "resume an earlier session" },
         Command { name: "/compact", alias: "", about: "summarise the conversation to free space" },
@@ -462,7 +464,7 @@ priv fn status_right(s: Status, room: u64) -> str {
 
 /// The model for the status bar, without its provider when a narrow window would lose `/help`.
 priv fn model_name(model: str, cols: u64) -> str {
-    if std.text.str_width(model) + 24 <= cols { return model.clone() }
+    if std.text.str_width(model) + 32 <= cols { return model.clone() }
     let parts = model.split("/")
     parts[parts.len() - 1].clone()
 }
@@ -472,12 +474,15 @@ priv fn paint_status(a: App, found: Vec<u64>, cols: u64, mut v: tui.View<Msg>) {
         else if a.skills is .Some(_) { "↑↓ choose · Space turns on or off · Esc closes" }
         else if found.len() > 0 { "${a.menu_pick + 1}/${found.len()} · Enter runs · Tab completes · Esc closes" }
         else { "" }
-    let left = if hint.len() > 0 { move hint } else { "${model_name(a.status.model, cols)}${if a.status.effort.len() > 0 { " · ${a.status.effort}" } else { "" }}" }
+    // The mode is always in sight, unless the line is explaining the keys.
+    let mode = if hint.len() > 0 { "" } else if a.status.plan { "Plan" } else { "Build" }
+    let left = if hint.len() > 0 { move hint } else { "${mode} · ${model_name(a.status.model, cols)}${if a.status.effort.len() > 0 { " · ${a.status.effort}" } else { "" }}" }
     let taken = std.text.str_width(left) + 7
     let right = if cols > taken { status_right(a.status, cols - taken) } else { "" }
     let used = std.text.str_width(left) + std.text.str_width(right) + 4
     v.rich { mut v =>
-        v.span("  ${left}", ink(MUTED))
+        v.span("  ${left[0..mode.len()]}", if a.status.plan { ink(BLOOD, true) } else { ink(MUTED) })
+        v.span(left[mode.len()..left.len()], ink(MUTED))
         if right.len() > 0 { v.span("${" ".repeat(cols - used)}${right}", ink(MUTED)) }
     }
 }
@@ -577,7 +582,7 @@ pub fn draw(mut a: App, mut v: tui.View<Msg>) {
             v.row(.{ width: .Fill }) { mut v =>
                 v.text("  ❯ ", .{ foreground: ui.tokens.PackedColor.hex(BLOOD), bold: true })
                 let empty = a.input.is_empty()
-                v.input_box("input", if empty { "describe what to build in Blood…" } else { typed.text.clone() }, .{
+                v.input_box("input", if !empty { typed.text.clone() } else if a.status.plan { "describe what to plan: nothing will change…" } else { "describe what to build in Blood…" }, .{
                     placeholder_color: ui.tokens.PackedColor.hex(MUTED),
                     cursor_col: typed.col.to_u32(),
                     cursor_row: typed.row.to_u32(),
@@ -615,7 +620,7 @@ pub fn receive(mut a: App, move m: Msg) -> tui.Action {
             a.up = 0
         },
         .Status { status } => {
-            a.status = Status { model: one_line(status.model), effort: status.effort.clone(), project: one_line(status.project), cost: status.cost, tokens: status.tokens, priced: status.priced, learn: status.learn, blood: one_line(status.blood) }
+            a.status = Status { model: one_line(status.model), effort: status.effort.clone(), project: one_line(status.project), cost: status.cost, tokens: status.tokens, priced: status.priced, learn: status.learn, plan: status.plan, blood: one_line(status.blood) }
         },
         .Replace { entries } => {
             a.blocks.clear()
@@ -652,7 +657,7 @@ priv fn help(a: App) -> str {
         if c.alias.len() > 0 { text.push(" · ${c.alias}") }
         text.push("\n")
     }
-    text.push("\nEnter sends. Shift+Enter or Ctrl+J adds a line. Up and Down bring back what you sent.\nPage Up and Page Down move through the conversation. Esc stops. Ctrl+C stops, clears what you wrote or exits.")
+    text.push("\nEnter sends. Shift+Enter or Ctrl+J adds a line. Up and Down bring back what you sent. Tab changes between Plan and Build.\nPage Up and Page Down move through the conversation. Esc stops. Ctrl+C stops, clears what you wrote or exits.")
     text
 }
 
@@ -837,8 +842,12 @@ priv fn press(mut a: App, code: u32, mods: u8, kind: u8) -> Effect {
         return .Redraw
     }
     if code == terminal.KEY_TAB {
-        if found.len() > 0 { set_input(mut a, "${a.commands[found[a.menu_pick]].name} ") }
-        return .Redraw
+        if found.len() > 0 { set_input(mut a, "${a.commands[found[a.menu_pick]].name} "); return .Redraw }
+        if a.busy || kind != terminal.KEY_PRESS { return .Redraw }
+        // It changes the mode, and what was being written stays.
+        a.busy = true
+        a.busy_since = a.ms
+        return .Send { line: "/mode" }
     }
     let before = a.input.rev()
     match a.input.handle_key(tui.KeyEvent { code, mods, kind }) {

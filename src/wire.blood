@@ -27,11 +27,12 @@ priv fn join_to(mut list: str, item: str) {
 
 priv fn raw(c: std.json.Cursor) -> str fails { std.json.Bad } { std.text.from_utf8_lossy(c.raw()?) }
 
-/// The tools as each API writes them. They are always sent, because the conversation has calls to
-/// them: when none may be used, that is said apart.
-priv fn tools_for(d: Dialect) -> str fails { std.json.Bad } {
+/// The tools of the request as each API writes them. They are always sent, because the conversation
+/// has calls to them: when none may be used, that is said apart.
+priv fn tools_for(d: Dialect, root: std.json.Cursor) -> str fails { std.json.Bad } {
     let out = ""
-    let list = std.json.Cursor.new(tool_specs())
+    let given = if root.opt_field("tools")? is .Some(t) { raw(t)? } else { tool_specs() }
+    let list = std.json.Cursor.new(given)
     while list.next_elem()? is .Some(item) {
         let f = item.field("function")?
         let (name, about, takes) = (raw(f.field("name")?)?, raw(f.field("description")?)?, raw(f.field("parameters")?)?)
@@ -94,7 +95,7 @@ pub fn to_anthropic(body: str) -> str fails { std.json.Bad } {
     // thinking tied to what was there before is left out, instead of refusing the request.
     if !is_old(model) { out.push(",\"thinking\":{\"type\":\"adaptive\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}}") }
     if root.opt_str("reasoning_effort")? is .Some(effort) { out.push(",\"output_config\":{\"effort\":${std.json.encode(effort)}}") }
-    out.push(",\"tools\":${tools_for(.Anthropic)?}")
+    out.push(",\"tools\":${tools_for(.Anthropic, root)?}")
     if root.opt_field("tools")? is .None { out.push(",\"tool_choice\":{\"type\":\"none\"}") }
     out.push(",\"messages\":[${messages}]}")
     out
@@ -127,7 +128,7 @@ pub fn to_responses(body: str) -> str fails { std.json.Bad } {
     }
     let out = "{\"model\":${raw(root.field("model")?)?},\"stream\":true,\"store\":false,\"instructions\":${std.json.encode(system)}"
     if root.opt_str("reasoning_effort")? is .Some(effort) { out.push(",\"reasoning\":{\"effort\":${std.json.encode(effort)}}") }
-    out.push(",\"tools\":${tools_for(.Responses)?}")
+    out.push(",\"tools\":${tools_for(.Responses, root)?}")
     if root.opt_field("tools")? is .None { out.push(",\"tool_choice\":\"none\"") }
     out.push(",\"input\":[${input}]}")
     out

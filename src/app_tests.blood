@@ -34,7 +34,7 @@ test "each message is one line of clean JSON" {
     assert field(all[2], "kind") == "diff" && field(all[2], "text").contains("<U+202E>")
     assert field(all[3], "title").contains("<U+202E>") && all[3].contains("\"id\":7,") && all[3].contains("\"session\":true")
     assert all[4].contains("\"entries\":[{\"kind\":\"user\"") && all[4].contains("{\"kind\":\"reply\",\"text\":\"ok\"}")
-    assert all[5].contains("\"cost\":0.5") && all[5].contains("\"priced\":true") && all[5].contains("\"edits_ok\":true,\"runs_ok\":false")
+    assert all[5].contains("\"cost\":0.5") && all[5].contains("\"priced\":true") && all[5].contains("\"edits_ok\":true,\"runs_ok\":false") && all[5].contains("\"plan\":false")
     assert !field(all[5], "title").contains("\n")
     assert all[6] == "{\"is\":\"done\"}"
     let models = models_line([ModelInfo { id: "a/b", name: NASTY, input: 0.1, output: 2.0, context: 5 }], "")

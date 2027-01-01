@@ -88,6 +88,48 @@ test "the tool list is good JSON and every tool in it exists" {
     assert count == 12
 }
 
+test "in Plan mode only what reads is offered, and nothing else is accepted" {
+    let c = std.json.Cursor.new(tool_specs(true))
+    let offered: Vec<str> = []
+    while c.next_elem()? is .Some(item) { offered.push(item.field("function")?.field("name")?.as_str()?) }
+    assert std.text.join(offered, " ") == "list_files read_file search blood blood_docs skill privacy_scan"
+    assert tool_specs(true).contains("\"enum\":[\"check\",\"lint\"]") && !tool_specs(true).contains("\"run\"")
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // With everything allowed: no permission goes over the mode.
+        let desk = Desk { plan: true, edits_ok: true, runs_ok: true, deletes_ok: true, always: Grants { files: true, run: true, delete: true }, ..test_desk(t.path())? }
+        std.sys.write_text("${desk.root}/demo/main.blood", "one\n")?
+        std.sys.write_text("${desk.root}/demo/package.blood", "Package { name: \"demo\" }\n")?
+        let script = new_script([.Yes, .Yes, .Yes, .Yes, .Yes, .Yes, .Yes, .Yes, .Yes, .Yes, .Yes])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            let tries: Vec<(str, str)> = [
+                ("write_file", args_of(["path", "demo/new.blood", "content", "x"])),
+                ("edit_file", args_of(["path", "demo/main.blood", "old", "one", "new", "two"])),
+                ("delete_file", args_of(["path", "demo/main.blood"])),
+                ("new_project", args_of(["name", "other"])),
+                ("add_package", args_of(["project", "demo", "name", "csv"])),
+                ("blood", args_of(["project", "demo", "command", "test"])),
+                ("blood", args_of(["project", "demo", "command", "build"])),
+                ("blood", args_of(["project", "demo", "command", "run"])),
+                ("blood", args_of(["project", "demo", "command", "CHECK"])),
+                ("write_file ", "{}"),
+            ]
+            for (name, args) in tries {
+                let r = run_tool(mut desk, name, args)?
+                assert !r.ok && r.text.contains("Plan mode")
+            }
+            assert questions(take_seen(script)) == 0
+            // What asks for a permission is refused even if it gets there by another way.
+            let asked = try { permit(mut desk, .Edits, "a", "", "a")?; true } catch { Declined { .. } => false, _ => ? }
+            assert !asked && questions(take_seen(script)) == 0
+            assert run_tool(mut desk, "read_file", args_of(["path", "demo/main.blood"]))?.text.contains("one")
+        }
+        assert std.sys.Fs.list(desk.root)?.len() == 1 && std.sys.Fs.list("${desk.root}/demo")?.len() == 2
+    }
+}
+
 test "writing shows the change, asks and can be undone" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.new()?

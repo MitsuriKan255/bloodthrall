@@ -56,7 +56,7 @@ pub fn Worker.status(w: Worker) -> Status needs { std.sys.Fs } {
         model: if w.chat.model.len() > 0 { w.chat.model.clone() } else { "no model yet" },
         effort: w.chat.effort.clone(),
         project: w.desk.project.clone(), cost: w.chat.cost, tokens: w.chat.tokens,
-        priced: w.server.openrouter, learn: w.desk.learn, blood: installed_blood(w.desk.home),
+        priced: w.server.openrouter, learn: w.desk.learn, plan: w.desk.plan, blood: installed_blood(w.desk.home),
         id: w.chat.id.clone(), title: w.chat.title.clone(), edits_ok: w.desk.edits_ok, runs_ok: w.desk.runs_ok, deletes_ok: w.desk.deletes_ok,
     }
 }
@@ -106,7 +106,14 @@ priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs,
     let word = line[0..std.text.find_byte_from(line, 0) { b => std.text.is_ascii_space(b) } ?? line.len()].clone()
     if !is_command_word(word) { return w.request(line, line)? }
     let rest = line[word.len()..line.len()].trim_view().to_owned()
+    if w.desk.plan && (word == "/init" || word == "/migrate" || word == "/undo") {
+        say(.Note, "Nothing changes in Plan mode. Type /build first, and then ${word}.")
+        return
+    }
     if word == "/new" || word == "/clear" { w.start_again() }
+    else if word == "/plan" || word == "/build" { w.switch_mode(word == "/plan", rest)? }
+    // The Tab key, which has nothing to say: the mode is always on screen.
+    else if word == "/mode" { w.set_mode(!w.desk.plan) }
     else if word == "/model" { w.pick_model(rest)? }
     else if word == "/effort" { w.pick_effort(rest)? }
     else if word == "/resume" { w.resume(rest) }
@@ -143,7 +150,7 @@ priv fn Worker.body(w: Worker, with_tools: bool) -> str needs { std.sys.Fs } {
         let level = std.json.encode(w.chat.effort)
         out.push(if w.server.openrouter { ",\"reasoning\":{\"effort\":${level}}" } else { ",\"reasoning_effort\":${level}" })
     }
-    if with_tools { out.push(",\"tools\":"); out.push(tool_specs()) }
+    if with_tools { out.push(",\"tools\":"); out.push(tool_specs(w.desk.plan)) }
     out.push("}")
     out
 }
@@ -237,6 +244,8 @@ priv fn passes_tests(c: Call) -> bool {
 
 /// Checks the changed projects before the model may call them done. Returns what failed.
 pub fn Worker.verify(mut w: Worker) -> Option<str> needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped } {
+    // What was left without testing waits for Build mode.
+    if w.desk.plan { return .None }
     while w.desk.dirty.len() > 0 {
         let p = w.desk.dirty[0].clone()
         let check = run_blood(w.desk, p, ["check"], 300)?
@@ -323,6 +332,7 @@ priv fn Worker.start_again(mut w: Worker) needs { Front, std.sys.Clock } {
     w.desk.undo.clear()
     w.desk.dirty.clear()
     w.desk.only_always()
+    w.desk.plan = false
     Front.tell(.Replace { entries: [] })
 }
 
@@ -470,6 +480,19 @@ priv fn Worker.measure(mut w: Worker) needs { Brain, Front } fails { Stopped } {
     say(.Problem, "${w.server.name} loaded this model with a context of only ${context} tokens, so it forgets its instructions. ${how}. 32768 is the recommended minimum.")
 }
 
+priv fn Worker.set_mode(mut w: Worker, plan: bool) needs { Front, std.sys.Fs } {
+    w.desk.plan = plan
+    w.chat.plan = plan
+    Front.tell(.Status { status: w.status() })
+}
+
+/// `/plan` and `/build`, alone or with a request for that mode.
+priv fn Worker.switch_mode(mut w: Worker, plan: bool, rest: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
+    w.set_mode(plan)
+    if rest.len() > 0 { return w.request(rest, rest)? }
+    say(.Note, if plan { "Plan mode. It reads, searches and checks, but changes nothing and runs nothing. Type /build, or press Tab, to go back." } else if w.chat.messages.len() > 0 { "Build mode. To carry out a plan, say so: for example, /build go ahead." } else { "Build mode." })
+}
+
 priv fn Worker.learn(mut w: Worker, rest: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
     if rest.len() > 0 && rest != "on" && rest != "off" { return w.request("/learn ${rest}", lesson(rest))? }
     let on = if rest == "off" { false } else if rest == "on" { true } else { !w.desk.learn }
@@ -520,6 +543,7 @@ priv fn Worker.resume(mut w: Worker, which: str) needs { Front, std.sys.Fs } {
     w.desk.undo.clear()
     w.desk.dirty.clear()
     w.desk.only_always()
+    w.desk.plan = w.chat.plan
     w.desk.project = if projects(w.desk.root).contains(w.chat.project) { w.chat.project.clone() } else { "" }
     Front.tell(.Replace { entries: transcript(w.chat.messages) })
 }

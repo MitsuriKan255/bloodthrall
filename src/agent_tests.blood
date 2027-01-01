@@ -268,6 +268,27 @@ test "an optional skill is offered from the next request on" {
     }
 }
 
+test "Plan mode offers only what reads, changes nothing and stays with its conversation" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), says("the plan"), writes(), says("done")], answers: [.Always, .Always] },
+            ["/permissions files always", "/plan add a button", "/undo", "/migrate", "/init", "/build go ahead"]) { w, s =>
+            assert !s.bodies[0].contains("\"name\":\"write_file\"") && s.bodies[0].contains("# Plan mode") && s.bodies[0].contains("Mode: Plan.")
+            // It asked for it anyway.
+            assert s.bodies[1].contains("Error: this is Plan mode")
+            assert s.shown.filter({ x => x.contains("Nothing changes in Plan mode") }).len() == 3
+            // The user's own words, without the order that came with them.
+            assert s.bodies[2].contains("\"content\":\"go ahead\"") && s.bodies[2].contains("\"name\":\"write_file\"") && !s.bodies[2].contains("# Plan mode") && s.bodies[2].contains("Mode: Build.")
+            assert w.desk.undo.len() == 1 && !w.desk.plan && w.chat.title == "add a button"
+        }?
+        // Each conversation keeps its own, and a new one starts in Build.
+        play(Script { replies: [says("a")] }, ["/plan", "one", "/new", "/resume 1"]) { w, s => assert w.desk.plan && shows(s, "changes nothing") }?
+        play(Script { replies: [says("a")] }, ["/plan one", "/new"]) { w, _ => assert !w.desk.plan && !w.chat.plan }?
+        play(Script {}, ["/mode"]) { w, s => assert w.desk.plan && s.shown.len() == 1 }?
+        // What was not tested before waits until Build: no question now.
+        play(Script { replies: [writes(), says("b")], escape: false, answers: [.Yes, .No] }, ["one", "/plan"]) { w, s => assert w.desk.plan && s.asked.len() == 2 }?
+    }
+}
+
 test "permissions can be changed one by one" {
     provide { std.sys.Host } {
         play(Script { replies: [writes(), says("ok")], answers: [.Always] }, ["/permissions files allow", "/permissions run always", "/permissions run sometimes", "/permissions keys allow"]) { w, s =>

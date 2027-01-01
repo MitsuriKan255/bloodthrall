@@ -22,8 +22,19 @@ priv const TOOL_SECONDS: u64 = 300
 priv const TOOL_NAMES: str = "list_files, read_file, search, write_file, edit_file, delete_file, new_project, blood, add_package, blood_docs, skill, privacy_scan"
 
 /// The tools, in the format of the `tools` field of a request.
-pub fn tool_specs() -> str {
-    r#"[
+pub fn tool_specs(plan: bool = false) -> str {
+    if !plan { return ALL_TOOLS.clone() }
+    let lines = [l.clone() for l in ALL_TOOLS.split("\n") if PLAN_TOOLS.any({ name => l.contains("{\"name\":\"$name\"") })]
+    let list = std.text.join(lines, "\n").trim_end()
+    let whole = if list.ends_with(",") { list[0..list.len() - 1].clone() } else { list }
+    "[\n$whole\n]".replace(COMMANDS, "\"check\",\"lint\"")
+}
+
+/// What the model may use in Plan mode: what reads. Of `blood`, only what runs no program.
+priv const PLAN_TOOLS: [str; 7] = ["list_files", "read_file", "search", "blood", "blood_docs", "skill", "privacy_scan"]
+priv const COMMANDS: str = "\"check\",\"lint\",\"test\",\"build\",\"run\""
+
+priv const ALL_TOOLS: str = r#"[
 {"type":"function","function":{"name":"list_files","description":"List the files of the work folder, or of a folder in it, as a tree.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Folder, relative to the work folder. Leave it out for everything."}}}}},
 {"type":"function","function":{"name":"read_file","description":"Read a text file. Each line comes as `number: text`; the number is not part of the file.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Like demo/main.blood"},"from_line":{"type":"integer","description":"First line to read, from 1"},"lines":{"type":"integer","description":"How many lines, up to 2000"}},"required":["path"]}}},
 {"type":"function","function":{"name":"search","description":"Find a plain text in the files, ignoring case. Gives `file:line: text`.","parameters":{"type":"object","properties":{"text":{"type":"string"},"path":{"type":"string","description":"File or folder to search in. Leave it out for everything."}},"required":["text"]}}},
@@ -37,7 +48,6 @@ pub fn tool_specs() -> str {
 {"type":"function","function":{"name":"skill","description":"Read the instructions of a skill before doing the kind of work it covers.","parameters":{"type":"object","properties":{"name":{"type":"string"},"file":{"type":"string","description":"Another file of the skill that its instructions mention, like references/language.md"}},"required":["name"]}}},
 {"type":"function","function":{"name":"privacy_scan","description":"Look for keys and personal data in a project. The values found are never shown.","parameters":{"type":"object","properties":{"project":{"type":"string"}},"required":["project"]}}}
 ]"#
-}
 
 /// Runs a tool for the model. Whatever `args` holds, a mistake comes back as text it can act on.
 pub fn run_tool(mut desk: Desk, name: str, args: str) -> ToolResult
@@ -61,6 +71,10 @@ pub fn run_tool(mut desk: Desk, name: str, args: str) -> ToolResult
 
 priv fn dispatch(mut desk: Desk, name: str, a: Args) -> ToolResult
     needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, Declined, Stopped } {
+    if desk.plan {
+        let command = if name == "blood" { a.text("command")? } else { "check" }
+        if !PLAN_TOOLS.any({ t => t == name }) || (command != "check" && command != "lint") { fail Refused { why: PLANNING } }
+    }
     if name == "list_files" { return list_files(desk, a.opt_text("path")?.unwrap_or(""))? }
     if name == "read_file" {
         return read_file(desk, a.text("path")?, a.opt_number("from_line")?, a.opt_number("lines")?)?
@@ -79,6 +93,8 @@ priv fn dispatch(mut desk: Desk, name: str, a: Args) -> ToolResult
 }
 
 // Arguments
+
+priv const PLANNING: str = "this is Plan mode: nothing can be changed or run. Put it in the plan; the user switches to Build mode to carry it out"
 
 priv struct Args { raw: str }
 
@@ -148,6 +164,8 @@ priv fn show_diff(name: str, before: Option<str>, after: str) needs { Front } {
 /// Asks the user unless they already said yes for the session. `what` completes "refused: ".
 priv fn permit(mut desk: Desk, need: Consent, title: str, detail: str, what: str) -> ()
     needs { Front } fails { Declined, Stopped } {
+    // Nothing that needs a permission belongs in Plan mode, not even with one for the session.
+    if desk.plan { fail Declined { what: what.clone() } }
     if need == Consent.Edits && desk.edits_ok { return }
     if need == Consent.Runs && desk.runs_ok { return }
     if need == Consent.Deletes && desk.deletes_ok { return }

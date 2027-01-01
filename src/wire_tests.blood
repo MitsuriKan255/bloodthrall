@@ -2,6 +2,8 @@ namespace bloodthrall
 
 priv const TALK: str = r#"{"model":"claude-opus-5-6","messages":[{"role":"system","content":"Be good"},{"role":"user","content":"hi"},{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a\"}"}},{"id":"t2","type":"function","function":{"name":"search","arguments":"{}"}}]},{"role":"tool","tool_call_id":"t1","content":"text"},{"role":"tool","tool_call_id":"t2","content":"Error: no"},{"role":"user","content":"go on"}],"reasoning_effort":"low","tools":[]}"#
 
+priv fn talk(plan: bool = false) -> str { TALK.replace("\"tools\":[]", "\"tools\":${tool_specs(plan)}") }
+
 priv fn streamed(events: [str], s: Server) -> Reply fails { Failure } {
     let r = Reply {}
     for e in events { let _ = r.take(e, s)? }
@@ -10,19 +12,20 @@ priv fn streamed(events: [str], s: Server) -> Reply fails { Failure } {
 }
 
 test "a request for Anthropic" {
-    let out = to_anthropic(TALK)?
+    let out = to_anthropic(talk())?
     assert std.json.Value.parse(out)?.is_object()
     assert out.contains(r#""messages":[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read_file","input":{"path":"a"}},{"type":"tool_use","id":"t2","name":"search","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"text"},{"type":"tool_result","tool_use_id":"t2","content":"Error: no","is_error":true},{"type":"text","text":"go on"}]}]}"#)
     assert out.contains(r#""system":[{"type":"text","text":"Be good","cache_control":{"type":"ephemeral"}}]"#)
     assert out.contains(r#""output_config":{"effort":"low"}"#) && out.contains(r#""thinking":{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}"#)
     assert out.contains(r#"{"name":"list_files","description":"#) && out.contains("\"input_schema\":{") && !out.contains("tool_choice") && !out.contains("reasoning_effort")
+    assert out.contains("\"write_file\"") && !to_anthropic(talk(true))?.contains("\"write_file\"") && !to_responses(talk(true))?.contains("\"write_file\"")
     // The summary may not use tools, and older models do not know adaptive thinking.
     let old = to_anthropic(r#"{"model":"claude-haiku-4-5","messages":[{"role":"user","content":"hi"}]}"#)?
     assert old.contains(r#""tool_choice":{"type":"none"}"#) && old.contains(r#""max_tokens":32000"#) && !old.contains("adaptive") && !old.contains("output_config")
 }
 
 test "a request for OpenAI" {
-    let out = to_responses(TALK)?
+    let out = to_responses(talk())?
     assert std.json.Value.parse(out)?.is_object()
     assert out.contains(r#""input":[{"role":"user","content":"hi"},{"type":"function_call","call_id":"t1","name":"read_file","arguments":"{\"path\":\"a\"}"},{"type":"function_call","call_id":"t2","name":"search","arguments":"{}"},{"type":"function_call_output","call_id":"t1","output":"text"},{"type":"function_call_output","call_id":"t2","output":"Error: no"},{"role":"user","content":"go on"}]}"#)
     assert out.contains(r#""store":false,"instructions":"Be good","reasoning":{"effort":"low"}"#) && out.contains(r#"{"type":"function","name":"list_files","#) && !out.contains("tool_choice")

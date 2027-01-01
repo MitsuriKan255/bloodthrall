@@ -87,7 +87,7 @@ pub fn encode_msg(m: Msg, id: u64 = 0) -> str {
         .Text { text } => "{\"is\":\"text\",\"text\":${quote(clean(text))}}",
         .Add { entry } => "{\"is\":\"add\",${entry_fields(entry)}}",
         .Ask { ask } => "{\"is\":\"ask\",\"id\":${id},\"title\":${quote(reveal(ask.title))},\"detail\":${quote(reveal(ask.detail).trim_end())},\"session\":${ask.session}}",
-        .Status { status } => "{\"is\":\"status\",\"id\":${quote(status.id)},\"title\":${quote(one_line(status.title))},\"model\":${quote(one_line(status.model))},\"effort\":${quote(status.effort)},\"project\":${quote(one_line(status.project))},\"cost\":${std.json.encode(status.cost)},\"priced\":${status.priced},\"learn\":${status.learn},\"blood\":${quote(one_line(status.blood))},\"tokens\":${status.tokens},\"edits_ok\":${status.edits_ok},\"runs_ok\":${status.runs_ok},\"deletes_ok\":${status.deletes_ok}}",
+        .Status { status } => "{\"is\":\"status\",\"id\":${quote(status.id)},\"title\":${quote(one_line(status.title))},\"model\":${quote(one_line(status.model))},\"effort\":${quote(status.effort)},\"project\":${quote(one_line(status.project))},\"cost\":${std.json.encode(status.cost)},\"priced\":${status.priced},\"learn\":${status.learn},\"plan\":${status.plan},\"blood\":${quote(one_line(status.blood))},\"tokens\":${status.tokens},\"edits_ok\":${status.edits_ok},\"runs_ok\":${status.runs_ok},\"deletes_ok\":${status.deletes_ok}}",
         .Replace { entries } => {
             let list = ["{${entry_fields(e)}}" for e in entries]
             "{\"is\":\"replace\",\"entries\":[${std.text.join(list, ",")}]}"

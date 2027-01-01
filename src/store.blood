@@ -15,6 +15,8 @@ pub struct Session {
     pub effort: str = "",
     pub context: u64,
     pub project: str = "",
+    /// Plan mode: the model only looks, and nothing changes.
+    pub plan: bool = false,
     pub cost: f64 = 0.0,
     pub tokens: u64 = 0,
     /// Every message after the system prompt, as the JSON objects sent to the model.
@@ -116,7 +118,7 @@ pub fn Session.new(c: Choice) -> Session needs { std.sys.Clock } {
 priv fn head(s: Session) -> str {
     let cost = ""
     std.text.push_f64(mut cost, s.cost, 6)
-    "{\"id\":${std.json.encode(s.id)},\"title\":${std.json.encode(s.title)},\"api\":${std.json.encode(s.api)},\"model\":${std.json.encode(s.model)},\"effort\":${std.json.encode(s.effort)},\"context\":${s.context},\"project\":${std.json.encode(s.project)},\"cost\":${cost},\"tokens\":${s.tokens}}"
+    "{\"id\":${std.json.encode(s.id)},\"title\":${std.json.encode(s.title)},\"api\":${std.json.encode(s.api)},\"model\":${std.json.encode(s.model)},\"effort\":${std.json.encode(s.effort)},\"context\":${s.context},\"project\":${std.json.encode(s.project)},\"plan\":${s.plan},\"cost\":${cost},\"tokens\":${s.tokens}}"
 }
 
 /// The file of a conversation.
@@ -167,6 +169,7 @@ priv fn read_head(line: [u8]) -> Session fails { std.json.Bad } {
         effort: known_effort(c.str_or("effort", "")?),
         context: c.u64_or("context", 1_000_000)?,
         project: c.str_or("project", "")?,
+        plan: c.bool_or("plan", false)?,
         cost: c.f64_or("cost", 0.0)?,
         tokens: c.u64_or("tokens", 0)?,
     }

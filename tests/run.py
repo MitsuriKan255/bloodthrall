@@ -986,6 +986,63 @@ optional_skills.script = [{"calls": [
 ]}, {"text": "Ready."}, {"text": "Again."}]
 
 
+def plan_mode(c):
+    """A model that tries everything in Plan, with everything allowed: nothing changes until the user goes to Build."""
+    c.project(MAIN)
+    before = {f: c.read("greeter/" + f) for f in ("main.blood", "package.blood")}
+    t = c.open_app("--allow=files,run,delete")
+    assert t.wait("status")["plan"] is False
+    t.wait("done")
+    t.send("send", text="/plan add a goodbye")
+    t.wait("done", 60)
+    last = [m for m in t.messages if m["is"] == "status"][-1]
+    assert last["plan"] and last["title"] == "add a goodbye", last
+    bodies = c.bodies()
+    names = [f["function"]["name"] for f in bodies[0]["tools"]]
+    assert names == ["list_files", "read_file", "search", "blood", "blood_docs", "skill", "privacy_scan"], names
+    results = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"]
+    assert len(results) == len(plan_mode.script[0]["calls"])
+    for r, a in zip(results, plan_mode.script[0]["calls"]):
+        assert r.startswith("Error") == (a["args"].get("command") != "check"), "%s: %s" % (a, r[:200])
+    assert not [m for m in t.messages if m["is"] == "ask"], t.text()
+    assert {f: c.read("greeter/" + f) for f in os.listdir(c.work + "/greeter") if f.endswith(".blood")} == before
+    assert sorted(os.listdir(c.work)) == ["greeter"]
+    chat = last["id"]
+    t.send("send", text="/new")
+    t.wait("done")
+    assert [m for m in t.messages if m["is"] == "status"][-1]["plan"] is False
+    t.send("send", text="/resume " + chat)
+    t.wait("done")
+    assert [m for m in t.messages if m["is"] == "status"][-1]["plan"] is True
+    t.send("send", text="/build Build the plan above.")
+    t.wait("done", 90)
+    assert "write_file" in [f["function"]["name"] for f in c.bodies()[-1]["tools"]]
+    assert c.read("greeter/greeter_tests.blood") == TESTS
+    assert t.close() == 0
+
+    t = c.open()
+    t.wait("  Build · ")
+    t.send("half a word\t")
+    t.wait("  Plan · ")
+    assert "half a word" in t.text()
+    t.send("\t")
+    t.wait("  Build · ")
+
+
+plan_mode.script = [{"calls": [
+    call("blood", command="check", project="greeter"),
+    call("write_file", path="greeter/evil.blood", content="namespace greeter\n"),
+    call("edit_file", path="greeter/main.blood", old="Hello", new="Bye"),
+    call("delete_file", path="greeter/main.blood"),
+    call("new_project", name="other"),
+    call("add_package", project="greeter", name="csv"),
+    call("blood", command="test", project="greeter"),
+    call("blood", command="build", project="greeter"),
+    call("blood", command="run", project="greeter"),
+]}, {"text": "The plan: say goodbye."},
+    {"calls": [call("write_file", path="greeter/greeter_tests.blood", content=TESTS)]}, {"text": "Done."}]
+
+
 def write_a():
     return {"calls": [call("write_file", path="greeter/a.blood", content="namespace greeter\n")]}
 
@@ -1405,7 +1462,7 @@ anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "S
 
 
 CASES = [first_run, install, install_desktop, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
-         app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, app_stops_everything, app_goes_away, app_launcher]
+         app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, plan_mode, app_stops_everything, app_goes_away, app_launcher]
 
 
 def run(case):

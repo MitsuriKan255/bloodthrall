@@ -83,6 +83,8 @@ pub struct Status {
     pub priced: bool = true,
     /// Learning mode is on.
     pub learn: bool = false,
+    /// Plan mode: nothing can be changed or run.
+    pub plan: bool = false,
     /// Installed version of Blood.
     pub blood: str = "",
     /// Tokens the last request took.
@@ -228,4 +230,6 @@ pub struct Desk {
     pub undo: Vec<Saved> = [],
     /// Learning mode: explain the code to somebody who is learning Blood.
     pub learn: bool = false,
+    /// Plan mode, as in `Session.plan`. No permission goes over it.
+    pub plan: bool = false,
 }
