@@ -10,12 +10,14 @@ platform=linux/${${name#linux-}/x86_64/amd64}
 [[ -d $from/bloodthrall-desktop ]] || { print -u2 "Run scripts/release.sh linux first."; exit 1 }
 docker build -q --platform $platform --build-arg BASE=bloodthrall-release:$name -t bloodthrall-tests:$name -f desktop/tests/linux.Dockerfile desktop/tests >/dev/null
 # The sandbox of Bloodthrall needs to make namespaces, which Docker does not allow by itself.
-options=(--rm -i --network none --platform $platform --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
-options+=(-v $from/bloodthrall-desktop:/ready/bloodthrall-desktop:ro)
-[[ -z $shots ]] || { mkdir -p $shots; options+=(-v ${shots:A}:/shots -e SHOTS=/shots) }
+flags=(--rm -i --network none --platform $platform --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+flags+=(-v $from/bloodthrall-desktop:/ready/bloodthrall-desktop:ro)
+[[ -z $shots ]] || { mkdir -p $shots; flags+=(-v ${shots:A}:/shots -e SHOTS=/shots) }
 git ls-files -co --exclude-standard -z | xargs -0 tar --no-xattrs --no-mac-metadata -cf - \
-  | docker run $options bloodthrall-tests:$name bash -euc '
+  | docker run $flags bloodthrall-tests:$name bash -euc '
     mkdir /build/src && tar -xf - -C /build/src && cd /build/src
     cp -R /ready/bloodthrall-desktop /build/
     cp /build/bloodthrall-desktop/Resources/bloodthrall/bloodthrall .
+    # Here the numbers of the processes start from 1, as inside the sandbox, and one case needs to tell them apart.
+    for _ in $(seq 300); do /bin/true; done
     python3 tests/run.py && sh desktop/tests/screen.sh python3 desktop/tests/window.py /build/bloodthrall-desktop/bin/Bloodthrall'

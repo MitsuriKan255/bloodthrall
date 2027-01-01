@@ -237,10 +237,13 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
     letters = "System"
     coding = ""
     let opened = false
+    let broken = false
     while r.next(mut s, { s, mut sh =>
         sh.window_with(ui.app.MAIN, "Bloodthrall", ui.app.WindowSpec { theme: if is_dark(s.prefs.seeds.ground) { .Dark } else { .Light }, kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 820.0 }, min: .Some(ui.Size { w: 900.0, h: 560.0 }), toolbar: .Unified { sidebar_w: 248.0 } } })
         sh.on_change { i => Msg.Info { focused: i.focused } }
     }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut _c => { if act(mut s, move m) { s.to_end = true } } }) {
+        // Without a screen or Vulkan there is no window, and the library would try for ever.
+        if LINUX && r.has_open_error(ui.app.MAIN) { broken = true; break }
         let changed = false
         s.now_ns = r.now_ns()
         if tick(mut s) { changed = true }
@@ -391,7 +394,6 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
     }
 
     // There is no window to say it in.
-    let broken = LINUX && r.has_open_error(ui.app.MAIN)
     if broken { if start_program(bin, ["desktop", "broken"]) is .Some(child) { child.close_stdin(); let _ = try child.close_exit() } }
     // A notification that nobody pressed must not keep this program open.
     for h in move helpers { let Helper { wish: _, run } = move h; run.child.abort() }

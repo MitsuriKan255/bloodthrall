@@ -89,7 +89,10 @@ fn hear_desktop(mut s: State, mut helpers: Vec<Helper>) -> bool needs { std.sys.
 /// What the desktop answered to an order.
 fn answered(mut s: State, wish: Wish, ok: bool, said: str) {
     let text = said.trim()
-    if !ok { if text.len() > 0 { s.told = text; s.told_ok = false }; return }
+    if !ok {
+        if text.len() > 0 { s.told = if wish is .Notify { .. } { "The notification could not be shown. $text" } else { text }; s.told_ok = false }
+        return
+    }
     match wish {
         .PickFolder => if text.starts_with("/") { let _ = act(mut s, .Folder { path: text }) },
         // It answers only when it was pressed.

@@ -6,7 +6,7 @@
 It moves the window with the orders of `src/drive.blood`. It needs a screen: on Linux, `linux.sh`
 next to this file makes one in a container.
 """
-import glob, json, os, shlex, subprocess, sys, time, zlib
+import json, os, subprocess, sys, threading, time, zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE + "/../../tests")
@@ -19,6 +19,43 @@ SHOTS = os.environ.get("SHOTS")
 UP = 28 if run.LINUX else 0
 # The desktop, which on macOS needs no names.
 DESKTOP = {k: os.environ[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS") if run.LINUX and k in os.environ}
+
+
+def screen(path):
+    """What the screen of `screen.sh` shows: the window in `path`, and everything, with the title bar, in `screen.png`."""
+    with open(os.environ["SCREEN"] + "/Xvfb_screen0", "rb") as f:
+        data = f.read()
+    head = [int.from_bytes(data[i * 4:i * 4 + 4], "big") for i in range(25)]
+    wide, high, step, pixels = head[4], head[5], head[12], data[head[0] + head[19] * 12:]
+    # The place is asked to the mouse, because `getwindowgeometry` counts the title bar twice.
+    found = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "Bloodthrall", "getwindowgeometry", "--shell", "mousemove", "--window", "%1", "0", "0", "getmouselocation", "--shell", "mousemove", "restore"], capture_output=True, text=True).stdout
+    at = dict(l.split("=") for l in found.split())
+    x, y, w, h = (int(at[k]) for k in ("X", "Y", "WIDTH", "HEIGHT"))
+    for name, (x, y, w, h) in ((path, (x, y, w, h)), (os.path.dirname(path) + "/screen.png", (0, 0, wide, high))):
+        rows = bytearray()
+        for n in range(y, y + h):
+            row = bytearray(pixels[n * step + x * 4:n * step + (x + w) * 4])
+            row[0::4], row[2::4], row[3::4] = row[2::4], row[0::4], b"\xff" * w
+            rows += b"\0" + row
+        with open(name, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+            for kind, body in ((b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + b"\x08\x06\0\0\0"), (b"IDAT", zlib.compress(rows)), (b"IEND", b"")):
+                f.write(len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big"))
+
+
+def listen(p):
+    for line in p.stdout:
+        p.said.append(line)
+        if line.startswith("drive: shot "):
+            screen(line.split(" ", 2)[2].strip())
+
+
+def finish(p, timeout):
+    p.wait(timeout=timeout)
+    p.listener.join()
+    out = "".join(p.said)
+    assert p.returncode == 0 and "gave up" not in out, out
+    return out
 
 
 def window(c, launcher, orders, home=None, prefs=None, wait=True):
@@ -36,11 +73,9 @@ def window(c, launcher, orders, home=None, prefs=None, wait=True):
     if launcher:
         env["BLOODTHRALL_BIN"] = launcher
     p = subprocess.Popen([WINDOW], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if not wait:
-        return p
-    out, _ = p.communicate(timeout=60)
-    assert p.returncode == 0 and "gave up" not in out, out
-    return out
+    p.said, p.listener = [], threading.Thread(target=listen, args=(p,))
+    p.listener.start()
+    return finish(p, 60) if wait else p
 
 
 LAUNCHER = """#!%s
@@ -239,8 +274,7 @@ def packaged(c):
     for l in subprocess.run(["ps", "-axo", "rss=,command="], capture_output=True, text=True).stdout.splitlines():
         if WINDOW in l or "/bloodthrall --app" in l:
             print("     %.0f MB  %s" % (int(l.split()[0]) / 1024, l.split(None, 1)[1][:60]))
-    out, _ = p.communicate(timeout=40)
-    assert p.returncode == 0 and "gave up" not in out, out
+    finish(p, 40)
     with open(c.log) as f:
         asked = [json.loads(l) for l in f]
     assert asked and all(a["model"] == "gemma:latest" for a in asked), [a["model"] for a in asked]
@@ -249,7 +283,88 @@ def packaged(c):
 
 packaged.plain = True
 
-CASES = [builds_a_program, denies, permissions, two_providers, first_steps, packaged]
+
+def a_linux_desktop(c):
+    """Only on Linux: the real keyboard, mouse and clipboard, the window to choose a folder, and what happens without a screen or Vulkan."""
+    if not run.LINUX:
+        return print("     not Linux: skipped")
+
+    def x(*args, **more):
+        return subprocess.run(args, capture_output=True, text=True, timeout=20, **more)
+
+    def until(what, seconds=15):
+        for _ in range(seconds * 5):
+            if what():
+                return
+            time.sleep(0.2)
+        screen((SHOTS or c.dir) + "/linux-failed.png")
+        raise AssertionError("it did not happen")
+
+    def find(*how):
+        return x("xdotool", "search", "--onlyvisible", *how).stdout.split()
+
+    launcher = engine(c)
+    with open(launcher) as f:
+        text = f.read()
+    asked = c.dir + "/folder-asked"
+    # The folder goes to the real script of Linux. What it answers is only noted down.
+    text = text.replace('elif args[0] == "provider":', 'elif args[0] == "desktop":\n    os.execv(%r, sys.argv[1:])\nelif args[0] == "folder":\n    open(%r, "w").write(id)\nelif args[0] == "provider":' % (os.path.realpath(HERE + "/../../share/desktop-linux"), asked), 1)
+    with open(launcher, "w") as f:
+        f.write(text)
+    p = window(c, launcher, ["wait 600"], wait=False)
+    try:
+        until(lambda: find("--class", "Bloodthrall"))
+        win = find("--class", "Bloodthrall")[-1]
+        time.sleep(3)
+        x("xdotool", "windowfocus", "--sync", win, "type", "--delay", "40", "what is it")
+        x("xdotool", "key", "Return")
+        until(lambda: os.path.exists(c.log) and c.bodies())
+        assert "what is it" in json.dumps(c.bodies()[0])
+        time.sleep(1.5)
+        screen((SHOTS or c.dir) + "/linux-1.png")
+        x("xdotool", "mousemove", "--window", win, "440", "158", "click", "1")
+        time.sleep(0.8)
+        copied = x("xclip", "-selection", "clipboard", "-t", "UTF8_STRING", "-o").stdout
+        assert copied.strip() == "It is a señal.", repr(copied)
+        x("xdotool", "mousemove", "--window", win, "560", "734", "click", "1", "key", "ctrl+v")
+        time.sleep(0.5)
+        x("xdotool", "key", "Return")
+        until(lambda: len(c.bodies()) == 2)
+        assert "It is a señal." in str(c.bodies()[1]["messages"][-1]["content"]), c.bodies()[1]
+        time.sleep(1)
+        x("xdotool", "key", "ctrl+comma")
+        time.sleep(0.6)
+        x("xdotool", "mousemove", "--window", win, "1048", "295", "click", "1")
+        until(lambda: find("--name", "Work folder"))
+        time.sleep(1)
+        screen((SHOTS or c.dir) + "/linux-2.png")
+        # Its button to accept, in the corner. It starts in the home folder.
+        box = find("--name", "Work folder")[-1]
+        size = dict(l.split("=") for l in x("xdotool", "getwindowgeometry", "--shell", box).stdout.split())
+        x("xdotool", "mousemove", "--window", box, str(int(size["WIDTH"]) - 40), str(int(size["HEIGHT"]) - 32), "click", "1")
+        until(lambda: os.path.exists(asked))
+        time.sleep(0.2)
+        with open(asked) as f:
+            chosen = f.read()
+        assert chosen.rstrip("/") == c.dir + "/home", chosen
+        x("xdotool", "windowfocus", "--sync", win, "key", "ctrl+q")
+        finish(p, 10)
+    finally:
+        p.kill()
+    assert not alive(c), alive(c)
+    env = {"HOME": c.dir + "/home", "PATH": c.dir, "BLOODTHRALL_BIN": launcher}
+    for name, more in (("no screen", {}), ("no Vulkan", {**DESKTOP, "VK_DRIVER_FILES": "/nowhere", "VK_ICD_FILENAMES": "/nowhere"})):
+        with open(launcher, "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> %s/said\n' % c.dir)
+        r = x(WINDOW, env={**env, **more})
+        with open(c.dir + "/said") as f:
+            assert r.returncode == 1 and "desktop broken" in f.read(), (name, r)
+        os.remove(c.dir + "/said")
+
+
+a_linux_desktop.script = [{"text": "It is a señal."}, {"text": "Yes."}]
+
+CASES = [builds_a_program, denies, permissions, two_providers, first_steps, packaged, a_linux_desktop]
 if __name__ == "__main__":
     wanted = sys.argv[2:]
     bad = 0

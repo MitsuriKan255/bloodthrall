@@ -1,10 +1,13 @@
 # Where `release.sh` builds Bloodthrall for Linux. Nothing of it goes into the release but the programs.
 FROM ubuntu:24.04
-ARG TARGETARCH
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git clang >/dev/null
+ENV HOME=/build
+WORKDIR /build
+RUN curl --proto '=https' -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
 # For the window: its library needs clang 19, and wgpu-native to draw with Vulkan.
 RUN apt-get install -y -qq --no-install-recommends clang-19 unzip pkg-config \
   libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev >/dev/null
+ARG TARGETARCH
 RUN set -eu; cd /tmp; \
   case $TARGETARCH in \
     arm64) name=aarch64 sum=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;; \
@@ -16,6 +19,3 @@ RUN set -eu; cd /tmp; \
   cp -R wgpu/include/* /usr/local/include/; \
   cp wgpu/lib/libwgpu_native.a /usr/local/lib/; \
   rm -r wgpu wgpu.zip
-ENV HOME=/build
-WORKDIR /build
-RUN curl --proto '=https' -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30

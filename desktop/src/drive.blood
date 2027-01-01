@@ -33,7 +33,12 @@ fn Drive.step(mut d: Drive, mut r: ui.app.Runner<ui.app.Main, Msg>, s: State) ->
         "asks" => if !asks { return false },
         "wait" => d.until = now + number(rest).to_u64() * 1_000_000,
         "quit" => r.request_quit(),
-        "shot" => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.screenshot(rest) } } },
+        "shot" => {
+            let done = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => { done = w.screenshot(rest) } }
+            // On Linux the library cannot, and whoever drives takes it from the screen.
+            if !done { std.sys.Stdio.eprintln("drive: shot $rest"); d.until = now + 1_000_000_000 }
+        },
         "type" => { let _ = r.with_window(ui.app.MAIN) { mut w => for c in rest.chars() { let n: u32 = c; let _ = w.post_event(ui.engine.EV_TEXT, 0, n.to_i32(), n.to_i32()) } } },
         "size" => { let _ = r.with_window(ui.app.MAIN) { mut w =>
             w.set_logical_size(number(words[0]).to_u32(), number(words[1]).to_u32())
