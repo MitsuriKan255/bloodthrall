@@ -120,7 +120,9 @@ pause?.addEventListener("click", () => {
   pause.textContent = paused ? "Let it drip" : "Pause the drip";
 });
 
-for (const b of document.querySelectorAll("[data-copy]")) b.addEventListener("click", async () => {
+const copies = document.querySelectorAll("[data-copy]");
+for (const b of copies) b.hidden = false;
+for (const b of copies) b.addEventListener("click", async () => {
   const command = b.closest(".prompt").querySelector("code"), said = document.getElementById("said");
   try {
     await navigator.clipboard.writeText(command.textContent);
