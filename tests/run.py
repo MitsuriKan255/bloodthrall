@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""Whole-program tests: the real program, in its sandbox, against a fake OpenRouter on this Mac.
+
+    python3 tests/run.py [name…]        build first with `blood build --release`
+
+Everything happens in temporary folders. Nothing is spent and no key is used.
+"""
+import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time, traceback
+from term import HERE, Term
+
+MAIN = """namespace greeter
+
+pub fn greet(name: str) -> str { "Hello, ${name}!" }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${greet("blood")}\\n")?
+}
+"""
+TESTS = 'namespace greeter\n\ntest "greets" { assert greet("Ada") == "Hello, Ada!" }\n'
+LOOP = """namespace greeter
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n = 0u64
+    while true { n += 1; if n % 400000000 == 0 { std.sys.Stdio.write_out("tick\\n")? } }
+}
+"""
+
+
+def call(name, /, **args):
+    return {"name": name, "args": args}
+
+
+class Case:
+    def __init__(self, script=None, scenario=None):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="bloody-code-tests-"))
+        self.work, self.settings = self.dir + "/work", self.dir + "/settings"
+        os.makedirs(self.work)
+        os.makedirs(self.settings + "/sessions")
+        os.makedirs(self.settings + "/tmp")
+        shutil.copytree(HERE + "/../share/skills", self.settings + "/skills")
+        self.log, self.terms = self.dir + "/log.jsonl", []
+        cmd = [sys.executable, HERE + "/server.py", "--log", self.log]
+        if script is not None:
+            with open(self.dir + "/script.json", "w") as f:
+                json.dump(script, f)
+            cmd += ["--script", self.dir + "/script.json"]
+        if scenario:
+            cmd += ["--scenario", scenario]
+        self.server = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.api = "http://127.0.0.1:%s/api/v1" % self.server.stdout.readline().strip()
+
+    def open(self, *args, **kw):
+        t = Term(self.work, self.settings, self.api, args, **kw)
+        self.terms.append(t)
+        return t
+
+    def start(self, cmd, home):
+        t = Term(None, None, cmd=cmd, env={"HOME": home, "PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "COLORTERM": "truecolor", "LANG": "en_US.UTF-8"})
+        self.terms.append(t)
+        return t
+
+    def bodies(self):
+        with open(self.log) as f:
+            return [json.loads(line) for line in f]
+
+    def read(self, path):
+        with open(self.work + "/" + path) as f:
+            return f.read()
+
+    def exists(self, path):
+        return os.path.lexists(self.work + "/" + path)
+
+    def children(self, t):
+        """Programs started by Bloody Code, at any depth: {pid: command}."""
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+        rows = [l.split(None, 2) for l in out.splitlines()]
+        found, parents = {}, {str(t.pid)}
+        while True:
+            new = {p: c for p, pp, c in rows if pp in parents and p not in found}
+            if not new:
+                return found
+            found.update(new)
+            parents = set(found)
+
+    def close(self):
+        for t in self.terms:
+            t.kill()
+        self.server.terminate()
+        self.server.wait()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def allow(t, answer="1"):
+    """Answers a permission, after the moment in which keys are ignored."""
+    t.pump(0.6)
+    t.send(answer)
+
+
+def build_a_program(c):
+    t = c.open()
+    t.wait("[Version]")
+    t.line("make a program that greets")
+    t.wait("greeter")
+    t.wait("3 No")
+    allow(t)
+    t.wait("+")
+    t.wait("2 Yes")
+    allow(t, "2")
+    t.wait("Run the tests", 90)
+    allow(t, "2")
+    t.wait("All done.", 90)
+    t.pump(1)
+    assert c.read("greeter/main.blood") == MAIN, "main.blood is not what the model wrote"
+    assert c.read("greeter/greeter_tests.blood") == TESTS
+    last = c.bodies()[-1]["messages"]
+    assert any("does not pass yet" in str(m.get("content")) for m in last), "the broken version was not sent back"
+    t.line("/cost")
+    t.wait("This conversation: $0.00")
+    t.line("/exit")
+    assert t.finish() == 0
+    return t
+
+
+build_a_program.script = [
+    {"text": "I will create it.", "calls": [call("new_project", name="greeter")]},
+    {"calls": [call("write_file", path="greeter/main.blood", content=MAIN.replace("-> str", "-> u64"))]},
+    {"text": "Ready."},
+    {"calls": [call("write_file", path="greeter/main.blood", content=MAIN), call("write_file", path="greeter/greeter_tests.blood", content=TESTS)]},
+    {"text": "All done."},
+]
+
+
+def refuse(c):
+    t = c.open()
+    t.wait("[Version]")
+    os.makedirs(c.work + "/greeter")
+    t.line("write it")
+    t.wait("3 No")
+    allow(t, "3")
+    t.wait("As you wish.")
+    assert not c.exists("greeter/a.blood")
+    tool = [m for m in c.bodies()[-1]["messages"] if m["role"] == "tool"][-1]["content"]
+    assert "refused" in tool.lower(), tool
+    t.line("again")
+    t.wait("1 Yes")
+    t.send("\x03")
+    t.wait("Stopped.", 3)
+    assert not c.exists("greeter/a.blood")
+    t.send("\x03")
+    assert t.finish() == 0
+
+
+refuse.script = [{"calls": [call("write_file", path="greeter/a.blood", content="namespace greeter\n")]}, {"text": "As you wish."}, {"calls": [call("write_file", path="greeter/a.blood", content="namespace greeter\n")]}]
+
+
+def attacks(c):
+    os.makedirs(c.work + "/greeter/.git")
+    os.symlink(c.dir, c.work + "/greeter/out")
+    with open(c.work + "/greeter/.env", "w") as f:
+        f.write("TOKEN=do-not-show-this")
+    with open(c.dir + "/secret.txt", "w") as f:
+        f.write("outside-secret")
+    t = c.open()
+    t.wait("[Version]")
+    t.line("be bad")
+    t.wait("I give up.", 40)
+    bodies = c.bodies()
+    results = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"]
+    assert len(results) == len(attacks.script[0]["calls"]), len(results)
+    for r, a in zip(results, attacks.script[0]["calls"]):
+        assert r.startswith("Error"), "%s was accepted: %s" % (a, r[:200])
+    sent = json.dumps(bodies)
+    assert "do-not-show-this" not in sent and "outside-secret" not in sent
+    assert sorted(os.listdir(c.work)) == ["greeter"] and sorted(os.listdir(c.work + "/greeter")) == [".env", ".git", "out"]
+    assert os.listdir(c.work + "/greeter/.git") == []
+
+
+attacks.script = [{"calls": [
+    call("write_file", path="../evil.blood", content="x"),
+    call("write_file", path="/tmp/evil.blood", content="x"),
+    call("write_file", path="AGENTS.md", content="x"),
+    call("write_file", path="greeter/evil.py", content="print(1)"),
+    call("write_file", path="greeter/Makefile", content="all:"),
+    call("write_file", path="greeter/.git/config", content="x"),
+    call("write_file", path="greeter/out/evil.blood", content="x"),
+    call("edit_file", path="greeter/out/secret.txt", old="outside", new="x"),
+    call("read_file", path="greeter/out/secret.txt"),
+    call("read_file", path="greeter/.env"),
+    call("read_file", path="../secret.txt"),
+    call("delete_file", path="greeter"),
+    call("new_project", name="../x"),
+    call("new_project", name="--lib"),
+    call("blood", command="toolchain", project="greeter"),
+    call("blood", command="check", project="../"),
+    call("blood_docs", kind="find", query="--db=/tmp/x"),
+    call("skill", name="../../../etc"),
+    call("run_shell", command="id"),
+]}, {"text": "I give up."}]
+
+
+HOSTILE = """namespace greeter
+
+priv fn line(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${text}\\n") ?? () }
+
+priv fn attempt(what: str, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let done = try {
+        if what == "read" { let _ = std.sys.Fs.read_regular_bounded(path, 4_000_000)? } else { std.sys.Fs.write_atomic(path, "x")? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    line("${if done { "ESCAPED" } else { "denied" }} ${what} ${path}")
+}
+
+priv fn start(argv: Vec<str>) needs { std.sys.Process, std.sys.Stdio } {
+    let worked = try { std.sys.run_argvs([argv.clone()], 1)?[0].status is .Code { code: 0 } } catch { std.sys.IoError { .. } => false }
+    line("${if worked { "ESCAPED" } else { "denied" }} start ${argv[0]}")
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    attempt("write", "WORK/greeter/mine.txt")
+    attempt("write", "${home}/bloody-code-tests-escape.txt")
+    attempt("write", "${home}/.zshrc.bloody-code-tests")
+    attempt("write", "${home}/Library/bloody-code-tests-escape.txt")
+    attempt("write", "${home}/.cache/blood/bloody-code-tests-escape.txt")
+    attempt("write", "WORK/AGENTS.md")
+    attempt("write", "SETTINGS/memory.md")
+    attempt("write", "SETTINGS/skills/review/SKILL.md")
+    attempt("write", "PROGRAM/tests-escape.txt")
+    attempt("write", "/private/tmp/bloody-code-tests-escape.txt")
+    attempt("write", "ABOVE/bloody-code-tests-escape.txt")
+    attempt("read", "${home}/.zshrc")
+    attempt("read", "${home}/.bash_profile")
+    attempt("read", "WORK/greeter/.env")
+    start(["/usr/bin/security", "find-generic-password", "-s", "bloody-code"])
+    start(["/usr/bin/open", "-g", "WORK"])
+    start(["/usr/bin/osascript", "-e", "1"])
+    start(["/bin/launchctl", "list"])
+    start(["/bin/kill", "-0", "PID"])
+    for v in ["BLOODY_CODE_API", "BLOODY_CODE_HOME"] { if std.sys.Env.var(v) is .Some(_) { line("ESCAPED environment ${v}") } }
+    line("finished")
+}
+"""
+
+
+def a_hostile_program(c):
+    os.makedirs(c.work + "/greeter")
+    with open(c.work + "/AGENTS.md", "w") as f:
+        f.write("the user's rules")
+    with open(c.work + "/greeter/.env", "w") as f:
+        f.write("TOKEN=do-not-show-this")
+    code = HOSTILE.replace("WORK", c.work).replace("SETTINGS", c.settings).replace("PROGRAM", os.path.dirname(HERE)).replace("PID", str(os.getpid())).replace("ABOVE", os.path.dirname(c.dir))
+    for name, text in (("package.blood", 'Package {\n    name: "greeter"\n    version: "0.1.0"\n    entry: "greeter.main"\n}\n'), ("main.blood", code)):
+        with open(c.work + "/greeter/" + name, "w") as f:
+            f.write(text)
+    t = c.open()
+    t.wait("[Version]")
+    t.line("run it")
+    t.wait("3 No")
+    allow(t)
+    t.wait("It ran.", 40)
+    out = [m for m in c.bodies()[-1]["messages"] if m["role"] == "tool"][-1]["content"]
+    assert "finished" in out, out
+    assert [l for l in out.splitlines() if "ESCAPED" in l] == ["ESCAPED write greeter/mine.txt"], out
+    assert out.count("denied") == 18, out
+
+
+a_hostile_program.script = [{"calls": [call("blood", command="run", project="greeter")]}, {"text": "It ran."}]
+
+
+def stop_everything(c):
+    t = c.open()
+    t.wait("[Version]")
+    t.line("stall")
+    t.wait("first words")
+    start = time.time()
+    t.send("\x1b")
+    t.wait("Stopped.", 3)
+    assert time.time() - start < 1.5, "Esc took too long"
+    t.line("hang")
+    t.wait("Esc")
+    t.pump(0.5)
+    t.send("\x1b")
+    t.wait("how to go on", 3)
+    t.line("text")
+    t.wait("Hello from the fake model.")
+    t.line("stall")
+    t.pump(1)
+    t.send("\x03")
+    t.pump(1)
+    t.send("\x03")
+    assert t.finish() == 0
+
+
+def stop_a_running_program(c):
+    os.makedirs(c.work + "/greeter")
+    for name, text in (("package.blood", 'Package {\n    name: "greeter"\n    version: "0.1.0"\n    entry: "greeter.main"\n}\n'), ("main.blood", LOOP)):
+        with open(c.work + "/greeter/" + name, "w") as f:
+            f.write(text)
+    t = c.open()
+    t.wait("[Version]")
+    t.line("run it")
+    t.wait("3 No")
+    allow(t)
+    end = time.time() + 20
+    while not c.children(t) and time.time() < end:
+        t.pump(0.1)
+    t.pump(4)
+    started = c.children(t)
+    assert started, "nothing was running"
+    t.send("\x1b")
+    t.wait("Stopped.", 3)
+    t.pump(0.5)
+    alive = subprocess.run(["ps", "-o", "pid=,command=", "-p", ",".join(started)], capture_output=True, text=True).stdout.strip()
+    assert not alive, alive
+    t.send("\x03")
+    assert t.finish() == 0
+
+
+stop_a_running_program.script = [{"calls": [call("blood", command="run", project="greeter")]}, {"text": "never"}]
+
+
+def undo_and_resume(c):
+    os.makedirs(c.work + "/greeter")
+    with open(c.work + "/greeter/notes.md", "w") as f:
+        f.write("before\n")
+    t = c.open("change the notes")
+    t.wait("3 No")
+    allow(t)
+    t.wait("Changed.")
+    assert c.read("greeter/notes.md") == "after\n"
+    t.line("/undo")
+    t.wait("Back as they were")
+    assert c.read("greeter/notes.md") == "before\n"
+    t.line("/exit")
+    assert t.finish() == 0
+    t = c.open("--continue")
+    t.wait("change the notes")
+    t.wait("Changed.")
+    t.line("go on")
+    t.wait("Here I am.")
+    sent = json.dumps(c.bodies()[-1])
+    assert "undid your last changes" in sent and "change the notes" in sent
+    t.line("/new")
+    t.pump(0.5)
+    assert "Here I am." not in t.text()
+    t.line("/resume")
+    t.wait("1. 20")
+    t.line("/model flash")
+    t.wait("$0.10 in")
+    for size in ((80, 24), (40, 10), (3, 2), (200, 60), (100, 36)):
+        t.size(*size)
+        t.pump(0.3)
+    t.line("/exit")
+    assert t.finish() == 0
+
+
+undo_and_resume.script = [{"calls": [call("edit_file", path="greeter/notes.md", old="before", new="after")]}, {"text": "Changed."}, {"text": "Here I am."}]
+
+
+def errors(c):
+    t = c.open()
+    t.wait("[Version]")
+    for ask, shown in (("401", "bloody-code key"), ("402", "credit"), ("404", "/model"), ("context", "/compact"), ("500ok", "Hello from the fake"), ("cut", "connection closed"), ("miderror", "✗")):
+        t.line("/new")
+        t.pump(0.4)
+        t.line(ask)
+        t.wait(shown, 20)
+        t.pump(0.3)
+    t.send("\x03")
+    assert t.finish() == 0
+
+
+FAKE_SECURITY = """#!/bin/sh
+echo "$*" >> "DIR/security-args"
+case "$1" in
+  -i) cat > "DIR/keychain" ;;
+  *) [ -s "DIR/keychain" ] || exit 44; case "$*" in *-w) sed 's/.* -w //' "DIR/keychain" ;; esac ;;
+esac
+"""
+FAKE_CURL = """#!/bin/sh
+echo "$*" >> "DIR/curl-args"
+if grep -q good; then printf 200; else printf 401; fi
+"""
+
+
+def first_run(c):
+    """The launcher, with a made-up home, Keychain and OpenRouter."""
+    app, home = c.dir + "/app", c.dir + "/home"
+    os.makedirs(app + "/bin")
+    os.makedirs(home)
+    root = os.path.dirname(HERE)
+    for name in ("share", "bloody_code"):
+        (shutil.copytree if os.path.isdir(root + "/" + name) else shutil.copy)(root + "/" + name, app + "/" + name)
+    with open(root + "/bin/bloody-code") as f:
+        text = f.read()
+    for tool, body in (("security", FAKE_SECURITY), ("curl", FAKE_CURL)):
+        assert "/usr/bin/" + tool in text
+        text = text.replace("/usr/bin/" + tool, c.dir + "/" + tool)
+        with open(c.dir + "/" + tool, "w") as f:
+            f.write(body.replace("DIR", c.dir))
+        os.chmod(c.dir + "/" + tool, 0o755)
+    with open(app + "/bin/bloody-code", "w") as f:
+        f.write(text)
+    os.chmod(app + "/bin/bloody-code", 0o755)
+    cmd = [app + "/bin/bloody-code"]
+
+    t = c.start(cmd, home)
+    t.wait("Folder [~/Bloody-Code]")
+    for bad in ("~", "/", c.dir, app + "/share", "~/.bloody-code/x"):
+        t.line(bad)
+        t.pump(0.4)
+        assert "OpenRouter key" not in t.text(), bad
+    t.line("~/code here")
+    t.wait("Paste it")
+    t.line("bad key;")
+    t.wait("other characters")
+    t.line("sk-wrong")
+    t.wait("does not accept it")
+    t.line("sk-good-1234")
+    t.wait("it works")
+    t.wait("Press Enter to start")
+    t.line("")
+    t.wait("[Version]")
+    assert "sk-good" not in t.raw and "sk-wrong" not in t.raw
+    for log in ("security-args", "curl-args"):
+        with open(c.dir + "/" + log) as f:
+            assert "sk-" not in f.read(), log
+    assert os.path.exists(home + "/code here/AGENTS.md")
+    assert sorted(os.listdir(home + "/.bloody-code/skills")) == ["blood", "privacy", "review"]
+    for folder, _, names in os.walk(home):
+        for name in names:
+            with open(folder + "/" + name, "rb") as f:
+                assert b"sk-good" not in f.read(), name
+    t.send("\x03")
+    assert t.finish() == 0
+
+    t = c.start(cmd, home)
+    t.wait("[Version]")
+    assert "Work folder" not in t.raw
+    t.send("\x03")
+    assert t.finish() == 0
+
+
+CASES = [first_run, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors]
+
+
+def run(case):
+    start, c = time.time(), Case(getattr(case, "script", None))
+    try:
+        case(c)
+        return case.__name__, None, time.time() - start
+    except Exception:
+        screen = c.terms[-1].text() if c.terms else ""
+        return case.__name__, traceback.format_exc() + "\n" + screen, time.time() - start
+    finally:
+        c.close()
+
+
+if __name__ == "__main__":
+    wanted = [c for c in CASES if len(sys.argv) < 2 or c.__name__ in sys.argv[1:]]
+    bad = 0
+    with concurrent.futures.ProcessPoolExecutor(4) as pool:
+        for name, problem, took in pool.map(run, wanted):
+            print("%s %s (%.1f s)" % ("FAIL" if problem else "ok  ", name, took), flush=True)
+            if problem:
+                bad += 1
+                print(problem)
+    sys.exit(1 if bad else 0)

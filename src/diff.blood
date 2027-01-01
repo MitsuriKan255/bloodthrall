@@ -1,0 +1,184 @@
+/// Line differences between two versions of a file, in the format of `Kind.Diff`.
+namespace bloody_code
+
+@derive(Copy, std.Eq)
+priv enum Op { Keep, Drop, Add }
+
+/// One line of the difference: `at` counts in the old file, or in the new one for `Add`.
+@derive(Copy)
+priv struct Edit { op: Op, at: u64 }
+
+priv const DIFF_CONTEXT: u64 = 3
+/// Past this many changed lines the search stops: its table would pass a million cells.
+priv const DIFF_MAX_EDITS: i64 = 990
+
+/// The first line is `path`; then every line starts with ` `, `-` or `+`, and ` ⋯` stands for
+/// unchanged lines left out. `␍` shows a Windows line end, which would be invisible.
+pub fn diff_text(path: str, before: Option<str>, after: str) -> str {
+    let old = match before { .Some(t) => t.clone(), .None => "" }
+    let a = lines_with_ends(old)
+    let b = lines_with_ends(after)
+    let edits = diff_edits(a, b)
+    let out = path.clone()
+    let keep = near_changes(edits)
+    let gap = false
+    for i in 0..edits.len() {
+        if !keep[i] {
+            if !gap { out.push("\n ⋯") }
+            gap = true
+            continue
+        }
+        gap = false
+        let e = edits[i]
+        match e.op {
+            .Keep => push_line(mut out, "\n ", a[e.at]),
+            .Drop => push_line(mut out, "\n-", a[e.at]),
+            .Add => push_line(mut out, "\n+", b[e.at]),
+        }
+    }
+    out
+}
+
+/// How many lines a difference adds and removes.
+pub fn diff_size(diff: str) -> (u64, u64) {
+    let added: u64 = 0
+    let removed: u64 = 0
+    let first = true
+    for line in diff.split_views("\n") {
+        if !first && line.starts_with("+") { added += 1 }
+        if !first && line.starts_with("-") { removed += 1 }
+        first = false
+    }
+    (added, removed)
+}
+
+priv fn push_line(mut out: str, mark: str, line: str) {
+    out.push(mark)
+    let end = line.len
+    let whole = line.ends_with("\n")
+    if whole { end -= 1 }
+    let windows = end > 0 && line.byte(end - 1) == '\r'
+    if windows { end -= 1 }
+    out.push(line[0..end])
+    if windows { out.push("␍") }
+    if !whole { out.push("\n (no newline at the end of the file)") }
+}
+
+/// The lines of `s`, each with its `\n`; only the last one may lack it.
+priv fn lines_with_ends(s: str) -> Vec<view str> {
+    let out: Vec<view str> = Vec.new()
+    let from: u64 = 0
+    while from < s.len {
+        let at = s.find_byte_in(from, s.len, '\n')
+        let end = if at < s.len { at + 1 } else { s.len }
+        let line: view str = s[from..end]
+        out.push(line)
+        from = end
+    }
+    out
+}
+
+/// Which edits are shown: the changes and the lines around them.
+priv fn near_changes(edits: Vec<Edit>) -> Vec<bool> {
+    let keep: Vec<bool> = Vec.new()
+    let since = DIFF_CONTEXT
+    for e in edits {
+        since = if e.op == Op.Keep { since + 1 } else { 0 }
+        keep.push(since <= DIFF_CONTEXT)
+    }
+    let ahead = DIFF_CONTEXT
+    let i = edits.len()
+    while i > 0 {
+        i -= 1
+        ahead = if edits[i].op == Op.Keep { ahead + 1 } else { 0 }
+        if ahead <= DIFF_CONTEXT { keep[i] = true }
+    }
+    keep
+}
+
+/// The shortest way from `a` to `b` (Myers), after setting aside what both start and end with.
+priv fn diff_edits(a: Vec<view str>, b: Vec<view str>) -> Vec<Edit> {
+    let small = std.num.min(a.len(), b.len())
+    let head: u64 = 0
+    while head < small && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < small - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+
+    let out: Vec<Edit> = Vec.new()
+    for i in 0..head { out.push(Edit { op: .Keep, at: i }) }
+    push_middle(mut out, a, b, head, a.len() - tail, b.len() - tail)
+    for i in (a.len() - tail)..a.len() { out.push(Edit { op: .Keep, at: i }) }
+    out
+}
+
+priv fn push_middle(mut out: Vec<Edit>, a: Vec<view str>, b: Vec<view str>, head: u64, a_end: u64, b_end: u64) {
+    let n = (a_end - head).to_i64()
+    let m = (b_end - head).to_i64()
+    let most = std.num.min(n + m, DIFF_MAX_EDITS)
+    // `best` holds, for each diagonal k = x - y, the furthest x reached. Index k + zero.
+    let zero = most + 1
+    let best: Vec<i64> = Vec.new()
+    for _ in 0..(2 * most + 3) { best.push(0i64) }
+    // Before round d, diagonals -d-1 ..= d+1 are copied here; they start at d * d + 2 * d.
+    let trace: Vec<i64> = Vec.new()
+    let last: i64 = -1
+    let d: i64 = 0
+    while d <= most && last < 0 {
+        for k in (-d - 1)..(d + 2) {
+            trace.push(best[(k + zero).to_u64()])
+        }
+        let k = -d
+        while k <= d {
+            let below = best[(k - 1 + zero).to_u64()]
+            let above = best[(k + 1 + zero).to_u64()]
+            let down = k == -d || (k != d && below < above)
+            let x = if down { above } else { below + 1 }
+            while x < n && x - k < m && a[head + x.to_u64()] == b[head + (x - k).to_u64()] { x += 1 }
+            best[(k + zero).to_u64()] = x
+            if x >= n && x - k >= m {
+                last = d
+                break
+            }
+            k += 2
+        }
+        d += 1
+    }
+    if last < 0 {
+        for i in head..a_end { out.push(Edit { op: .Drop, at: i }) }
+        for i in head..b_end { out.push(Edit { op: .Add, at: i }) }
+        return
+    }
+    let back: Vec<Edit> = Vec.new()
+    let x = n
+    let y = m
+    let round = last
+    while round >= 0 {
+        let base = round * round + 3 * round + 1
+        let k = x - y
+        let below = trace[(base + k - 1).to_u64()]
+        let above = trace[(base + k + 1).to_u64()]
+        let down = k == -round || (k != round && below < above)
+        let from_x = if down { above } else { below }
+        let from_y = from_x - (if down { k + 1 } else { k - 1 })
+        while x > from_x && y > from_y && x > 0 && y > 0 {
+            x -= 1
+            y -= 1
+            back.push(Edit { op: .Keep, at: head + x.to_u64() })
+        }
+        if round > 0 {
+            back.push(if down {
+                Edit { op: .Add, at: head + from_y.to_u64() }
+            } else {
+                Edit { op: .Drop, at: head + from_x.to_u64() }
+            })
+            x = from_x
+            y = from_y
+        }
+        round -= 1
+    }
+    let i = back.len()
+    while i > 0 {
+        i -= 1
+        out.push(back[i])
+    }
+}

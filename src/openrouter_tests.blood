@@ -1,0 +1,149 @@
+namespace bloody_code
+
+priv fn fed(chunks: [str]) -> Reply fails { std.json.Bad, ApiError } {
+    let r = Reply {}
+    for c in chunks { let _ = r.feed(c)? }
+    r.seal()
+    r
+}
+
+test "feed returns the new text and reads usage" {
+    let r = Reply {}
+    assert r.feed(r#"{"choices":[{"delta":{"role":"assistant","content":"Hi "},"finish_reason":null}],"error":null,"usage":null}"#)? == "Hi "
+    assert r.feed(r#"{"choices":[{"delta":{"content":null,"reasoning":null,"tool_calls":null}}]}"#)? == ""
+    assert r.feed(r#"{"choices":[{"delta":{"content":"there 🩸"},"finish_reason":"stop"}]}"#)? == "there 🩸"
+    assert r.feed(r#"{"choices":[],"usage":{"prompt_tokens":11,"total_tokens":18,"cost":0.5}}"#)? == ""
+    assert r.feed("[DONE]")? == ""
+    assert r.text == "Hi there 🩸"
+    assert r.finish == "stop"
+    assert r.prompt_tokens == 11u64 && r.total_tokens == 18u64 && r.cost == 0.5
+}
+
+test "a tool call in pieces, at an index that does not start at zero" {
+    let r = fed([
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"a","type":"function","function":{"name":"read","arguments":""}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"path\":"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":null,"function":{"name":null,"arguments":"\"x\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+    ])?
+    assert r.calls.len() == 1u64
+    assert r.calls[0u64].id == "a" && r.calls[0u64].name == "read"
+    assert r.calls[0u64].args == r#"{"path":"x"}"#
+}
+
+test "whole calls without index, with a repeated index, and without id" {
+    let r = fed([
+        r#"{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"id":"b","function":{"name":"list","arguments":{"n":1}}}]},"finish_reason":"tool_calls"}]}"#,
+    ])?
+    assert r.calls.len() == 2u64
+    assert r.calls[1u64].id == "b" && r.calls[1u64].args == r#"{"n":1}"#
+    let same = fed([
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"list","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
+    ])?
+    assert same.calls.len() == 2u64
+    let bare = fed([r#"{"choices":[{"delta":{"tool_calls":[{"function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#])?
+    assert bare.calls[0u64].id.starts_with("call_")
+}
+
+test "a cut stream keeps whole calls and drops the broken one" {
+    let r = fed([
+        r#"{"choices":[{"delta":{"content":"ok","tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"list","arguments":"{\"pa"}}]}}]}"#,
+    ])?
+    assert r.finish == ""
+    assert r.calls.len() == 1u64 && r.calls[0u64].id == "a"
+}
+
+test "an error in the middle of the stream" {
+    let r = Reply {}
+    let text = try {
+        let _ = r.feed(r#"{"error":{"code":502,"message":"Provider disconnected"},"choices":[]}"#)?
+        ""
+    } catch {
+        std.json.Bad { at, field, expected, found } => "bad",
+        ApiError { text } => text,
+    }
+    assert text.contains("Provider disconnected")
+}
+
+test "signed thinking pieces are put back together" {
+    let r = fed([
+        r#"{"choices":[{"delta":{"reasoning":"a","reasoning_details":[{"type":"reasoning.text","text":"a","index":0,"format":"f"}]}}]}"#,
+        r#"{"choices":[{"delta":{"reasoning":"b","reasoning_details":[{"type":"reasoning.text","text":"b","index":0}]}}]}"#,
+        r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","signature":"s","index":0},{"type":"reasoning.encrypted","data":"zz","index":1}]},"finish_reason":"stop"}]}"#,
+    ])?
+    assert r.reasoning == "ab"
+    assert r.details == r#"{"type":"reasoning.text","text":"ab","index":0,"signature":"s","format":"f"},{"type":"reasoning.encrypted","data":"zz","index":1}"#
+    let message = r.to_message()
+    assert message.contains("\"reasoning_details\":[{") && !message.contains("\"reasoning\":")
+}
+
+test "unsigned thinking goes back as plain reasoning" {
+    let r = fed([r#"{"choices":[{"delta":{"content":"x","reasoning":"why","reasoning_details":[{"type":"reasoning.text","text":"why","signature":null}]},"finish_reason":"stop"}]}"#])?
+    assert r.details == ""
+    assert r.to_message() == r#"{"role":"assistant","content":"x","reasoning":"why"}"#
+}
+
+test "the history message has calls, null content and valid arguments" {
+    let r = Reply { calls: [Call { id: "a", name: "read", args: "{\"pa" }, Call { id: "b", name: "list", args: r#"{"n":1}"# }] }
+    assert r.to_message() == r#"{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},{"id":"b","type":"function","function":{"name":"list","arguments":"{\"n\":1}"}}]}"#
+}
+
+test "the stream options are added to the request" {
+    let body = stream_body(r#"{"model":"m"}"#) ?? ""
+    assert std.json.Value.parse(body)?.is_object()
+    assert body.starts_with(r#"{"model":"m","stream":true"#) && body.contains(r#""data_collection":"deny""#)
+    assert stream_body("[1]") is .None
+}
+
+test "only OpenRouter and this machine get the key" {
+    assert base_is_allowed("https://openrouter.ai/api/v1")
+    assert base_is_allowed("http://127.0.0.1:8917")
+    assert base_is_allowed("http://127.0.0.1:8917/api/v1")
+    assert !base_is_allowed("http://openrouter.ai/api/v1")
+    assert !base_is_allowed("https://openrouter.ai.evil.test/api/v1")
+    assert !base_is_allowed("http://127.0.0.1:80@evil.test")
+    assert !base_is_allowed("http://127.0.0.1:")
+    assert !client_config(OPENROUTER_BASE).allow_http
+    assert !client_config("http://evil.test").allow_private_ips
+    assert client_config("http://127.0.0.1:1").allow_http
+}
+
+test "error texts say what to do and never show the key" {
+    let key = "test-key-123456"
+    let echo = "{\"error\":{\"code\":400,\"message\":\"you sent Bearer ${key}\"}}"
+    let f = status_failure(400u16, echo, key, 0u64)
+    assert !f.text.contains(key) && f.text.contains("[key]") && !f.retry
+    assert !status_failure(400u16, "plain ${key}", key, 0u64).text.contains(key)
+    assert status_failure(401u16, "", key, 0u64).text.contains("bloody-code key")
+    assert status_failure(402u16, "", key, 0u64).text.contains("openrouter.ai/credits")
+    assert status_failure(404u16, "", key, 0u64).text.contains("/model")
+    assert status_failure(413u16, "", key, 0u64).text.contains("/compact")
+    assert status_failure(400u16, r#"{"error":{"message":"maximum context length is 5"}}"#, key, 0u64).text.contains("/compact")
+    assert status_failure(429u16, "", key, 7u64).retry
+    assert status_failure(503u16, "", key, 0u64).retry
+    assert !status_failure(403u16, "", key, 0u64).retry
+}
+
+test "a long provider message is cut, not in the middle of a letter or a key" {
+    let long = ""
+    for _ in 0..200u64 { long.push("é") }
+    assert status_failure(400u16, long, "k", 0u64).text.len() < 420u64
+    let pad = ""
+    for _ in 0..295u64 { pad.push("a") }
+    assert !status_failure(400u16, "${pad}secretsecret", "secretsecret", 0u64).text.contains("secre")
+}
+
+test "model list: tools only, prices per million, no routers" {
+    let models = parse_models(r#"{"data":[
+        {"id":"a/b","name":"B","context_length":1000,"supported_parameters":["tools"],"pricing":{"prompt":"0.000001","completion":"0.000002"}},
+        {"id":"no/tools","supported_parameters":[],"pricing":{"prompt":"0","completion":"0"}},
+        {"id":"router","supported_parameters":["tools"],"pricing":{"prompt":"-1","completion":"-1"}},
+        {"id":"no/price","supported_parameters":["tools"],"pricing":{}},
+        {"id":"free","context_length":null,"supported_parameters":["tools"],"pricing":{"prompt":"0","completion":"0"}}
+    ]}"#)?
+    assert models.len() == 2u64
+    assert models[0u64].id == "a/b" && models[0u64].input == 1.0 && models[0u64].output == 2.0 && models[0u64].context == 1000u64
+    assert models[1u64].name == "free" && models[1u64].context == 0u64
+}

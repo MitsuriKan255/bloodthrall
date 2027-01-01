@@ -1,0 +1,179 @@
+/// Where the model may read and write. Every path it gives goes through `locate`.
+namespace bloody_code
+
+/// Something that cannot be done, explained for the model and the user.
+pub struct Refused { pub why: str }
+
+/// A checked place inside the work folder: no links on the way, and names as they are on disk.
+pub struct Place {
+    /// For opening it. Never shown.
+    pub full: str,
+    /// Relative to the work folder, or empty for the folder itself.
+    pub rel: str,
+    pub parts: Vec<str>,
+    /// How many of `parts` exist.
+    pub known: u64,
+    /// What is there now, if anything.
+    pub stat: Option<std.sys.Stat>,
+}
+
+/// The path to show.
+pub fn Place.name(p: Place) -> str { if p.rel.is_empty() { "." } else { std.text.escape_term_hazards(p.rel) } }
+
+pub fn Place.is_dir(p: Place) -> bool { if p.stat is .Some(s) { s.kind is .Dir } else { false } }
+
+pub fn Place.is_file(p: Place) -> bool { if p.stat is .Some(s) { s.kind is .File } else { false } }
+
+priv const PATH_MAX: u64 = 900
+
+/// Finds `path` under `root`. Refuses links, `..`, invisible characters and private files.
+/// The names on disk win over the ones given: macOS opens `.ENV` and `.env` as the same file.
+pub fn locate(root: str, path: str) -> Place needs { std.sys.Fs } fails { Refused } {
+    if path.len > PATH_MAX { fail Refused { why: "the path is too long" } }
+    if std.text.escape_term_hazards(path) != path {
+        fail Refused { why: "the path has control or invisible characters" }
+    }
+    let inside: str = "$root/"
+    let rest: str = if path == root { "" }
+        else if path.starts_with(inside) { path[inside.len..path.len].clone() }
+        else { path.clone() }
+    if rest.starts_with("/") || rest.starts_with("~") {
+        fail Refused { why: "$path is outside the work folder; use paths relative to it, like demo/main.blood" }
+    }
+    let place = Place { full: root.clone(), rel: "", parts: [], known: 0, stat: .Some(stat_of(root, "the work folder")?) }
+    for part in rest.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { fail Refused { why: "`..` is not allowed in paths" } }
+        if part.len > 200 { fail Refused { why: "a name in the path is too long" } }
+        if part.starts_with(" ") || part.ends_with(" ") || part.ends_with(".") {
+            fail Refused { why: "names cannot start with a space or end with a space or a dot: $path" }
+        }
+        step_into(mut place, part)?
+    }
+    place
+}
+
+priv fn step_into(mut p: Place, part: str) -> () needs { std.sys.Fs } fails { Refused } {
+    let name = part.clone()
+    refuse_private(name)?
+    if p.stat.is_some() {
+        if !p.is_dir() { fail Refused { why: "${p.name()} is a file, not a folder" } }
+        let next = "${p.full}/$name"
+        p.stat = lookup(next, p.rel)?
+        if p.stat is .Some(found) {
+            if found.kind is .Symlink { fail Refused { why: "$name is a link, and links are not followed" } }
+            name = disk_name(p.full, name, found)?
+            refuse_private(name)?
+            p.known += 1
+        }
+    }
+    p.full = "${p.full}/$name"
+    p.rel = if p.rel.is_empty() { name.clone() } else { "${p.rel}/$name" }
+    p.parts.push(name)
+}
+
+/// The name of an entry as the folder lists it.
+priv fn disk_name(dir: str, name: str, found: std.sys.Stat) -> str needs { std.sys.Fs } fails { Refused } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { e => fail Refused { why: "cannot list the folder of $name: ${e.kind.message()}" } }
+    for e in entries { if e.name == name { return name.clone() } }
+    for e in entries {
+        if lookup("$dir/${e.name}", "")? is .Some(s) && s.inode == found.inode && s.dev == found.dev {
+            return e.name.clone()
+        }
+    }
+    fail Refused { why: "$name cannot be found by that name" }
+}
+
+priv fn lookup(full: str, shown: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Refused } {
+    try { Option.Some(std.sys.Fs.lstat(full)?) } catch {
+        e => if e.kind is .NotFound { .None } else { fail Refused { why: "cannot look inside $shown: ${e.kind.message()}" } },
+    }
+}
+
+priv fn stat_of(full: str, shown: str) -> std.sys.Stat needs { std.sys.Fs } fails { Refused } {
+    match lookup(full, shown)? {
+        .Some(s) => s,
+        .None => fail Refused { why: "$shown does not exist" },
+    }
+}
+
+/// People keep their keys in `.env` files and in rich text notes.
+pub fn is_private(name: str) -> bool {
+    let low = std.text.lower(name)
+    (low.starts_with(".env") && low != ".env.example") || low.ends_with(".rtf") || low.ends_with(".rtfd")
+}
+
+priv fn refuse_private(name: str) -> () fails { Refused } {
+    if is_private(name) { fail Refused { why: "$name is private: .env and .rtf files cannot be opened, listed or changed" } }
+}
+
+priv const ONLY_BLOOD: str = "Only Blood projects are written here: .blood, package.lock, .md, .txt, .json, .csv, .toml, .gitignore and .gitattributes files."
+
+/// Refuses a place where a file must not be written or deleted.
+pub fn check_writable(p: Place) -> () fails { Refused } {
+    check_in_project(p)?
+    let last = p.parts[p.parts.len() - 1]
+    if !is_blood_project_file(last) { fail Refused { why: "${p.name()} cannot be written. $ONLY_BLOOD" } }
+    for i in p.known..p.parts.len() { check_new_name(p.parts[i])? }
+    if p.stat is .Some(s) {
+        if !(s.kind is .File) { fail Refused { why: "${p.name()} is not a normal file" } }
+        if s.nlink > 1 { fail Refused { why: "${p.name()} is the same file as another one (a hard link), so it is left alone" } }
+    }
+}
+
+/// Files live in an existing project folder, and never in a hidden one.
+pub fn check_in_project(p: Place) -> () fails { Refused } {
+    if p.parts.len() < 2 {
+        fail Refused { why: "files go inside a project folder, like demo/main.blood; new_project creates one" }
+    }
+    for i in 0..p.parts.len() {
+        let hidden = p.parts[i].starts_with(".")
+        if hidden && (i + 1 < p.parts.len() || !is_git_file(p.parts[i])) {
+            fail Refused { why: "hidden files and folders are not touched: ${p.name()}" }
+        }
+    }
+    if p.known == 0 { fail Refused { why: "there is no project called ${p.parts[0]}; create it with new_project" } }
+}
+
+priv fn is_git_file(name: str) -> bool {
+    let low = std.text.lower(name)
+    low == ".gitignore" || low == ".gitattributes"
+}
+
+priv fn is_blood_project_file(name: str) -> bool {
+    let low = std.text.lower(name)
+    if low == ".gitignore" || low == ".gitattributes" || low == "package.lock" { return true }
+    let ends: [str; 6] = [".blood", ".md", ".txt", ".json", ".csv", ".toml"]
+    for end in ends { if low.ends_with(end) && low.len > end.len { return true } }
+    false
+}
+
+/// New names stay plain, so that none of them is another spelling of a guarded one: macOS takes
+/// the Kelvin sign for a `k`.
+priv fn check_new_name(name: str) -> () fails { Refused } {
+    for c in name.chars() {
+        let plain = if c < 128 {
+            std.text.is_ascii_alnum(c.to_u8()) || c == '.' || c == '_' || c == '-' || c == ' '
+        } else {
+            std.text.is_alphanumeric(c) && std.text.fold_char(c) >= 128
+        }
+        if !plain { fail Refused { why: "use only letters, digits, spaces, `.`, `_` and `-` in new names: $name" } }
+    }
+}
+
+/// Files that decide which packages, compiler and permissions a project uses, and the one whose
+/// rules the model follows: always asked.
+pub fn is_manifest(p: Place) -> bool {
+    let last = p.parts[p.parts.len() - 1]
+    last.eq_fold("package.blood") || last.eq_fold("package.lock") || last.eq_fold("workspace.blood") || last.eq_fold("AGENTS.md")
+}
+
+/// A project given by name: an existing folder right inside the work folder.
+pub fn locate_project(root: str, name: str) -> Place needs { std.sys.Fs } fails { Refused } {
+    let p = locate(root, name)?
+    if p.parts.len() != 1 || name.starts_with(".") {
+        fail Refused { why: "give the project by its folder name, like `demo`" }
+    }
+    if !p.is_dir() { fail Refused { why: "there is no project called ${p.name()}" } }
+    p
+}

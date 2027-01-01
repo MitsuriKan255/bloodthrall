@@ -1,0 +1,183 @@
+/// Bloody Code: a coding agent for the terminal that only programs in Blood.
+/// The main thread draws and is the only one that touches the screen's state. One task moves the
+/// animation and another does the work; both send messages through the inbox.
+namespace bloody_code
+
+priv const FRAME_MS: u64 = 60
+
+priv const USAGE: str = "Bloody Code ${VERSION}: a coding agent that only programs in Blood.\n\n  bloody-code              open it\n  bloody-code \"prompt\"     open it and start with that request\n  bloody-code --continue   go on with the last conversation\n  bloody-code key          save your OpenRouter key in the Keychain\n  bloody-code folder       see or choose the folder where it works\n  bloody-code --version\n"
+
+/// Answers go from the screen to the worker, which waits for them inside a layer.
+priv fn release_answers(move shared: std.sync.Shared<std.sync.Channel<Answer>>) {
+    std.sync.Shared.release_with(move shared) { move ch => std.sync.Channel.release(move ch) }
+}
+
+priv fn release_inbox(move s: std.sync.Sink<Msg>) { std.sync.Sink.release(move s) }
+
+layer Front.Live(move inbox: std.sync.Sink<Msg>, waker: terminal.Waker, move answers: std.sync.Shared<std.sync.Channel<Answer>>): Front needs { terminal.TermWakeSys } {
+    defer release_inbox(move inbox)
+    defer release_answers(move answers)
+
+    fn tell(move m: Msg) {
+        let _ = inbox.send(move m)
+        let _ = waker.wake()
+    }
+    fn ask(move a: Ask) -> Answer fails { Stopped } {
+        // An answer to an earlier question must never count for this one.
+        answers.with { ch => while ch.try_recv() is .Ok(_) {} }
+        let _ = inbox.send(.Ask { ask: move a })
+        let _ = waker.wake()
+        let got: Option<Answer> = answers.with { ch =>
+            let r: Option<Answer> = try ch.recv()
+            r
+        }
+        let .Some(answer) = got else { fail Stopped {} }
+        answer
+    }
+}
+
+priv fn animate(inbox: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std.tasks.Tasks, std.sys.Clock, terminal.TermWakeSys } fails { std.tasks.Cancelled } {
+    let start = std.sys.Clock.now()
+    while true {
+        std.tasks.sleep(std.time.millis(60))?
+        // A frame that does not fit is skipped: the next one says the right time anyway.
+        if inbox.try_send(.Frame { ms: (std.sys.Clock.now() - start) / 1_000_000 }) is .Ok(_) { let _ = waker.wake() }
+    }
+}
+
+/// Carries out the user's orders one by one. Esc cancels only the one under way.
+priv fn work(mut w: Worker, orders: std.sync.Channel<str>, stops: std.sync.Channel<()>) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sync.ChannelClosed } {
+    Front.tell(.Status { status: w.status() })
+    while true {
+        let line = orders.recv()?
+        while stops.try_recv() is .Ok(_) {}
+        let how = Outcome.Ok
+        scope {
+            let here = std.tasks.scope_token()
+            scope {
+                let watch = fork { if (try stops.recv()) is .Ok(_) { here.cancel() } }
+                how = w.handle(line)
+                std.tasks.Task.cancel(move watch)
+            }
+        }
+        w.finish(how)
+    }
+}
+
+/// The key arrives through a pipe the launcher opens, so that no other program can see it: not in
+/// the environment, nor in the arguments, nor in a file. A pipe can only be read once.
+priv fn read_key() -> str needs { std.sys.Fs } {
+    let key: Option<str> = try {
+        let fd = std.sys.Fs.open("/dev/fd/3", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let all = std.bytes.Bytes.new()
+        while all.len() < 4096 && std.sys.Fs.read_some(fd, mut all)? > 0 {}
+        all.to_str()?.trim()
+    }
+    key ?? ""
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, crypto.awslc.Sys, tls.awslc.Sys } {
+        let args = std.os.args()
+        let first = if args.len() > 0 { args[0].clone() } else { "" }
+        if first == "--version" { std.sys.Stdio.eprintln(VERSION); return 0 }
+        if first == "--help" || first == "-h" { std.sys.Stdio.eprintln(USAGE); return 0 }
+        if first.starts_with("-") && first != "--continue" && first != "-c" {
+            std.sys.Stdio.eprintln("bloody-code: unknown option ${first}\n\n${USAGE}")
+            return 2
+        }
+        if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+            std.sys.Stdio.eprintln("Bloody Code needs a terminal: open it without redirecting its input or output.")
+            return 1
+        }
+        let home = std.sys.Env.var("HOME") ?? ""
+        let root = (std.sys.Env.var("BLOODY_CODE_WORK") ?? "${home}/Bloody-Code").clone()
+        let settings = (std.sys.Env.var("BLOODY_CODE_HOME") ?? "${home}/.bloody-code").clone()
+        let real = std.sys.Fs.resolve(root) ?? ""
+        if real.len() == 0 {
+            std.sys.Stdio.eprintln("The work folder ${root} does not exist.")
+            return 1
+        }
+        // Tests point this at a fake server on this Mac. Then the real key is never used.
+        let base = (std.sys.Env.var("BLOODY_CODE_API") ?? OPENROUTER_BASE).clone()
+        let official = base == OPENROUTER_BASE
+        if !base_is_allowed(base) {
+            std.sys.Stdio.eprintln("BLOODY_CODE_API can only be OpenRouter or a test server on this Mac.")
+            return 2
+        }
+        let secret = if official { read_key() } else { "test" }
+        if secret.len() == 0 {
+            std.sys.Stdio.eprintln("Bloody Code has no OpenRouter key. Save yours with:\n\n  bloody-code key\n\nIt asks for it and keeps it in the macOS Keychain.")
+            return 1
+        }
+
+        let opening = if first == "--continue" || first == "-c" { "/resume latest" } else { std.text.join(args, " ").trim() }
+        let desk = Desk { root: move real, home, settings, tmp: (std.sys.Env.var("TMPDIR") ?? "/tmp").clone() }
+        if official {
+            provide { Roots, http.DnsLookup, crypto.awslc.Live, tls.awslc.Live } {
+                provide { http.Client.Reactor(client_config(base)) } { open(desk, opening, secret, base) }
+            }
+        } else {
+            provide { http.DnsLookup, tls.Disabled } {
+                provide { http.Client.Reactor(client_config(base)) } { open(desk, opening, secret, base) }
+            }
+        }
+    }
+}
+
+/// Opens the screen and stays until the user leaves. Returns the exit status.
+priv fn open(desk: Desk, opening: str, secret: str, base: str) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, http.Client } {
+    let config = tui.RunConfig { title: "Bloody Code", mouse: false }
+    let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
+    rt.set_theme(no_background(rt.theme()))
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let waker = wake.waker()
+    let inbox = std.sync.Channel.new<Msg>(256)
+    defer std.sync.Channel.release(inbox)
+    let orders = std.sync.Channel.new<str>(4)
+    defer std.sync.Channel.release(orders)
+    let stops = std.sync.Channel.new<()>(4)
+    defer std.sync.Channel.release(stops)
+    let answers = std.sync.Shared.new(std.sync.Channel.new<Answer>(4))
+    defer release_answers(move answers)
+
+    let app = App.new([(s.name.clone(), s.brief()) for s in load_skills(desk.settings)])
+    if opening.len() > 0 { let _ = act(submit(mut app, opening), orders, answers, stops) }
+    scope {
+        let a = fork { animate(inbox, waker) ?? () }
+        let b = fork {
+            provide { Front.Live(inbox.sink(), waker, answers.share()), Brain.Live(secret.clone(), base.clone()) } {
+                let worker = Worker.new(desk.clone())
+                work(mut worker, orders, stops) ?? ()
+            }
+        }
+        let code = tui.run(
+            mut rt, mut app, config, wake, inbox,
+            { mut s, mut v => draw(mut s, mut v) },
+            { mut s, move m => receive(mut s, move m) },
+            { mut s, ev, bytes => act(key(mut s, ev, bytes), orders, answers, stops) },
+        )
+        // Closing wakes whatever is waiting; what is running gets cancelled.
+        std.sync.Channel.close(inbox)
+        std.sync.Channel.close(orders)
+        answers.with { ch => std.sync.Channel.close(ch) }
+        let _ = stops.try_send(())
+        std.tasks.Task.cancel(move a)
+        std.tasks.Task.cancel(move b)
+        if code == 0 { 0 } else { 1 }
+    }
+}
+
+/// Does what a key asks for.
+priv fn act(move e: Effect, orders: std.sync.Channel<str>, answers: std.sync.Shared<std.sync.Channel<Answer>>, stops: std.sync.Channel<()>) -> tui.Action {
+    match move e {
+        .None => .None,
+        .Redraw => .Redraw,
+        .Quit => .Quit,
+        .Send { line } => { let _ = orders.try_send(move line); .Redraw },
+        .Reply { answer } => { answers.with { ch => { let _ = ch.try_send(answer) } }; .Redraw },
+        .Stop => { let _ = stops.try_send(()); .Redraw },
+    }
+}

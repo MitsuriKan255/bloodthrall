@@ -1,0 +1,3 @@
+- Never push, publish or upload anything unless I ask for it on that project.
+- Never test on real data: use a copy or a temporary folder, and delete the test data afterwards.
+- Before deleting or overwriting something you did not create, look at what it holds and ask.

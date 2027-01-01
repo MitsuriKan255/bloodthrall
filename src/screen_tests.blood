@@ -1,0 +1,481 @@
+namespace bloody_code
+
+priv fn app() -> App { App.new([("review", "look for mistakes"), ("two words", "not a command"), ("help", "taken")]) }
+
+priv fn paint(mut t: tui.TestApp<Msg>, mut a: App) { let _ = t.draw { mut v => draw(mut a, mut v) } }
+
+priv fn look(mut a: App, cols: u16, rows: u16) -> tui.TestApp<Msg> {
+    let t = tui.TestApp.new<Msg>(cols, rows)
+    paint(mut t, mut a)
+    t
+}
+
+priv fn press_key(mut a: App, code: u32, mods: u8 = 0, kind: u8 = terminal.KEY_PRESS) -> Effect {
+    key(mut a, terminal.Event.Key { code, mods, kind }, b"")
+}
+
+priv fn write(mut a: App, text: str) { for c in text.chars() { let _ = press_key(mut a, c) } }
+
+priv fn enter(mut a: App, text: str) -> Effect {
+    write(mut a, text)
+    press_key(mut a, terminal.KEY_ENTER)
+}
+
+priv fn paste(mut a: App, text: str) -> Effect {
+    let bytes: [u8] = text
+    key(mut a, terminal.Event.Paste { span: std.bytes.Span { off: 0, len: bytes.len.to_u32() } }, bytes)
+}
+
+priv fn hear(mut a: App, kind: Kind, text: str) { let _ = receive(mut a, .Add { entry: Entry.new(kind, text.clone()) }) }
+
+priv fn ctrl_c(mut a: App) -> Effect { press_key(mut a, 'c', terminal.MOD_CTRL) }
+
+/// A permission already on screen for long enough to be answered.
+priv fn asked(session: bool) -> App {
+    let a = app()
+    let _ = submit(mut a, "go")
+    let _ = receive(mut a, .Ask { ask: Ask { title: "Run demo?", detail: "", session } })
+    let _ = look(mut a, 80, 24)
+    let _ = receive(mut a, .Frame { ms: 400 })
+    a
+}
+
+priv fn row_with(t: tui.TestApp<Msg>, needle: str) -> Option<u64> {
+    for i in 0..t.rt.rows.to_u64() { if t.row(i).contains(needle) { return .Some(i) } }
+    .None
+}
+
+// Start screen
+
+const BLOODY_TOP: str = "██████╗ ██╗      ██████╗  ██████╗ ██████╗ ██╗   ██╗"
+const CODE_TOP: str = " ██████╗ ██████╗ ██████╗ ███████╗"
+
+/// Which of the three titles is drawn: in a line, stacked or as text. Exactly one.
+priv fn title(t: tui.TestApp<Msg>) -> str {
+    let line = t.contains("${BLOODY_TOP}  ${CODE_TOP}")
+    let stacked = !line && t.contains(BLOODY_TOP) && t.contains(CODE_TOP)
+    let text = t.contains("BLOODY CODE")
+    assert text == !t.contains("█")
+    if line { "line" } else if stacked { "stacked" } else if text { "text" } else { "cut" }
+}
+
+test "80x24 shows the whole start screen" {
+    let a = app()
+    a.ms = 60000
+    let t = look(mut a, 80, 24)
+    assert title(t) == "stacked"
+    assert t.row(0).starts_with("   ${BLOODY_TOP}") && t.row(6).starts_with("   ${CODE_TOP}")
+    // The last row of letters, which the blood comes out over.
+    assert t.row(10).starts_with("   ╚██████╗╚██████╔╝██████╔╝███████╗") && t.row(11).contains("═")
+    assert t.contains("[Version] 0.1.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash")
+    assert t.contains("[Project] none yet") && t.contains("[Keys]    Enter sends · Esc stops · Ctrl+C exits")
+    assert t.row(21).contains("❯ ask for something and I'll build it in Blood…")
+    assert t.row(23).contains("deepseek/deepseek-v4.1-flash") && t.row(23).trim_end().ends_with("$$0.0000 · /help")
+}
+
+test "in a wide window the art is where the sketch has it" {
+    let a = app()
+    a.ms = 60000
+    let t = look(mut a, 120, 40)
+    assert title(t) == "line" && t.row(2).starts_with("   ${BLOODY_TOP}  ${CODE_TOP}")
+    assert row_with(t, "[Version]") == .Some(17)
+}
+
+test "the title follows the window: in a line, stacked or as text" {
+    let a = app()
+    a.ms = 60000
+    let t = tui.TestApp.new<Msg>(120, 40)
+    let sizes: Vec<(u16, u16, str)> = [
+        (120, 40, "line"), (86, 17, "line"), (85, 24, "stacked"), (80, 24, "stacked"), (86, 40, "line"), (51, 21, "stacked"),
+        (50, 40, "text"), (80, 20, "text"), (80, 21, "stacked"), (120, 16, "text"), (120, 17, "line"), (60, 20, "text"), (100, 30, "line"),
+    ]
+    for (w, h, want) in sizes {
+        t.resize(w, h)
+        paint(mut t, mut a)
+        assert title(t) == want
+        assert t.contains("[Version]") && t.contains("[Keys]") && t.contains("❯ ask for")
+        assert row_with(t, "· /help") is .Some(_)
+    }
+}
+
+test "frames redraw only when something moves" {
+    let a = app()
+    assert receive(mut a, .Frame { ms: 60 }) == .Redraw
+    let _ = look(mut a, 60, 20)
+    assert receive(mut a, .Frame { ms: 120 }) == .None
+    let _ = submit(mut a, "hi")
+    assert receive(mut a, .Frame { ms: 180 }) == .Redraw
+    let _ = receive(mut a, .Done)
+    for _ in 0..60 { hear(mut a, .Note, "line") }
+    let _ = look(mut a, 80, 24)
+    assert receive(mut a, .Frame { ms: 240 }) == .None
+}
+
+test "the terminal's background stays" {
+    let a = app()
+    let t = tui.TestApp.new<Msg>(80, 24)
+    t.rt.set_theme(no_background(t.rt.theme()))
+    paint(mut t, mut a)
+    assert t.contains("[Version]") && !t.ansi_str().contains("48;2")
+}
+
+// Any size
+
+test "no size traps, in any state" {
+    let long = "a sentence with canción, 漢字 and 🩸 to wrap, **bold** and `code`\n\n```\ncode\n```\n- item"
+    for state in 0..7u64 {
+        let a = app()
+        if state > 0 { for i in 0..30u64 { hear(mut a, [Kind.User, .Reply, .Note, .Problem, .Step, .StepFailed, .Diff][i % 7], long) } }
+        if state == 2 { write(mut a, "/") }
+        if state == 3 || state == 4 { let _ = submit(mut a, "go") }
+        if state == 4 { let _ = receive(mut a, .Ask { ask: Ask { title: long.clone(), detail: long.repeat(9), session: true } }) }
+        if state == 5 { a.up = 1000 }
+        if state == 6 { let _ = paste(mut a, long.repeat(9)) }
+        for w in [1u16, 2, 3, 4, 5, 7, 8, 9, 12, 30, 50, 51, 52, 56, 57, 80, 85, 86, 87, 91, 92, 250] {
+            for h in [1u16, 2, 3, 4, 5, 6, 7, 11, 12, 16, 17, 20, 21, 24, 25, 32, 40, 80] {
+                let t = look(mut a, w, h)
+                assert w < 12 || h < 6 || state == 4 || t.contains("❯")
+                // One row less than the window would push the status bar out of sight.
+                assert w < 30 || h < 6 || t.contains("deep") || state == 2 || state == 4
+                assert state != 4 || w < 30 || h < 4 || (t.contains("a sentence") && t.contains("3 No"))
+            }
+        }
+    }
+}
+
+// Sending
+
+test "write, send and receive bit by bit" {
+    let a = app()
+    assert enter(mut a, "canción 🩸") == .Send { line: "canción 🩸" }
+    assert a.busy && a.input.is_empty()
+    let _ = receive(mut a, .Frame { ms: 12300 })
+    let t = look(mut a, 80, 40)
+    assert t.contains("❯ canción 🩸") && t.contains("Thinking… 12s · Esc to stop")
+    let _ = receive(mut a, .Text { text: "\n\nHello, " })
+    let _ = receive(mut a, .Text { text: "Ada" })
+    assert look(mut a, 80, 40).contains("● Hello, Ada")
+    hear(mut a, .Step, "read main.blood")
+    let _ = receive(mut a, .Text { text: "More" })
+    assert a.blocks.len() == 4
+    let _ = receive(mut a, .Done)
+    assert !look(mut a, 80, 40).contains("Thinking")
+}
+
+test "while busy Enter neither sends nor loses the text, but /help and /exit work" {
+    let a = app()
+    let _ = submit(mut a, "one")
+    assert !(enter(mut a, "two") is .Send { .. }) && a.input.text() == "two"
+    a.input.clear()
+    let _ = enter(mut a, "/model")
+    assert a.input.text() == "/model" && a.blocks.len() == 1
+    a.input.clear()
+    assert enter(mut a, "/help") == .Redraw
+    assert a.blocks.len() == 2 && a.busy
+    assert enter(mut a, "/exit") == .Quit
+}
+
+test "Esc stops, and a second Ctrl+C closes" {
+    let a = app()
+    assert press_key(mut a, terminal.KEY_ESCAPE) == .Redraw
+    let _ = submit(mut a, "one")
+    assert press_key(mut a, terminal.KEY_ESCAPE) == .Stop
+    assert press_key(mut a, terminal.KEY_ESCAPE) == .Redraw
+    assert look(mut a, 80, 24).contains("Stopping…")
+    assert ctrl_c(mut a) == .Quit
+    let _ = receive(mut a, .Done)
+    write(mut a, "text")
+    assert ctrl_c(mut a) == .Redraw && a.input.is_empty()
+    let _ = submit(mut a, "two")
+    assert ctrl_c(mut a) == .Stop && ctrl_c(mut a) == .Quit
+    let _ = receive(mut a, .Done)
+    assert ctrl_c(mut a) == .Quit
+    // A Cyrillic keyboard says which key it is apart.
+    assert key(mut a, terminal.Event.Key { code: 0x441, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS, us_key: .Some(99) }, b"") == .Quit
+}
+
+test "several lines: Shift+Enter and Ctrl+J add one, a paste never sends" {
+    let a = app()
+    write(mut a, "one")
+    let _ = press_key(mut a, terminal.KEY_ENTER, terminal.MOD_SHIFT)
+    write(mut a, "two")
+    let _ = press_key(mut a, 'j', terminal.MOD_CTRL)
+    assert paste(mut a, "three\nfour\n") == .Redraw
+    assert a.input.text() == "one\ntwo\nthree\nfour\n" && a.blocks.len() == 0
+    let t = look(mut a, 80, 30)
+    assert t.contains("❯ one") && t.contains("four")
+    assert press_key(mut a, terminal.KEY_ENTER) == .Send { line: "one\ntwo\nthree\nfour" }
+}
+
+test "the input wraps, grows to six rows and follows the cursor" {
+    let i = tui.TextInputState.multiline()
+    let _ = i.insert("abcdefgh")
+    let v = input_view(i, 5, 6)
+    assert v.text == "abcde\nfgh" && v.rows == 2 && v.row == 1 && v.col == 3
+    i.set_text("abcde")
+    let w = input_view(i, 5, 6)
+    assert w.rows == 1 && w.col == 5
+    i.set_text("漢字漢字\n")
+    let x = input_view(i, 5, 6)
+    assert x.text == "漢字\n漢字\n" && x.rows == 3 && x.row == 2 && x.col == 0
+    i.set_text("1\n2\n3\n4\n5\n6\n7\n8")
+    let y = input_view(i, 5, 6)
+    assert y.text == "3\n4\n5\n6\n7\n8" && y.row == 5 && y.col == 1
+    for _ in 0..7 { let _ = i.handle_key(tui.KeyEvent { code: terminal.KEY_UP }) }
+    let z = input_view(i, 5, 6)
+    assert z.text == "1\n2\n3\n4\n5\n6" && z.row == 0
+}
+
+test "Up and Down bring back what was sent" {
+    let a = app()
+    for line in ["one", "/model", "two", "two"] { let _ = enter(mut a, line); let _ = receive(mut a, .Done) }
+    let _ = press_key(mut a, terminal.KEY_UP)
+    assert a.input.text() == "two"
+    let _ = press_key(mut a, terminal.KEY_UP)
+    // A command that comes back does not open the menu, or Up would stay in it.
+    assert a.input.text() == "/model" && menu(a).len() == 0
+    let _ = press_key(mut a, terminal.KEY_UP)
+    let _ = press_key(mut a, terminal.KEY_UP)
+    assert a.input.text() == "one"
+    for _ in 0..3 { let _ = press_key(mut a, terminal.KEY_DOWN) }
+    assert a.input.is_empty()
+    write(mut a, "new")
+    let _ = press_key(mut a, terminal.KEY_UP)
+    assert a.input.text() == "new"
+}
+
+// Commands
+
+test "the menu filters, moves, completes and runs" {
+    let a = app()
+    a.ms = 60000
+    write(mut a, "/")
+    let t = look(mut a, 80, 24)
+    assert t.contains("❯ /help") && t.contains("/skills") && !t.contains("/permissions") && t.contains("1/13")
+    assert t.row(0).contains(BLOODY_TOP) && row_with(t, "❯ /") is .Some(_)
+    for _ in 0..8 { let _ = press_key(mut a, terminal.KEY_DOWN) }
+    assert look(mut a, 80, 24).contains("❯ /permissions")
+    for _ in 0..9 { let _ = press_key(mut a, terminal.KEY_UP) }
+    assert look(mut a, 80, 24).contains("❯ /review")
+    write(mut a, "mo")
+    assert look(mut a, 80, 24).contains("❯ /model")
+    let _ = press_key(mut a, terminal.KEY_TAB)
+    assert a.input.text() == "/model " && menu(a).len() == 0
+    assert enter(mut a, "x/y") == .Send { line: "/model x/y" }
+    assert a.blocks[0].entry.kind == .User && a.busy
+    let _ = receive(mut a, .Done)
+    assert enter(mut a, "/co") == .Send { line: "/compact" }
+    let _ = receive(mut a, .Done)
+    write(mut a, "/mo")
+    let _ = press_key(mut a, terminal.KEY_ESCAPE)
+    assert !look(mut a, 80, 24).contains("change the model")
+}
+
+test "commands: aliases, skills, unknown ones and paths" {
+    let a = app()
+    assert submit(mut a, "/clear") == .Send { line: "/new" }
+    let _ = receive(mut a, .Replace { entries: [] })
+    let _ = receive(mut a, .Done)
+    assert enter(mut a, "/review the tests") == .Send { line: "/review the tests" }
+    let _ = receive(mut a, .Done)
+    let n = a.blocks.len()
+    assert enter(mut a, "/nope") == .Redraw
+    assert a.blocks[n].entry.kind == .Note && a.blocks[n].entry.text.contains("I don't know /nope") && !a.busy
+    assert submit(mut a, "/usr/bin is a path") is .Send { .. }
+    let _ = receive(mut a, .Done)
+    assert submit(mut a, "   ") == .None
+    assert enter(mut a, "/quit") == .Quit
+    assert submit(mut a, "/help") == .Redraw
+    let text = a.blocks[a.blocks.len() - 1].entry.text.clone()
+    for c in ["/help", "/new", "/clear", "/model", "/resume", "/compact", "/init", "/project", "/skills", "/permissions", "/undo", "/cost", "/exit", "/quit", "/review"] { assert text.contains(c) }
+    assert !text.contains("taken") && !text.contains("two words")
+}
+
+// Permissions
+
+test "a permission cannot be accepted until it has been seen" {
+    let a = app()
+    let _ = submit(mut a, "go")
+    write(mut a, "half a sentence")
+    let _ = receive(mut a, .Ask { ask: Ask { title: "Run demo?", detail: "", session: true } })
+    // Frames that arrive before it is drawn do not count.
+    let _ = receive(mut a, .Frame { ms: 5000 })
+    let hasty = [terminal.KEY_ENTER, '1', '2', 'y', 'a', 'Y', ' ']
+    for c in hasty { assert press_key(mut a, c) == .Redraw }
+    let t = look(mut a, 80, 24)
+    assert t.contains("Run demo?") && !t.contains("❯ 1 Yes") && t.contains("1 Yes") && !t.contains("half")
+    for c in hasty { assert press_key(mut a, c) == .Redraw }
+    assert receive(mut a, .Frame { ms: 5399 }) == .Redraw
+    for c in hasty { assert press_key(mut a, c) == .Redraw }
+    let _ = receive(mut a, .Frame { ms: 5400 })
+    assert look(mut a, 80, 24).contains("❯ 1 Yes")
+    assert paste(mut a, "y") == .Redraw && paste(mut a, "1\n") == .Redraw && a.ask is .Some(_)
+    // Nor a key held down since before.
+    assert press_key(mut a, 'y', 0, terminal.KEY_REPEAT) == .Redraw
+    assert press_key(mut a, terminal.KEY_ENTER) == .Reply { answer: .Yes }
+    assert a.input.text() == "half a sentencey1\n"
+    assert look(mut a, 80, 24).contains("half a sentence")
+}
+
+test "with the animation clock stopped it can still be answered" {
+    let a = app()
+    let _ = receive(mut a, .Ask { ask: Ask { title: "Run demo?", detail: "", session: false } })
+    let t = look(mut a, 80, 24)
+    t.tick(399_000_000)
+    paint(mut t, mut a)
+    assert press_key(mut a, 'y') == .Redraw
+    t.tick(1_000_000)
+    paint(mut t, mut a)
+    assert press_key(mut a, 'y') == .Reply { answer: .Yes }
+}
+
+test "answers" {
+    let keys: Vec<(u32, Answer)> = [('1', .Yes), ('y', .Yes), ('2', .Always), ('a', .Always), ('3', .No), ('n', .No), (terminal.KEY_ESCAPE, .No)]
+    for (code, want) in keys {
+        let a = asked(true)
+        assert press_key(mut a, code) == .Reply { answer: want } && a.ask is .None && a.busy
+    }
+    for (downs, want) in [(0u64, Answer.Yes), (1, .Always), (2, .No), (3, .Yes)] {
+        let a = asked(true)
+        for _ in 0..downs { let _ = press_key(mut a, terminal.KEY_DOWN) }
+        assert press_key(mut a, terminal.KEY_ENTER) == .Reply { answer: want }
+    }
+    let a = asked(false)
+    assert !look(mut a, 80, 24).contains("2 Yes")
+    assert press_key(mut a, '2') == .Redraw && press_key(mut a, 'a') == .Redraw
+    let _ = press_key(mut a, terminal.KEY_UP)
+    assert press_key(mut a, terminal.KEY_ENTER) == .Reply { answer: .No }
+    let b = asked(true)
+    assert ctrl_c(mut b) == .Stop && b.ask is .None
+    let c = app()
+    let _ = receive(mut c, .Ask { ask: Ask { title: "Run demo?", detail: "", session: true } })
+    assert press_key(mut c, terminal.KEY_ESCAPE) == .Reply { answer: .No }
+}
+
+test "a permission cannot be disguised" {
+    let a = app()
+    let _ = receive(mut a, .Ask { ask: Ask { title: "Run \u{202e}omed\u{200b}?", detail: "a\u{1b}[2Jb\u{7}\u{feff}", session: true } })
+    let t = look(mut a, 80, 24)
+    assert t.contains("Run <U+202E>omed<U+200B>?") && t.contains("a<U+001B>[2Jb<U+0007><U+FEFF>")
+    hear(mut a, .Diff, "main.blood\n+x\u{2066}y\u{e0041}\r\n-\tz\r")
+    let text = a.blocks[0].entry.text.clone()
+    assert text == "main.blood\n+x<U+2066>y<U+E0041>\n-    z<U+000D>"
+}
+
+test "a long permission is read whole above its panel" {
+    let a = app()
+    let detail = ""
+    for i in 0..50u64 { detail.push("step ${i}.\n") }
+    let _ = receive(mut a, .Ask { ask: Ask { title: "Add package?", detail: move detail, session: false } })
+    let t = look(mut a, 80, 24)
+    assert t.contains("Add package?") && t.contains("step 49.") && t.contains("All of it is above · PgUp") && t.contains("3 No")
+    let pages = 0u64
+    while !t.contains("step 0.") && pages < 9 { let _ = press_key(mut a, terminal.KEY_PAGE_UP); paint(mut t, mut a); pages += 1 }
+    assert t.contains("step 0.")
+}
+
+// Conversation
+
+test "what comes from outside cannot give orders to the terminal" {
+    let a = app()
+    let bad = "a\u{1b}[2Jb\u{1b}]0;bad\u{7}c\u{9b}31m"
+    let _ = receive(mut a, .Text { text: bad.clone() })
+    for k in [Kind.User, .Reply, .Note, .Problem, .Step, .StepFailed, .Diff] { hear(mut a, k, bad) }
+    let _ = receive(mut a, .Replace { entries: [Entry.new(.Reply, bad.clone()), Entry.new(.Diff, bad.clone())] })
+    let _ = receive(mut a, .Status { status: Status { model: bad.clone(), project: "x\ny", cost: 0.0, tokens: 0 } })
+    for b in a.blocks { assert !terminal.has_term_hazard(b.entry.text.replace("\n", "")) }
+    assert !terminal.has_term_hazard(a.status.model) && a.status.project == "x y"
+}
+
+test "each kind of entry has its mark and colour" {
+    let a = app()
+    hear(mut a, .User, "u")
+    hear(mut a, .Reply, "r")
+    hear(mut a, .Note, "n")
+    hear(mut a, .Problem, "p")
+    hear(mut a, .Step, "s")
+    hear(mut a, .StepFailed, "f")
+    hear(mut a, .Diff, "main.blood\n same\n-old\n+new")
+    let t = look(mut a, 60, 40)
+    for s in ["❯ u", "● r", "· n", "✗ p", "⎿ s", "⎿ f", "  main.blood", "     same", "    -old", "    +new"] { assert t.contains(s) }
+    // Steps in a row go together.
+    assert (row_with(t, "⎿ f") ?? 0) == (row_with(t, "⎿ s") ?? 0) + 1
+    let d = a.blocks[6].rows
+    assert d[0].segs[1].style.bold && d[1].segs[1].style == ink(MUTED) && d[2].segs[1].style == ink(GREY) && d[3].segs[1].style == ink(ROSE)
+}
+
+priv fn markdown(source: str, cols: u64) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    wrap_markdown(mut rows, source, "● ", ink(BLOOD), cols)
+    rows
+}
+
+priv fn plain(rows: Vec<Row>) -> str {
+    let out = ""
+    for r in rows { for s in r.segs { out.push(s.text) }; out.push("\n") }
+    out
+}
+
+test "Markdown" {
+    assert plain(markdown("# A **title**\ntext **bold** and `code`.", 60)) == "● A title\n  text bold and code.\n"
+    assert plain(markdown("- one two three\n  - in\n12. twelve", 11)) == "● • one two\n    three\n    • in\n  12. twelv\n      e\n"
+    assert plain(markdown("a\n```blood\nlet x = \"**no**\"\n\n  # y\n```\nb", 60)) == "● a\n    let x = \"**no**\"\n    \n      # y\n  b\n"
+    // Marks without a pair, or that are not marks, stay.
+    for s in ["2 ** 3", "a **b", "a `b", "****", "#hash", "-x", "1.5", "**", "`", "``", "1.", "- "] { assert plain(markdown(s, 60)).contains(if s == "- " { "•" } else { s }) }
+    let r = markdown("x **b** `c` **d `e`**", 60)
+    for s in r[0].segs {
+        assert s.style.bold == (s.text.contains("b") || s.text.contains("d") || s.text.contains("e"))
+        assert (s.style.foreground == ink(ROSE).foreground) == (s.text == "c" || s.text == "e")
+    }
+    // A fence of four marks can hold one of three.
+    assert plain(markdown("````\n```\n````\nz", 60)) == "●   ```\n  z\n"
+}
+
+test "a long conversation scrolls and keeps its place" {
+    let a = app()
+    for i in 0..60u64 { hear(mut a, .Reply, "line ${i}.") }
+    let t = look(mut a, 80, 24)
+    assert t.contains("line 59.") && !t.contains("[Version]")
+    let _ = press_key(mut a, terminal.KEY_PAGE_UP)
+    paint(mut t, mut a)
+    assert !t.contains("line 59.") && t.contains("more rows · PgDn")
+    let seen = t.row(5)
+    let _ = receive(mut a, .Text { text: "new\n\ntext" })
+    paint(mut t, mut a)
+    assert t.row(5) == seen
+    let _ = receive(mut a, .Text { text: "\nand more" })
+    paint(mut t, mut a)
+    assert t.row(5) == seen
+    for _ in 0..40 { let _ = press_key(mut a, terminal.KEY_PAGE_UP); paint(mut t, mut a) }
+    assert t.contains("[Version]") && a.art_seen
+    let _ = enter(mut a, "next")
+    paint(mut t, mut a)
+    assert t.contains("❯ next") && a.up == 0
+}
+
+test "resizing wraps the conversation again" {
+    let a = app()
+    hear(mut a, .Reply, "word ".repeat(40))
+    let t = look(mut a, 120, 40)
+    let wide = a.body
+    t.resize(40, 40)
+    paint(mut t, mut a)
+    assert a.body > wide
+}
+
+test "/new leaves the start screen again" {
+    let a = app()
+    for _ in 0..60 { hear(mut a, .Note, "old") }
+    a.up = 5
+    let _ = receive(mut a, .Replace { entries: [Entry.new(.Note, "Fresh start")] })
+    let t = look(mut a, 80, 40)
+    assert t.contains("[Version]") && t.contains("· Fresh start") && !t.contains("old")
+}
+
+test "the status bar loses parts when narrow" {
+    let s = Status { model: "m", project: "tips", cost: 0.00123, tokens: 5 }
+    assert status_right(s, 40) == "tips · $$0.0012 · /help"
+    assert status_right(s, 20) == "$$0.0012 · /help"
+    assert status_right(s, 8) == "$$0.0012"
+    assert status_right(s, 3) == ""
+}

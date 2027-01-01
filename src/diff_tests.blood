@@ -1,0 +1,99 @@
+namespace bloody_code
+
+/// Rebuilds both files from the edits, so the difference can be trusted.
+priv fn edits_rebuild(before: str, after: str) -> bool {
+    let a = lines_with_ends(before)
+    let b = lines_with_ends(after)
+    let old = ""
+    let new = ""
+    for e in diff_edits(a, b) {
+        match e.op {
+            .Keep => {
+                old.push(a[e.at])
+                new.push(a[e.at])
+            },
+            .Drop => old.push(a[e.at]),
+            .Add => new.push(b[e.at]),
+        }
+    }
+    old == before && new == after
+}
+
+@overflow(wrap)
+priv fn next_random(mut r: u64) -> u64 {
+    r = r * 6364136223846793005 + 1442695040888963407
+    r >> 33
+}
+
+priv fn random_text(mut r: u64, words: u64) -> str {
+    let out = ""
+    let lines = next_random(mut r) % 40
+    for _ in 0..lines {
+        let w = next_random(mut r) % (words + 3)
+        if w == 0 { out.push("\n") }
+        else if w == 1 { out.push("end\r\n") }
+        else if w == 2 { out.push("ñandú ⋯\n") }
+        else { out.push("line $w\n") }
+    }
+    if next_random(mut r) % 4 == 0 { out.push("no end") }
+    out
+}
+
+test "applying a difference gives the new file" (seed: u64) {
+    let r = seed + 1
+    for i: u64 in 0..300 {
+        let words = 1 + i % 12
+        let before = random_text(mut r, words)
+        let after = random_text(mut r, words)
+        assert edits_rebuild(before, after)
+    }
+}
+
+test "every changed line is shown" (seed: u64) {
+    let r = seed + 99
+    for _ in 0..100 {
+        let before = random_text(mut r, 9)
+        let after = random_text(mut r, 9)
+        let a = lines_with_ends(before)
+        let b = lines_with_ends(after)
+        let added: u64 = 0
+        let removed: u64 = 0
+        for e in diff_edits(a, b) {
+            if e.op == Op.Add { added += 1 }
+            if e.op == Op.Drop { removed += 1 }
+        }
+        let (shown_added, shown_removed) = diff_size(diff_text("x", .Some(before), after))
+        assert shown_added == added
+        assert shown_removed == removed
+    }
+}
+
+test "a small change keeps three lines around" {
+    let before = "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+    assert diff_text("a/b.md", .Some(before), "1\n2\n3\n4\nfive\n6\n7\n8\n9\n")
+        == "a/b.md\n ⋯\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n ⋯"
+}
+
+test "edges of a file" {
+    assert diff_text("f", .None, "a\nb\n") == "f\n+a\n+b"
+    assert diff_text("f", .None, "") == "f"
+    assert diff_text("f", .Some("a\n"), "") == "f\n-a"
+    assert diff_text("f", .Some("a\n"), "a\n") == "f\n ⋯"
+    assert diff_text("f", .Some("a"), "a\n") == "f\n-a\n (no newline at the end of the file)\n+a"
+    assert diff_text("f", .Some("a\r\n"), "a\n") == "f\n-a␍\n+a"
+}
+
+test "big files stay quick, and far apart changes stay small" {
+    let before = ""
+    let after = ""
+    let other = ""
+    for i: u64 in 0..30000 {
+        before.push("line $i\n")
+        other.push("other $i\n")
+        after.push(if i == 5 || i == 29000 { "changed\n" } else { "line $i\n" })
+    }
+    assert edits_rebuild(before, after)
+    let (added, removed) = diff_size(diff_text("f", .Some(before.clone()), after))
+    assert added == 2 && removed == 2
+    assert edits_rebuild(before, other)
+}

@@ -1,0 +1,178 @@
+/// Turns the text of the conversation into rows that fit the window, with light Markdown for
+/// the replies.
+namespace bloody_code
+
+pub const BLOOD: u32 = 0xFF2A3C
+pub const CRIMSON: u32 = 0xA80014
+pub const MUTED: u32 = 0xB0686F
+pub const ROSE: u32 = 0xE08A93
+pub const GREY: u32 = 0x8A8485
+
+/// A piece of a row with a single look.
+pub struct Seg { pub text: str, pub style: tui.Style }
+pub struct Row { pub segs: Vec<Seg> }
+
+/// Up to which byte of a text each look goes.
+@derive(Copy)
+priv struct Look { end: u64, style: tui.Style }
+
+pub fn ink(rgb: u32, bold: bool = false) -> tui.Style {
+    tui.Style { foreground: ui.tokens.PackedColor.hex(rgb), bold }
+}
+
+/// Characters that take no room or change the direction of the text around them.
+priv fn is_hidden(c: u32) -> bool {
+    std.text.is_term_hazard(c)
+        || c == 0xAD || c == 0x34F || c == 0x115F || c == 0x1160 || c == 0x17B4 || c == 0x17B5
+        || (c >= 0x180B && c <= 0x180F) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E)
+        || (c >= 0x2060 && c <= 0x206F) || c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+        || c == 0xFFA0 || (c >= 0xFFF0 && c <= 0xFFFB) || (c >= 0x1D173 && c <= 0x1D17A)
+        || (c >= 0xE0000 && c <= 0xE0FFF)
+}
+
+/// Writes hidden characters as `<U+202E>`, so nobody approves something other than what it says.
+pub fn reveal(text: str) -> str {
+    let clean = text.replace("\r\n", "\n").replace("\t", "    ")
+    let out = ""
+    for c in clean.chars() {
+        if c != '\n' && is_hidden(c) {
+            out.push("<U+")
+            std.text.push_hex_u64_upper(mut out, c.to_u64(), 4)
+            out.push(">")
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+/// Adds `text` in rows of `cols` columns. The first one starts with `lead`; the rest, with as
+/// many spaces.
+priv fn wrap_looks(mut out: Vec<Row>, text: str, looks: Vec<Look>, lead: Vec<Seg>, cols: u64) {
+    let margin = 0u64
+    for s in lead { margin += std.text.str_width(s.text) }
+    let width = if cols > margin { cols - margin } else { 1 }
+    let at = 0u64
+    let first = true
+    while first || at < text.len() {
+        let segs: Vec<Seg> = []
+        if first {
+            for s in lead { segs.push(Seg { text: s.text.clone(), style: s.style }) }
+        } else {
+            segs.push(Seg { text: " ".repeat(margin), style: tui.Style {} })
+        }
+        first = false
+        let cut = ui.tokens.wrap_break(text, at, text.len(), width)
+        let from = at
+        for look in looks {
+            let to = std.num.min<u64>(look.end, cut.end)
+            if to > from {
+                segs.push(Seg { text: text[from..to].clone(), style: look.style })
+                from = to
+            }
+        }
+        out.push(Row { segs: move segs })
+        if cut.next <= at { break }
+        at = cut.next
+    }
+}
+
+/// Adds `text` with a single look, a line at a time.
+pub fn wrap_text(mut out: Vec<Row>, text: str, style: tui.Style, mark: str, mark_style: tui.Style, cols: u64) {
+    let first = true
+    let blank = " ".repeat(std.text.str_width(mark))
+    for line in text.split_views("\n") {
+        let lead: Vec<Seg> = [Seg { text: if first { mark.clone() } else { blank.clone() }, style: mark_style }]
+        wrap_looks(mut out, line, [Look { end: line.len(), style }], lead, cols)
+        first = false
+    }
+}
+
+/// Takes the marks out of a line: `**bold**` and `code`. A mark without its pair is left as it is.
+priv fn inline_looks(line: str, heading: bool, mut text: str) -> Vec<Look> {
+    let looks: Vec<Look> = []
+    let open = false
+    let at = 0u64
+    let plain = 0u64
+    while at < line.len() {
+        let code = line.byte(at) == '`'
+        let star = line.byte(at) == '*' && at + 1 < line.len() && line.byte(at + 1) == '*'
+        if !code && !star { at += 1; continue }
+        let inner = at + (if code { 1u64 } else { 2u64 })
+        let close = std.text.find_sub_in(line, inner, line.len(), if code { "`" } else { "**" })
+        let pairs = close is .Some(end) && end > inner && (code || line.byte(inner) != ' ')
+        if !pairs && !(star && open) { at = inner; continue }
+        let bold = heading || open
+        text.push(line[plain..at])
+        looks.push(Look { end: text.len(), style: tui.Style { bold } })
+        if code {
+            let end = close ?? inner
+            text.push(line[inner..end])
+            looks.push(Look { end: text.len(), style: ink(ROSE, bold) })
+            at = end + 1
+        } else {
+            open = !open
+            at = inner
+        }
+        plain = at
+    }
+    text.push(line[plain..line.len()])
+    looks.push(Look { end: text.len(), style: tui.Style { bold: heading || open } })
+    looks
+}
+
+/// Length of the list mark that starts `line` (`- `, `12. `), or 0.
+priv fn list_mark(line: str) -> u64 {
+    if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") { return 2 }
+    let n = 0u64
+    while n < line.len() && n < 4 && std.text.is_ascii_digit(line.byte(n)) { n += 1 }
+    if n > 0 && n + 1 < line.len() && (line.byte(n) == '.' || line.byte(n) == ')') && line.byte(n + 1) == ' ' { n + 2 } else { 0 }
+}
+
+/// Number of equal code marks that start `line` when there are at least three, or 0.
+priv fn fence_mark(line: str) -> u64 {
+    if !line.starts_with("```") && !line.starts_with("~~~") { return 0 }
+    let n = 3u64
+    while n < line.len() && line.byte(n) == line.byte(0) { n += 1 }
+    n
+}
+
+/// Adds a reply: headings, bold, code and lists.
+pub fn wrap_markdown(mut out: Vec<Row>, source: str, mark: str, mark_style: tui.Style, cols: u64) {
+    let blank = " ".repeat(std.text.str_width(mark))
+    let fence = 0u64
+    let fence_byte = 0u8
+    let first = true
+    for line in source.split_views("\n") {
+        let body = line.trim_start_view()
+        let indent = std.num.min<u64>(line.len() - body.len(), 12)
+        let ticks = fence_mark(body)
+        if fence == 0 && ticks > 0 { fence = ticks; fence_byte = body.byte(0); continue }
+        if fence > 0 && ticks >= fence && body.byte(0) == fence_byte && body.trim_end_view().len() == ticks { fence = 0; continue }
+        let lead: Vec<Seg> = [Seg { text: if first { mark.clone() } else { blank.clone() }, style: mark_style }]
+        first = false
+        if fence > 0 {
+            lead.push(Seg { text: "  ", style: tui.Style {} })
+            wrap_looks(mut out, line, [Look { end: line.len(), style: ink(ROSE) }], lead, cols)
+            continue
+        }
+        if body.starts_with("#") {
+            let n = 1u64
+            while n < body.len() && body.byte(n) == '#' { n += 1 }
+            if n <= 6 && n < body.len() && body.byte(n) == ' ' {
+                let text = ""
+                let looks = inline_looks(body[n + 1..body.len()], true, mut text)
+                wrap_looks(mut out, text, looks, lead, cols)
+                continue
+            }
+        }
+        let item = list_mark(body)
+        if indent > 0 { lead.push(Seg { text: " ".repeat(indent), style: tui.Style {} }) }
+        if item > 0 {
+            lead.push(Seg { text: if item == 2 { "• " } else { body[0..item].clone() }, style: ink(BLOOD) })
+        }
+        let text = ""
+        let looks = inline_looks(body[item..body.len()], false, mut text)
+        wrap_looks(mut out, text, looks, lead, cols)
+    }
+}

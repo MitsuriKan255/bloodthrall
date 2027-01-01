@@ -1,0 +1,135 @@
+namespace bloody_code
+
+/// What `locate` says: the place and its name, or the reason.
+priv fn found(root: str, path: str) -> str needs { std.sys.Fs } {
+    try { locate(root, path)?.name() } catch { Refused { why } => "no: $why" }
+}
+
+priv fn writable(root: str, path: str) -> str needs { std.sys.Fs } {
+    try {
+        let p = locate(root, path)?
+        check_writable(p)?
+        p.name()
+    } catch { Refused { why } => "no: $why" }
+}
+
+priv fn refuses(answer: str) -> bool { answer.starts_with("no: ") }
+
+priv fn put_text(path: str, text: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+}
+
+/// The first of `paths` that `accepted` lets through, or empty.
+priv fn first_accepted(root: str, paths: Vec<str>, to_write: bool) -> str needs { std.sys.Fs } {
+    for path in paths {
+        let answer = if to_write { writable(root, path) } else { found(root, path) }
+        if !refuses(answer) { return "[$path] gave $answer" }
+    }
+    ""
+}
+
+test "places inside the work folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        std.sys.Fs.make_dir_all("$root/demo/src")?
+        put_text("$root/demo/main.blood", "x")?
+        put_text("$root/demo/diseño.md", "x")?
+
+        assert found(root, "") == "."
+        assert found(root, ".") == "."
+        assert found(root, root) == "."
+        assert found(root, "demo/main.blood") == "demo/main.blood"
+        assert found(root, "./demo//main.blood/") == "demo/main.blood"
+        assert found(root, "$root/demo/main.blood") == "demo/main.blood"
+        assert found(root, "demo/new/deep/file.md") == "demo/new/deep/file.md"
+        // The names on disk win, on a disk that ignores case and Unicode forms.
+        assert found(root, "DEMO/Main.BLOOD") == "demo/main.blood"
+        assert found(root, "demo/disen\u{0303}o.md") == "demo/diseño.md"
+        assert writable(root, "DEMO/Main.BLOOD") == "demo/main.blood"
+        assert writable(root, "demo/diseño.md") == "demo/diseño.md"
+        assert writable(root, "demo/otra señal.md") == "demo/otra señal.md"
+    }
+}
+
+test "places that are refused" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = t.path()
+        let root = "$base/work"
+        std.sys.Fs.make_dir_all("$root/demo/folder")?
+        std.sys.Fs.make_dir_all("$base/work2")?
+        std.sys.Fs.make_dir_all("$base/outside")?
+        put_text("$base/outside/secret.md", "x")?
+        put_text("$root/demo/main.blood", "x")?
+        put_text("$root/demo/.env", "x")?
+        std.sys.Fs.symlink("$base/outside", "$root/demo/out")?
+        std.sys.Fs.symlink("$base/outside", "$root/linked")?
+        std.sys.Fs.symlink("$base/outside/secret.md", "$root/demo/link.md")?
+        std.sys.Fs.symlink("$base/outside/missing.md", "$root/demo/dangling.md")?
+
+        let long = std.text.repeat("a", 250)
+        let deep = std.text.repeat("a/", 600)
+        assert first_accepted(root, [
+            "..", "demo/../../outside/secret.md", "demo/..", "/etc/hosts", "~/x.md", "~root/x.md",
+            "$base/work2/x.md", "$base/outside/secret.md", "demo/out/secret.md", "demo/out", "linked/secret.md",
+            "demo/link.md", "demo/dangling.md", "DEMO/LINK.md", "demo/.env", "demo/.ENV", "demo/.env.local",
+            "demo/.Env.production/x", "demo/notes.rtf", "demo/notes.RTF", "demo/a\nb.md", "demo/a\u{0}b.md", "demo/a\u{202e}b.md",
+            "demo/main.blood.", "demo/main.blood ", "demo/ main.blood", "demo/...", "demo/main.blood/x.md",
+            "demo/main.blood/..namedfork/rsrc", "demo/$long.md", deep,
+        ], false) == ""
+        assert found(root, "demo/.env.example") == "demo/.env.example"
+    }
+}
+
+test "files that are not written" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        std.sys.Fs.make_dir_all("$root/demo/folder.md")?
+        std.sys.Fs.make_dir_all("$root/demo/.git")?
+        std.sys.Fs.make_dir_all("$root/.hidden")?
+        put_text("$root/AGENTS.md", "x")?
+        put_text("$root/demo/one.md", "x")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$root/demo/one.md"), std.path.OsPath.from_str("$root/demo/two.md"))?
+
+        assert first_accepted(root, [
+            "", "demo", "AGENTS.md", "main.blood", "agents.MD", "other/main.blood", ".hidden/main.blood",
+            "demo/.git/config", "demo/.git/hooks/x.md", "demo/.GIT/x.md", "demo/.github/x.md", "demo/.blood", "demo/.md",
+            "demo/x.py", "demo/x.sh", "demo/Makefile", "demo/x.blood.sh", "demo/x.js", "demo/x.html", "demo/x.c",
+            "demo/other.lock", "demo/.gitmodules", "demo/.env.example", "demo/folder.md", "demo/one.md", "demo/two.md",
+            "demo/pac\u{212a}age.blood", "demo/work\u{017f}pace.blood", "demo/a:b.md", "demo/a\\b.md", "demo/a\u{200d}b.md",
+            "demo/x.md/y.sh",
+        ], true) == ""
+        for good in [
+            "demo/main.blood", "demo/a/b/c_tests.blood", "demo/README.md", "demo/X.BLOOD", "demo/package.blood",
+            "demo/package.lock", "demo/.gitignore", "demo/.gitattributes", "demo/a.txt", "demo/a.json", "demo/a.csv",
+            "demo/a.toml", "demo/x.md/y.md",
+        ] {
+            assert writable(root, good) == good
+        }
+        for manifest in ["demo/package.blood", "demo/PACKAGE.blood", "demo/sub/package.blood", "demo/Package.LOCK", "demo/workspace.blood"] {
+            assert is_manifest(locate(root, manifest)?)
+        }
+        assert !is_manifest(locate(root, "demo/my_package.blood")?)
+    }
+}
+
+test "projects by name" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        std.sys.Fs.make_dir_all("$root/demo/inner")?
+        std.sys.Fs.make_dir_all("$root/.hidden")?
+        put_text("$root/file.md", "x")?
+        assert locate_project(root, "DEMO")?.rel == "demo"
+        for bad in ["", ".", "demo/inner", "missing", "file.md", ".hidden", "-x", "../x"] {
+            let ok = try { let _ = locate_project(root, bad)?; true } catch { Refused { .. } => false }
+            assert !ok
+        }
+    }
+}

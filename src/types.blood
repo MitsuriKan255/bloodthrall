@@ -1,0 +1,144 @@
+/// Types and services shared by every part of Bloody Code.
+namespace bloody_code
+
+pub const VERSION: str = "0.1.0"
+pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash"
+
+/// The user pressed Esc, or the program is closing.
+@derive(Copy, std.Eq)
+pub struct Stopped {}
+
+/// What the background worker tells the screen.
+pub enum Msg {
+    /// Moves the animation to this millisecond.
+    Frame { ms: u64 },
+    /// One more piece of the reply being written.
+    Text { text: str },
+    /// A whole entry for the conversation.
+    Add { entry: Entry },
+    /// A permission to ask. The answer goes back through `Effect.Answer`.
+    Ask { ask: Ask },
+    /// Model, project and cost shown in the status bar.
+    Status { status: Status },
+    /// Replaces the conversation (`/new`, `/resume`).
+    Replace { entries: Vec<Entry> },
+    /// The worker is waiting for the next order.
+    Done,
+}
+
+@derive(Copy, std.Eq)
+pub enum Kind {
+    /// What the user wrote.
+    User,
+    /// What the model wrote: light Markdown.
+    Reply,
+    /// A notice from Bloody Code itself.
+    Note,
+    /// Something went wrong.
+    Problem,
+    /// An action that worked, one line: `read demo/main.blood`.
+    Step,
+    /// An action that failed, one line.
+    StepFailed,
+    /// A change to a file: the first line is its path; then each line starts with ` `, `-` or `+`.
+    Diff,
+}
+
+pub struct Entry { pub kind: Kind, pub text: str }
+
+pub fn Entry.new(kind: Kind, move text: str) -> Entry { Entry { kind, text: move text } }
+
+pub struct Ask {
+    /// One line: `Run demo?`.
+    pub title: str,
+    /// More lines under the title, or empty. The full diff goes before, as an `Entry`.
+    pub detail: str,
+    /// Whether "yes, for this session" is offered.
+    pub session: bool,
+}
+
+@derive(Copy, std.Eq)
+pub enum Answer { Yes, Always, No }
+
+pub struct Status {
+    pub model: str,
+    /// Folder of the current project, or empty.
+    pub project: str,
+    /// Dollars spent in this session.
+    pub cost: f64,
+    /// Tokens the last request took.
+    pub tokens: u64,
+}
+
+/// The screen, seen from the worker.
+pub service Front {
+    fn tell(move m: Msg);
+    /// Asks the user and waits.
+    fn ask(move a: Ask) -> Answer fails { Stopped };
+}
+
+/// A tool call the model asks for. `args` is the raw JSON text it wrote.
+pub struct Call { pub id: str, pub name: str, pub args: str }
+
+/// A whole reply from the model.
+pub struct Reply {
+    pub text: str = "",
+    /// Thinking text; it goes back with the reply, or some models refuse the next request.
+    pub reasoning: str = "",
+    /// Raw `reasoning_details` items joined with commas, only when they carry a signature.
+    pub details: str = "",
+    pub calls: Vec<Call> = [],
+    /// `stop`, `tool_calls`, `length`… or empty when the stream was cut.
+    pub finish: str = "",
+    pub cost: f64 = 0.0,
+    pub prompt_tokens: u64 = 0,
+    pub total_tokens: u64 = 0,
+}
+
+/// A failed request, explained for the user.
+pub struct ApiError { pub text: str }
+
+pub struct ModelInfo {
+    pub id: str,
+    pub name: str,
+    /// Dollars per million tokens.
+    pub input: f64,
+    pub output: f64,
+    pub context: u64,
+}
+
+/// The model behind the agent. Tests use a scripted one: they never spend money.
+pub service Brain {
+    /// Sends one request (a JSON body without `stream`, `usage` or `provider`) and streams the
+    /// text to `Front` while it arrives.
+    fn complete(body: str) -> Reply fails { ApiError, Stopped };
+    /// Models that can use tools.
+    fn models() -> Vec<ModelInfo> fails { ApiError, Stopped };
+}
+
+/// What a tool gives back to the model.
+pub struct ToolResult { pub ok: bool, pub text: str }
+
+/// A file as it was before the last request changed it, for `/undo`.
+pub struct Saved { pub path: str, pub before: Option<str> }
+
+/// What the tools need to know and may change.
+pub struct Desk {
+    /// Real path of the work folder, without a final slash.
+    pub root: str,
+    /// The user's home, to find the Blood compiler.
+    pub home: str,
+    /// Bloody Code's settings folder (`~/.bloody-code`).
+    pub settings: str,
+    /// Folder for temporary files, from TMPDIR.
+    pub tmp: str = "/tmp",
+    /// Folder of the current project inside `root`, or empty.
+    pub project: str = "",
+    /// "Yes, for this session" given for file changes.
+    pub edits_ok: bool = false,
+    /// "Yes, for this session" given for running code.
+    pub runs_ok: bool = false,
+    /// Projects with changes that have not passed `check` and `test` yet.
+    pub dirty: Vec<str> = [],
+    pub undo: Vec<Saved> = [],
+}

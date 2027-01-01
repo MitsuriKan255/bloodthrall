@@ -1,0 +1,231 @@
+namespace bloody_code
+
+/// A model and a user that follow a script, and remember what they were told.
+priv struct Script {
+    replies: Vec<Reply> = [],
+    answers: Vec<Answer> = [],
+    bodies: Vec<str> = [],
+    shown: Vec<str> = [],
+    asked: Vec<str> = [],
+    /// Esc is pressed when the program asks.
+    escape: bool = false,
+}
+
+
+layer Brain.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Brain {
+    fn complete(body: str) -> Reply fails { ApiError, Stopped } {
+        let next: Option<Reply> = book.with_mutex { mut s =>
+            s.bodies.push(body.clone())
+            if s.replies.len() == 0 { Option.None } else { Option.Some(s.replies.remove(0) ?? Reply {}) }
+        }
+        let .Some(r) = move next else { fail ApiError { text: "no more replies" } }
+        if r.finish == "STOP" { fail Stopped {} }
+        move r
+    }
+    fn models() -> Vec<ModelInfo> fails { ApiError, Stopped } {
+        [
+            ModelInfo { id: "cheap/one", name: "Cheap One", input: 0.1, output: 0.5, context: 1000 },
+            ModelInfo { id: "dear/two", name: "Dear Two", input: 10.0, output: 50.0, context: 200000 },
+        ]
+    }
+}
+
+layer Front.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Front {
+    fn tell(move m: Msg) {
+        let text = match m {
+            .Add { entry } => entry.text.clone(),
+            .Replace { entries } => "replace ${entries.len()}",
+            .Done => "done",
+            _ => "",
+        }
+        if text.len() > 0 { book.with_mutex { mut s => s.shown.push(text.clone()) } }
+    }
+    fn ask(move a: Ask) -> Answer fails { Stopped } {
+        let escape = book.with_mutex { mut s =>
+            s.asked.push("${a.title} ${a.detail}")
+            s.escape
+        }
+        if escape { fail Stopped {} }
+        book.with_mutex { mut s => s.answers.remove(0) ?? .No }
+    }
+}
+
+priv fn says(text: str) -> Reply { Reply { text: text.clone(), finish: "stop", cost: 0.001, total_tokens: 100 } }
+priv fn calls(name: str, args: str = "{}") -> Reply {
+    Reply { calls: [Call { id: "c1", name: name.clone(), args: args.clone() }], finish: "tool_calls", cost: 0.001, total_tokens: 100 }
+}
+
+/// A change to the program of the project.
+priv fn writes() -> Reply { calls("write_file", "{\"path\":\"demo/main.blood\",\"content\":\"namespace demo\\n\"}") }
+
+/// Stands in for the compiler: says which command it got, and fails if the project has `fail-<command>.txt`.
+priv const COMPILER: str = "#!/bin/sh\nif [ -e \"fail-$$1.txt\" ]; then echo \"result of $$1\"; exit 1; fi\necho \"result of $$1 passed=1 failed=0\"\n"
+
+/// Runs `lines` in a temporary folder with the project `demo` and returns what happened.
+priv fn play(move script: Script, lines: Vec<str>, check: (Worker, Script) -> (), broken: str = "") needs { std.sys.Host } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move t)
+    let root = "${t.path()}/work"
+    std.sys.Fs.make_dir_all("${root}/demo")?
+    std.sys.Fs.make_dir_all("${t.path()}/settings/skills/review")?
+    std.sys.Fs.write_atomic("${t.path()}/settings/skills/review/SKILL.md", "---\ndescription: Finds bugs.\n---\nLOOK CLOSELY")?
+    std.sys.Fs.write_atomic("${root}/demo/package.blood", "")?
+    if broken.len() > 0 { std.sys.Fs.write_atomic("${root}/demo/fail-${broken}.txt", "x")? }
+    std.sys.Fs.make_dir_all("${t.path()}/home/.blood/bin")?
+    std.sys.Fs.write_atomic("${t.path()}/home/.blood/bin/blood", COMPILER)?
+    let _ = std.sys.run_argvs([["/bin/chmod", "755", "${t.path()}/home/.blood/bin/blood"]], 1)?
+    let book = std.sync.Shared.new_mutex(move script)
+    defer std.sync.Shared.release_mutex(move book)
+    provide { Brain.Script(book), Front.Script(book) } {
+        let w = Worker.new(Desk { root, home: "${t.path()}/home", settings: "${t.path()}/settings" })
+        for l in lines {
+            let how = w.handle(l)
+            w.finish(how)
+        }
+        book.with_mutex { mut s => check(w, s) }
+    }
+}
+
+priv fn shows(s: Script, text: str) -> bool { s.shown.find_index({ x => x.contains(text) }) is .Some(_) }
+
+test "answers, adds up the cost and saves" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("hello")] }, ["hi there"]) { w, s =>
+            assert w.chat.messages.len() == 2 && w.chat.cost == 0.001 && w.chat.title == "hi there"
+            assert s.bodies.len() == 1 && s.bodies[0].contains("hi there") && s.bodies[0].contains("only program in Blood")
+            let c = std.json.Cursor.new(s.bodies[0])
+            assert (c.str_or("model", "") ?? "") == DEFAULT_MODEL
+            assert past_sessions(w.desk.settings, 5).len() == 1
+            assert shows(s, "done")
+        }?
+    }
+}
+
+test "acts, then checks and tests before finishing" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), says("ready")], answers: [.Yes, .Yes] }, ["do it"]) { w, s =>
+            assert shows(s, "blood check demo") && shows(s, "blood test demo: 1 passed") && w.desk.dirty.len() == 0
+            assert s.asked.len() == 2 && s.bodies.len() == 2 && s.bodies[1].contains("main.blood written")
+        }?
+    }
+}
+
+test "its own tests count, so nothing is run twice" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), calls("blood", "{\"command\":\"test\",\"project\":\"demo\"}"), says("ready")], answers: [.Yes, .Yes] }, ["do it"]) { w, s =>
+            assert s.asked.len() == 2 && w.desk.dirty.len() == 0 && !shows(s, "blood check")
+        }?
+        play(Script { replies: [writes(), calls("blood", "{\"command\":\"check\",\"project\":\"demo\"}"), says("ready")], answers: [.Yes, .Yes] }, ["do it"]) { _, s =>
+            assert s.asked.len() == 2 && s.asked[1].contains("Run the tests") && shows(s, "blood test demo")
+        }?
+    }
+}
+
+test "broken work goes back to the model, at most five times" {
+    provide { std.sys.Host } {
+        let replies: Vec<Reply> = [writes()]
+        for _ in 0..20 { replies.push(says("ready")) }
+        play(Script { replies: move replies, answers: [.Yes] }, ["do it"], { w, s =>
+            assert s.bodies.len() == 7 && shows(s, "after 5 attempts")
+            assert s.bodies[6].contains("result of check")
+            assert w.desk.dirty.len() == 1
+        }, "check")?
+    }
+}
+
+test "refusing the tests is respected" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), says("ready")], answers: [.Yes, .No] }, ["do it"]) { w, s =>
+            assert shows(s, "have not been run") && w.desk.dirty.len() == 0 && s.bodies.len() == 2
+        }?
+    }
+}
+
+test "never more than forty steps" {
+    provide { std.sys.Host } {
+        let replies: Vec<Reply> = []
+        for _ in 0..60 { replies.push(calls("list_files")) }
+        play(Script { replies: move replies }, ["loop"]) { _, s =>
+            assert s.bodies.len() == 40 && shows(s, "after 40 steps")
+        }?
+    }
+}
+
+test "stopping leaves a conversation that can go on" {
+    provide { std.sys.Host } {
+        let two = Reply { calls: [Call { id: "a", name: "new_project", args: "{\"name\":\"other\"}" }, Call { id: "b", name: "list_files", args: "{}" }], finish: "tool_calls" }
+        play(Script { replies: [move two, says("ok")], escape: true }, ["first", "second"]) { w, s =>
+            // user, assistant, two results, user, assistant
+            assert w.chat.messages.len() == 6 && w.open_calls.len() == 0
+            assert w.chat.messages[2].contains("\"a\"") && w.chat.messages[3].contains("\"b\"")
+            assert shows(s, "Stopped.")
+        }?
+    }
+}
+
+test "a failed request is explained and nothing is lost" {
+    provide { std.sys.Host } {
+        play(Script {}, ["hi"]) { w, s =>
+            assert shows(s, "no more replies") && w.chat.messages.len() == 1
+        }?
+        play(Script { replies: [Reply { finish: "stop" }, Reply { text: "half", finish: "" }] }, ["a", "b"]) { _, s =>
+            assert shows(s, "empty reply") && shows(s, "connection closed")
+        }?
+    }
+}
+
+test "the model is chosen seeing its price first" {
+    provide { std.sys.Host } {
+        play(Script { answers: [.No, .Yes] }, ["/model", "/model DEAR", "/model dear/two", "/model cheap/one", "/model zzz"]) { w, s =>
+            assert shows(s, "$$10.00 in, $$50.00 out") && shows(s, "Still using")
+            assert w.chat.model == "cheap/one" && load_choice(w.desk.settings).model == "cheap/one"
+            assert s.asked.len() == 2 && s.asked[1].contains("$$0.10 in") && shows(s, "matches \"zzz\"")
+        }?
+    }
+}
+
+test "compact keeps only the summary, and a failure keeps everything" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("one"), says("THE SUMMARY"), says("two")] }, ["a", "/compact", "b"]) { w, s =>
+            assert w.chat.messages.len() == 4 && w.chat.messages[0].contains("THE SUMMARY")
+            assert !s.bodies[1].contains("\"tools\"")
+        }?
+        play(Script { replies: [says("one"), Reply { text: "half", finish: "" }] }, ["a", "/compact"]) { w, s =>
+            assert w.chat.messages.len() == 2 && shows(s, "stays as it was")
+        }?
+    }
+}
+
+test "a long conversation is summarised on its own" {
+    provide { std.sys.Host } {
+        let long = says("one")
+        long.total_tokens = 250000
+        play(Script { replies: [move long, says("SUM"), says("two")] }, ["a", "b"]) { w, s =>
+            assert s.bodies.len() == 3 && s.bodies[2].contains("SUM") && s.bodies[2].contains("Go on with the task")
+            assert w.chat.tokens == 100
+        }?
+    }
+}
+
+test "resume, new, project, skills, cost and unknown orders" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("**one**"), says("bugs")] }, [
+            "remember this", "/new", "/resume", "/resume 1", "/resume 9", "/project", "/project demo", "/project nope",
+            "/skills", "/review the parser", "/cost", "/permissions", "/init", "/nope", "/undo",
+        ]) { w, s =>
+            assert shows(s, "replace 0") && shows(s, "1. 20") && shows(s, "replace 2")
+            assert w.desk.project == "demo" && shows(s, "no project called nope")
+            assert shows(s, "/review  Finds bugs") && s.bodies[1].contains("LOOK CLOSELY") && s.bodies[1].contains("the parser")
+            assert s.bodies[1].contains("remember this")
+            assert shows(s, "$$0.00") && shows(s, "always asks") && shows(s, "I do not know /nope") && shows(s, "no file changes")
+        }?
+    }
+}
+
+test "what was allowed does not outlive the conversation" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), says("ok")], answers: [.Always] }, ["go", "/new"]) { w, _ =>
+            assert !w.desk.runs_ok && !w.desk.edits_ok
+        }?
+    }
+}

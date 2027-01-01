@@ -1,0 +1,130 @@
+#!/bin/zsh -f
+# Opens Bloody Code inside its sandbox. The OpenRouter key goes from the Keychain to the program
+# through a pipe: it is never in a file, in the environment or in the arguments.
+emulate -R zsh
+setopt no_unset
+program=${0:A:h:h}
+settings=$HOME/.bloody-code
+# Kept out of `settings`, because programs inside the sandbox can write there.
+choice=$HOME/.config/bloody-code/folder
+service=bloody-code
+api=https://openrouter.ai/api/v1
+
+red=$'\e[1;38;2;255;45;60m' dim=$'\e[38;2;170;105;110m' off=$'\e[0m'
+[[ -n ${NO_COLOR-} || ! -t 1 ]] && red= dim= off=
+die() { print -ru2 -- "bloody-code: $1"; exit 1 }
+
+# Everything in the work folder can be changed from inside the sandbox, so some are refused.
+check_folder() {
+  local real=${1:A}
+  [[ $real == /* && $real != *[$'\n\r']* ]] || { print -u2 "That is not a folder."; return 1 }
+  local guarded
+  for guarded in $HOME $program $settings ${choice:h} $HOME/.blood; do
+    if [[ ${guarded:A}/ == ${real%/}/* ]]; then
+      print -ru2 -- "$real cannot be the work folder, because ${guarded:A} is in it."
+      return 1
+    fi
+  done
+  [[ $real/ != ${settings:A}/* && $real/ != ${program:A}/* ]] || { print -u2 "Choose a folder outside Bloody Code's own."; return 1 }
+}
+
+save_folder() {
+  local given=${1/#\~/$HOME}
+  check_folder $given || return 1
+  mkdir -p -- $given ${choice:h} || return 1
+  print -r -- ${given:A} > $choice
+}
+
+ask_folder() {
+  local answer
+  print -r -- "${red}1. Work folder${off}"
+  print -r -- "   Your projects go here. It is the only place where Bloody Code can change your files."
+  while true; do
+    read -r "answer?   Folder [~/Bloody-Code]: " || exit 1
+    save_folder ${answer:-$HOME/Bloody-Code} && break
+  done
+}
+
+# The key is typed into `read` and handed over through standard input, so `ps` never shows it.
+ask_key() {
+  local key code
+  print -r -- "${red}$1OpenRouter key${off}"
+  print -r -- "   Create one at ${red}https://openrouter.ai/settings/keys${off} (give it a spending limit)."
+  print -r -- "   ${dim}It is kept in the macOS Keychain, and it is not shown while you paste it.${off}"
+  while true; do
+    read -rs "key?   Paste it and press Enter: " || { print; exit 1 }
+    print
+    key=${key//[[:space:]]/}
+    [[ -n $key ]] || { print "   Nothing was pasted."; continue }
+    [[ $key != *[^A-Za-z0-9_-]* ]] || { print "   That does not look like a key: it has other characters."; continue }
+    print -rn -- "   Checking it… "
+    code=$(print -r -- "header = \"Authorization: Bearer $key\"" | /usr/bin/curl -q -s -m 15 -o /dev/null -w '%{http_code}' -K - $api/key)
+    case $code in
+      200) print "it works." ;;
+      401|403) print "OpenRouter does not accept it. Try again."; continue ;;
+      *) print "could not reach OpenRouter, so it is saved without checking." ;;
+    esac
+    print -r -- "add-generic-password -U -s $service -a openrouter -l \"Bloody Code (OpenRouter)\" -w $key" | /usr/bin/security -i >/dev/null \
+      || die "the Keychain did not save the key."
+    return
+  done
+}
+
+has_key() { /usr/bin/security find-generic-password -s $service -a openrouter >/dev/null 2>&1 }
+
+case ${1-} in
+  key)
+    [[ -t 0 ]] || die "open it in a terminal to paste the key."
+    ask_key ""
+    print "   Saved. Open it with: bloody-code"
+    exit ;;
+  folder)
+    if (( $# > 1 )); then save_folder $2 || exit 1; fi
+    if [[ -r $choice ]]; then print -r -- "$(<$choice)"; else print -r -- "$HOME/Bloody-Code"; fi
+    exit ;;
+  --version|--help|-h) exec $program/bloody_code $1 ;;
+esac
+
+[[ -x $program/bloody_code ]] || die "the program is not built. Run: ${(q)program}/install.sh"
+[[ -t 0 && -t 1 ]] || die "it needs a terminal: open it without redirecting its input or output."
+
+# The first time, it asks for what is missing.
+if [[ ! -r $choice ]] || ! has_key; then
+  print -r -- $'\n'"${red}BLOODY CODE${off} ${dim}· a coding agent that only programs in Blood${off}"$'\n'
+  if [[ ! -r $choice ]]; then ask_folder; print; fi
+  if ! has_key; then ask_key "2. "; print; fi
+  print -r -- "   Ready. ${dim}If a firewall asks about bloody_code, it is the connection to OpenRouter.${off}"
+  read -rs "?   Press Enter to start. " || exit 1
+  print
+fi
+
+work=$(<$choice)
+[[ -d $work ]] || die "the work folder $work does not exist. Choose another with: bloody-code folder <path>"
+check_folder $work || exit 1
+
+umask 077
+mkdir -p $settings/sessions $settings/tmp $settings/skills
+find $settings/tmp -mindepth 1 -mtime +2 -delete 2>/dev/null
+# Only what is missing: after the first time, they are the user's to change.
+for skill in $program/share/skills/*(/); do
+  [[ -e $settings/skills/${skill:t} ]] || cp -R $skill $settings/skills/
+done
+[[ -e $settings/memory.md ]] || cp $program/share/memory.md $settings/memory.md
+[[ -e $work/AGENTS.md ]] || cp $program/share/AGENTS.md $work/AGENTS.md
+# Its own compiler cache: a program written by the model must not touch the one you use outside.
+# `cp -c` shares the disk blocks, so the copy takes no space and saves downloading again.
+if [[ ! -d $settings/cache/blood ]]; then
+  mkdir -p $settings/cache/blood/v1
+  [[ -d $HOME/.cache/blood/v1/pkgs ]] && cp -Rc $HOME/.cache/blood/v1/pkgs $settings/cache/blood/v1/
+fi
+
+key=$(/usr/bin/security find-generic-password -s $service -a openrouter -w 2>/dev/null)
+# A clean environment: whatever keys your terminal holds stay out of its reach.
+clean=(HOME=$HOME PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null XDG_CACHE_HOME=$settings/cache TMPDIR=$settings/tmp BLOODY_CODE_WORK=$work)
+for name in TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION LANG LC_ALL LC_CTYPE NO_COLOR; do
+  [[ -n ${(P)name-} ]] && clean+=("$name=${(P)name}")
+done
+cd $work || exit 1
+exec /usr/bin/env -i $clean /usr/bin/sandbox-exec \
+  -D HOME=${HOME:A} -D WORK=${work:A} -D PARENT=${work:A:h} -D SETTINGS=${settings:A} -D PROGRAM=$program \
+  -f $program/share/sandbox.sb $program/bloody_code "$@" 3< <(print -rn -- "$key")

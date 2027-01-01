@@ -1,0 +1,52 @@
+; Bloody Code's sandbox. The bloody-code command applies it at the start, and every program it
+; launches inherits it: nothing inside can take it off.
+(version 1)
+(allow default)
+
+; The only places it can write to. Its temporary files go in SETTINGS/tmp, away from the ones
+; other programs keep.
+(deny file-write*)
+(allow file-write*
+  (subpath (param "WORK"))
+  (subpath (param "SETTINGS"))
+  (subpath "/dev"))
+; Its own rules are the user's: a program written by the model must not be able to change them.
+(deny file-write*
+  (literal (string-append (param "WORK") "/AGENTS.md"))
+  (literal (string-append (param "SETTINGS") "/memory.md"))
+  (subpath (string-append (param "SETTINGS") "/skills")))
+
+; In the home folder it only reads what it needs. Then the keys, wherever they are.
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data
+  (literal (param "HOME"))
+  (literal (param "PARENT"))
+  (subpath (param "WORK"))
+  (subpath (param "SETTINGS"))
+  (subpath (param "PROGRAM"))
+  (subpath (string-append (param "HOME") "/.blood")))
+(deny file-read-data
+  (regex #"/\.env$")
+  (regex #"/\.env\.(local|development|production|staging|test)(\.local)?$")
+  (regex #"\.rtf$"))
+
+; Neither the Keychain nor the clipboard.
+(deny process-exec (literal "/usr/bin/security"))
+(deny mach-lookup
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.securityd")
+  (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.pasteboard.1"))
+
+; Nor other computers, other apps, or jobs that stay behind.
+(deny process-exec
+  (literal "/usr/bin/ssh") (literal "/usr/bin/scp") (literal "/usr/bin/sftp")
+  (literal "/usr/bin/osascript") (literal "/bin/launchctl")
+  (literal "/usr/bin/open") (literal "/usr/bin/crontab") (literal "/usr/bin/at")
+  (literal "/usr/bin/shortcuts") (literal "/usr/bin/automator"))
+(deny lsopen)
+(deny appleevent-send)
+
+; It can only stop programs it launched.
+(deny signal)
+(allow signal (target same-sandbox))

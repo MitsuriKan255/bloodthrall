@@ -1,0 +1,346 @@
+/// The worker: turns each order from the screen into requests to the model and actions.
+namespace bloody_code
+
+/// Requests to the model for one order from the user.
+priv const MAX_STEPS: u64 = 40
+/// Times the model may try to fix its own work before the user is told.
+priv const MAX_FIXES: u64 = 5
+/// A longer conversation is summarised: every request pays for all of it again.
+priv const MAX_TOKENS: u64 = 200_000
+/// Marks messages written by Bloody Code itself, which `/resume` does not show.
+priv const OWN: str = "[Bloody Code] "
+
+pub struct Worker {
+    pub desk: Desk,
+    pub chat: Session,
+    pub skills: Vec<Skill>,
+    /// Calls the model made that have no result yet. Each needs one or the next request is refused.
+    pub open_calls: Vec<str> = [],
+}
+
+pub fn Worker.new(move desk: Desk) -> Worker needs { std.sys.Fs, std.sys.Clock } {
+    let chat = Session.new(load_choice(desk.settings))
+    let skills = load_skills(desk.settings)
+    Worker { desk: move desk, chat: move chat, skills: move skills }
+}
+
+/// How an order ended.
+@derive(std.Eq)
+pub enum Outcome { Ok, Stopped, Failed { text: str } }
+
+pub fn say(kind: Kind, move text: str) needs { Front } { Front.tell(.Add { entry: Entry.new(kind, move text) }) }
+
+pub fn Worker.status(w: Worker) -> Status {
+    Status { model: w.chat.model.clone(), project: w.desk.project.clone(), cost: w.chat.cost, tokens: w.chat.tokens }
+}
+
+/// Carries out one line from the user. It may run inside a cancelled scope: what must happen
+/// whatever the ending goes in `finish`.
+pub fn Worker.handle(mut w: Worker, line: str) -> Outcome needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        w.order(line)?
+        Outcome.Ok
+    } catch {
+        Stopped {} => .Stopped,
+        ApiError { text } => .Failed { text },
+        std.sys.IoError { kind, path } => .Failed { text: "Could not save or read ${path} (${kind})." },
+    }
+}
+
+/// Leaves everything ready for the next order.
+pub fn Worker.finish(mut w: Worker, how: Outcome) needs { Front, std.sys.Fs } {
+    for id in w.open_calls { w.chat.messages.push(tool_message(id, "The user stopped this before it finished.")) }
+    w.open_calls.clear()
+    match how {
+        .Ok => {},
+        .Stopped => say(.Note, "Stopped. Tell me how to go on."),
+        .Failed { text } => say(.Problem, text.clone()),
+    }
+    w.chat.project = w.desk.project.clone()
+    let saved = try {
+        w.chat.save(w.desk.settings)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !saved { say(.Problem, "Could not save this conversation.") }
+    Front.tell(.Status { status: w.status() })
+    Front.tell(.Done)
+}
+
+priv fn tool_message(id: str, content: str) -> str {
+    "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(content)}}"
+}
+
+priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
+    if !line.starts_with("/") { return w.request(line)? }
+    let word = line.split(" ")[0].clone()
+    let rest = line[word.len()..line.len()].trim_view().to_owned()
+    if word == "/new" || word == "/clear" { w.start_again() }
+    else if word == "/model" { w.pick_model(rest)? }
+    else if word == "/resume" { w.resume(rest) }
+    else if word == "/compact" { w.compact()? }
+    else if word == "/init" {
+        if w.desk.project.len() == 0 { say(.Note, "Choose a project first with /project <name>.") } else { w.request(INIT)? }
+    }
+    else if word == "/project" { w.pick_project(rest) }
+    else if word == "/skills" { w.list_skills() }
+    else if word == "/permissions" { w.permissions(rest) }
+    else if word == "/undo" { w.undo_last() }
+    else if word == "/cost" { w.cost() }
+    else {
+        for s in w.skills {
+            if word == "/${s.name}" {
+                let text = read_small("${w.desk.settings}/skills/${s.name}/SKILL.md")
+                let ask = if rest.len() > 0 { rest.clone() } else { "Do it on the current project." }
+                return w.request("Follow this skill (${s.name}):\n\n${text}\n\nThe user asks: ${ask}")?
+            }
+        }
+        say(.Note, "I do not know ${word}. Type /help to see what there is.")
+    }
+}
+
+/// The body of the next request.
+priv fn Worker.body(w: Worker, with_tools: bool) -> str needs { std.sys.Fs } {
+    let out = "{\"model\":${std.json.encode(w.chat.model)},\"max_tokens\":32000,\"messages\":["
+    out.push(message("system", system_prompt(w.desk, w.skills)))
+    for m in w.chat.messages { out.push(","); out.push(m) }
+    out.push("]")
+    if with_tools { out.push(",\"tools\":"); out.push(tool_specs()) }
+    out.push("}")
+    out
+}
+
+priv fn Worker.ask_model(mut w: Worker, with_tools: bool) -> Reply needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped } {
+    let r = Brain.complete(w.body(with_tools))?
+    w.chat.cost += r.cost
+    if r.total_tokens > 0 { w.chat.tokens = r.total_tokens }
+    Front.tell(.Status { status: w.status() })
+    r
+}
+
+/// One request from the user: the model answers and acts until it has nothing left to do.
+priv fn Worker.request(mut w: Worker, text: str) needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ApiError, Stopped, std.sys.IoError } {
+    w.desk.undo.clear()
+    if w.chat.title.len() == 0 {
+        let first = text.replace("\n", " ")
+        w.chat.title = first[0..first.floor_char_boundary(std.num.min<u64>(first.len(), 60))].clone()
+    }
+    w.chat.messages.push(message("user", text))
+    let fixes = 0u64
+    for _ in 0..MAX_STEPS {
+        if w.chat.tokens > std.num.min<u64>(MAX_TOKENS, w.chat.context / 10 * 7) {
+            w.compact()?
+            w.chat.messages.push(message("user", "${OWN}Go on with the task."))
+        }
+        let r = w.ask_model(true)?
+        if r.text.len() == 0 && r.calls.len() == 0 {
+            fail ApiError { text: if r.finish == "length" { "The model ran out of room while thinking. Try a smaller step." } else { "The model sent an empty reply. Try again, or choose another with /model." } }
+        }
+        w.chat.messages.push(r.to_message())
+        w.open_calls = [c.id.clone() for c in r.calls]
+        for c in r.calls {
+            let done = run_tool(mut w.desk, c.name, c.args)?
+            w.chat.messages.push(tool_message(c.id, if done.ok { done.text.clone() } else { "Error: ${done.text}" }))
+            let _ = w.open_calls.remove(0) ?? ""
+            if done.ok && passes_tests(c) { let now = w.desk.project.clone(); w.desk.dirty.retain { p => p != now } }
+        }
+        w.chat.project = w.desk.project.clone()
+        w.chat.save(w.desk.settings)?
+        Front.tell(.Status { status: w.status() })
+        if r.calls.len() > 0 { continue }
+        if r.finish == "length" { say(.Note, "The reply was cut because it was too long. Ask me to go on."); return }
+        if r.finish == "" { say(.Note, "The connection closed before the reply ended. Ask me to go on."); return }
+        let .Some(report) = w.verify()? else { return }
+        fixes += 1
+        if fixes > MAX_FIXES {
+            say(.Problem, "It still fails after ${MAX_FIXES} attempts, so I stopped. What is there does not work yet.")
+            return
+        }
+        w.chat.messages.push(message("user", "${OWN}Your work does not pass yet. Fix it.\n${report}"))
+    }
+    say(.Note, "I stopped after ${MAX_STEPS} steps. Ask me to go on if it is going well.")
+}
+
+/// Whether this call was a `blood test`, which also compiles everything.
+priv fn passes_tests(c: Call) -> bool {
+    if c.name != "blood" { return false }
+    let command: Option<str> = try std.json.Cursor.new(c.args).str_or("command", "")
+    (command ?? "") == "test"
+}
+
+/// Checks the changed projects before the model may call them done. Returns what failed.
+priv fn Worker.verify(mut w: Worker) -> Option<str> needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped } {
+    while w.desk.dirty.len() > 0 {
+        let p = w.desk.dirty[0].clone()
+        let check = run_blood(w.desk, p, ["check"], 300)?
+        if !check.ok { return .Some("`blood check` in ${p}:\n${check.text}") }
+        if !w.desk.runs_ok {
+            match Front.ask(Ask { title: "Run the tests of ${p}?", detail: "It changed and has not been tested since.", session: true })? {
+                .Yes => {},
+                .Always => w.desk.runs_ok = true,
+                .No => { say(.Note, "${p} compiles, but its tests have not been run."); w.desk.dirty.retain { x => x != p }; continue },
+            }
+        }
+        let tests = run_blood(w.desk, p, ["test"], 300)?
+        if !tests.ok { return .Some("`blood test` in ${p}:\n${tests.text}") }
+        w.desk.dirty.retain { x => x != p }
+    }
+    .None
+}
+
+priv fn Worker.compact(mut w: Worker) needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped } {
+    if w.chat.messages.len() == 0 { say(.Note, "There is nothing to summarise yet."); return }
+    say(.Note, "Summarising the conversation to free space…")
+    w.chat.messages.push(message("user", "${OWN}${SUMMARY}"))
+    let r = try {
+        w.ask_model(false)?
+    } catch {
+        ApiError { text } => { let _ = w.chat.messages.pop() ?? ""; fail ApiError { text } },
+        Stopped {} => { let _ = w.chat.messages.pop() ?? ""; fail Stopped {} },
+    }
+    if r.text.trim_view().len == 0 || r.finish == "" || r.finish == "length" {
+        let _ = w.chat.messages.pop() ?? ""
+        fail ApiError { text: "The summary did not arrive whole, so the conversation stays as it was." }
+    }
+    w.chat.messages = [message("user", "${OWN}Summary of the conversation so far:\n\n${r.text}"), message("assistant", "Understood. I will go on from here.")]
+    w.chat.tokens = 0
+    say(.Note, "Done: I go on from that summary.")
+}
+
+priv fn Worker.start_again(mut w: Worker) needs { Front, std.sys.Clock } {
+    w.chat = Session.new(Choice { model: w.chat.model.clone(), context: w.chat.context })
+    w.desk.undo.clear()
+    w.desk.dirty.clear()
+    w.desk.edits_ok = false
+    w.desk.runs_ok = false
+    Front.tell(.Replace { entries: [] })
+}
+
+pub fn price(dollars: f64) -> str {
+    let s = "$$"
+    std.text.push_f64(mut s, dollars, if dollars >= 0.01 || dollars == 0.0 { 2 } else { 4 })
+    s
+}
+
+priv fn prices(m: ModelInfo) -> str { "${price(m.input)} in, ${price(m.output)} out per million tokens" }
+
+priv fn Worker.pick_model(mut w: Worker, query: str) needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped, std.sys.IoError } {
+    if query.len() == 0 {
+        say(.Note, "Current model: ${w.chat.model}\nType /model and part of a name to search, for example /model deepseek.")
+        return
+    }
+    let wanted = std.text.ascii_lower_str(query)
+    let all = Brain.models()?
+    let found: Vec<str> = []
+    let hits = 0u64
+    for m in all {
+        if m.id == query {
+            let title = "Use ${m.id}?"
+            let answer = Front.ask(Ask { title, detail: "${prices(m)}. Context: ${m.context / 1000}k tokens.", session: false })?
+            if answer == .No { say(.Note, "Still using ${w.chat.model}."); return }
+            w.chat.model = m.id.clone()
+            w.chat.context = m.context
+            save_choice(w.desk.settings, Choice { model: m.id.clone(), context: m.context })?
+            say(.Note, "Now using ${m.id}.")
+            return
+        }
+        if std.text.ascii_lower_str(m.id).contains(wanted) || std.text.ascii_lower_str(m.name).contains(wanted) {
+            hits += 1
+            if found.len() < 15 { found.push("${m.id}\n  ${prices(m)}") }
+        }
+    }
+    if hits == 0 { say(.Note, "No model that can use tools matches \"${query}\"."); return }
+    let more = if hits > found.len() { "\n…and ${hits - found.len()} more." } else { "" }
+    say(.Note, "${std.text.join(found, "\n")}${more}\nType /model and the whole name to use one.")
+}
+
+priv fn Worker.resume(mut w: Worker, which: str) needs { Front, std.sys.Fs } {
+    let past = past_sessions(w.desk.settings, 20)
+    if past.len() == 0 { say(.Note, "There are no earlier conversations."); return }
+    let n = if which == "latest" { 1 } else { std.num.parse_u64(which) ?? 0 }
+    if n == 0 || n > past.len() {
+        let list = "Earlier conversations:"
+        for i in 0..past.len() {
+            let p = past[i]
+            let where = if p.project.len() > 0 { " · ${p.project}" } else { "" }
+            list.push("\n${i + 1}. ${p.id[0..4]}-${p.id[4..6]}-${p.id[6..8]} ${p.id[9..11]}:${p.id[11..13]}${where} · ${p.title}")
+        }
+        list.push("\nType /resume and a number.")
+        say(.Note, move list)
+        return
+    }
+    let .Some(s) = Session.load(w.desk.settings, past[n - 1].id) else {
+        say(.Problem, "That conversation cannot be read.")
+        return
+    }
+    w.chat = move s
+    w.desk.undo.clear()
+    w.desk.dirty.clear()
+    // What was allowed then is not allowed now.
+    w.desk.edits_ok = false
+    w.desk.runs_ok = false
+    w.desk.project = if projects(w.desk.root).contains(w.chat.project) { w.chat.project.clone() } else { "" }
+    Front.tell(.Replace { entries: transcript(w.chat.messages) })
+}
+
+/// The conversation as the user saw it, without the details of each action.
+pub fn transcript(messages: Vec<str>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for m in messages {
+        let pair: Option<(str, str)> = try {
+            let c = std.json.Cursor.new(m)
+            (c.str_or("role", "")?, c.str_or("content", "")?)
+        }
+        let .Some(both) = pair else { continue }
+        let (role, text) = both
+        if text.len() == 0 || text.starts_with(OWN) { continue }
+        if role == "user" { out.push(Entry.new(.User, text.clone())) }
+        else if role == "assistant" { out.push(Entry.new(.Reply, text.clone())) }
+    }
+    out
+}
+
+priv fn Worker.pick_project(mut w: Worker, name: str) needs { Front, std.sys.Fs } {
+    let all = projects(w.desk.root)
+    if name.len() > 0 && all.contains(name) {
+        w.desk.project = name.clone()
+        say(.Note, "Working on ${name}.")
+        return
+    }
+    if all.len() == 0 { say(.Note, "There are no projects yet. Ask for a program and I will create one."); return }
+    let list = if name.len() > 0 { "There is no project called ${name}. These are yours:" } else { "Projects in ${w.desk.root}:" }
+    for p in all { list.push(if p == w.desk.project { "\n› ${p}" } else { "\n  ${p}" }) }
+    list.push("\nType /project and a name to work on it.")
+    say(.Note, move list)
+}
+
+priv fn Worker.list_skills(w: Worker) needs { Front } {
+    if w.skills.len() == 0 { say(.Note, "There are no skills in ${w.desk.settings}/skills."); return }
+    let list = "Skills:"
+    for s in w.skills { list.push("\n/${s.name}  ${s.brief()}") }
+    say(.Note, move list)
+}
+
+priv fn Worker.permissions(mut w: Worker, rest: str) needs { Front } {
+    if rest == "reset" {
+        w.desk.edits_ok = false
+        w.desk.runs_ok = false
+        say(.Note, "From now on I ask before every change and before running anything.")
+        return
+    }
+    let edits = if w.desk.edits_ok { "allowed for this session" } else { "asks" }
+    let runs = if w.desk.runs_ok { "allowed for this session" } else { "asks" }
+    say(.Note, "Create and change files: ${edits}\nBuild, test and run: ${runs}\nDelete files, change package.blood or AGENTS.md, add packages: always asks\nRead files and the Blood guide: never asks\nType /permissions reset to be asked again.")
+}
+
+priv fn Worker.undo_last(mut w: Worker) needs { Front, std.sys.Fs } {
+    let back = undo(mut w.desk)
+    if back.len() == 0 { say(.Note, "There are no file changes to undo."); return }
+    let list = std.text.join(back, ", ")
+    // The model has to know, or it would go on as if its changes were there.
+    w.chat.messages.push(message("user", "${OWN}The user undid your last changes. These files are back as they were: ${list}"))
+    say(.Note, "Back as they were: ${list}")
+}
+
+priv fn Worker.cost(w: Worker) needs { Front } {
+    say(.Note, "This conversation: ${price(w.chat.cost)}\nLast request: ${w.chat.tokens} tokens\nModel: ${w.chat.model}")
+}

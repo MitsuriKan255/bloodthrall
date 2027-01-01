@@ -1,0 +1,632 @@
+namespace bloody_code
+
+/// A scripted user: answers in order, and everything shown is written down.
+pub struct TestUser {
+    pub answers: Vec<Answer> = [],
+    pub seen: Vec<str> = [],
+    /// What somebody else writes while the question is on screen: path and text, or `->` and the
+    /// target of a link.
+    pub meddle: Option<(str, str)> = .None,
+}
+
+layer Front.Test(script: view std.sync.Mutex<TestUser>): Front needs { std.sys.Fs } {
+    fn tell(move m: Msg) {
+        let line = match m {
+            .Add { entry } => match entry.kind {
+                .Step => "step ${entry.text}",
+                .StepFailed => "failed ${entry.text}",
+                .Diff => "diff ${entry.text}",
+                _ => "other ${entry.text}",
+            },
+            _ => "other",
+        }
+        script.with { mut s => s.seen.push(line.clone()) }
+    }
+    fn ask(move a: Ask) -> Answer fails { Stopped } {
+        let other = script.with { mut s => s.meddle.take() }
+        if other is .Some((path, text)) {
+            if text.starts_with("->") { std.sys.Fs.symlink(text[2..text.len], path) ?? () }
+            else { std.sys.write_text(path, text) ?? () }
+        }
+        script.with { mut s =>
+            s.seen.push("ask ${a.title}|${a.detail}|${a.session}")
+            s.answers.remove(0) ?? Answer.No
+        }
+    }
+}
+
+/// A user who looks at nothing and says yes: it holds no state, so a fork can use it.
+layer Front.Quiet: Front {
+    fn tell(move _m: Msg) {}
+    fn ask(move _a: Ask) -> Answer fails { Stopped } { Answer.Yes }
+}
+
+priv fn new_script(move answers: Vec<Answer>) -> std.sync.Mutex<TestUser> {
+    std.sync.Mutex.new(TestUser { answers: move answers })
+}
+
+priv fn close_script(move script: std.sync.Mutex<TestUser>) { let _ = std.sync.Mutex.into_inner(move script) }
+
+/// What was shown, and forgets it.
+priv fn take_seen(script: std.sync.Mutex<TestUser>) -> Vec<str> {
+    script.with { mut s => std.mem.take(mut s.seen) }
+}
+
+priv fn questions(seen: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for line in seen { if line.starts_with("ask ") { n += 1 } }
+    n
+}
+
+priv fn test_desk(base: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$base/work/demo")?
+    std.sys.Fs.make_dir_all("$base/settings")?
+    Desk { root: "$base/work", home: "$base/home", settings: "$base/settings", tmp: base.clone() }
+}
+
+/// A JSON object from key, value, key, value…
+priv fn args_of(pairs: Vec<view str>) -> str {
+    let out = "{"
+    for i in 0..(pairs.len() / 2) {
+        if i > 0 { out.push(",") }
+        out.push("${std.json.encode(pairs[2 * i].to_owned())}:${std.json.encode(pairs[2 * i + 1].to_owned())}")
+    }
+    out.push("}")
+    out
+}
+
+test "the tool list is good JSON and every tool in it exists" {
+    let c = std.json.Cursor.new(tool_specs())
+    let count: u64 = 0
+    while c.next_elem()? is .Some(item) {
+        let f = item.field("function")?
+        assert TOOL_NAMES.split(", ").contains(f.field("name")?.as_str()?)
+        assert f.field("description")?.as_str()?.len > 20
+        assert f.field("parameters")?.field("type")?.as_str()? == "object"
+        count += 1
+    }
+    assert count == 12
+}
+
+test "writing shows the change, asks and can be undone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        let file = "${desk.root}/demo/main.blood"
+        let script = new_script([.Yes, .No, .Always])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            let r = run_tool(mut desk, "write_file", args_of(["path", "demo/main.blood", "content", "one\ntwo\n"]))?
+            assert r.ok
+            assert std.sys.Fs.read_text(file)? == "one\ntwo\n"
+            let seen = take_seen(script)
+            assert seen[0] == "diff demo/main.blood\n+one\n+two"
+            assert seen[1] == "ask Create demo/main.blood?||true"
+            assert seen[2] == "step created demo/main.blood (+2 -0)"
+            assert desk.project == "demo"
+            assert desk.dirty == ["demo"]
+
+            // A no changes nothing.
+            let edit = args_of(["path", "demo/main.blood", "old", "two", "new", "three"])
+            let no = run_tool(mut desk, "edit_file", edit)?
+            assert !no.ok
+            assert no.text.contains("refused")
+            assert std.sys.Fs.read_text(file)? == "one\ntwo\n"
+            assert take_seen(script)[2] == "failed refused: change demo/main.blood"
+
+            // "Yes, for this session" stops the questions, but the change is still shown.
+            assert (run_tool(mut desk, "edit_file", edit)?).ok
+            assert desk.edits_ok
+            assert !desk.runs_ok
+            let _ = take_seen(script)
+            assert (run_tool(mut desk, "edit_file", args_of(["path", "demo/main.blood", "old", "one", "new", "zero"]))?).ok
+            let quiet = take_seen(script)
+            assert questions(quiet) == 0
+            assert quiet[0] == "diff demo/main.blood\n-one\n+zero\n three"
+
+            assert (run_tool(mut desk, "write_file", args_of(["path", "demo/a/b/notes.md", "content", "x"]))?).ok
+            assert desk.dirty.len() == 1
+            assert desk.undo.len() == 2
+            assert undo(mut desk) == ["demo/a/b/notes.md", "demo/main.blood"]
+            assert !std.sys.Fs.exists(file)?
+            assert !std.sys.Fs.exists("${desk.root}/demo/a")?
+            assert desk.undo.is_empty()
+        }
+    }
+}
+
+test "what is asked every time" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        desk.edits_ok = true
+        desk.runs_ok = true
+        std.sys.write_text("${desk.root}/demo/package.blood", "Package { name: \"demo\" }\n")?
+        std.sys.write_text("${desk.root}/demo/notes.md", "hello\n")?
+        std.sys.write_text("${desk.root}/demo/picture.png", "\u{0}\u{1}")?
+        std.sys.Fs.make_dir_all("${desk.root}/demo/empty")?
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            for (name, args) in [
+                ("write_file", args_of(["path", "demo/package.blood", "content", "x"])),
+                ("write_file", args_of(["path", "demo/PACKAGE.Blood", "content", "x"])),
+                ("write_file", args_of(["path", "demo/./package.blood", "content", "x"])),
+                ("write_file", args_of(["path", "demo/package.lock", "content", "x"])),
+                ("write_file", args_of(["path", "demo/workspace.blood", "content", "x"])),
+                ("edit_file", args_of(["path", "demo/package.blood", "old", "demo", "new", "x"])),
+                ("delete_file", args_of(["path", "demo/notes.md"])),
+                ("delete_file", args_of(["path", "demo/picture.png"])),
+                ("delete_file", args_of(["path", "demo/empty"])),
+            ] {
+                let r = run_tool(mut desk, name, args)?
+                assert !r.ok
+                let seen = take_seen(script)
+                assert questions(seen) == 1
+                // "For this session" is not offered.
+                assert seen.any({ line => line.starts_with("ask ") && line.ends_with("|false") })
+            }
+            assert std.sys.Fs.read_text("${desk.root}/demo/package.blood")? == "Package { name: \"demo\" }\n"
+            assert std.sys.Fs.exists("${desk.root}/demo/notes.md")?
+            assert std.sys.Fs.exists("${desk.root}/demo/empty")?
+            assert desk.undo.is_empty()
+            assert desk.dirty.is_empty()
+
+            // With a yes: the file can come back.
+            script.with { mut s => s.answers = [.Yes, .Yes, .Always] }
+            assert (run_tool(mut desk, "delete_file", args_of(["path", "demo/notes.md"]))?).ok
+            assert !std.sys.Fs.exists("${desk.root}/demo/notes.md")?
+            assert (run_tool(mut desk, "delete_file", args_of(["path", "demo/empty"]))?).ok
+            assert !std.sys.Fs.exists("${desk.root}/demo/empty")?
+            assert undo(mut desk) == ["demo/notes.md"]
+            assert std.sys.Fs.read_text("${desk.root}/demo/notes.md")? == "hello\n"
+
+            // Not even asked.
+            let _ = take_seen(script)
+            for path in ["", ".", "demo", "demo/", "demo/..", "demo/missing.md", "/etc/hosts"] {
+                assert !(run_tool(mut desk, "delete_file", args_of(["path", path]))?).ok
+            }
+            assert questions(take_seen(script)) == 0
+        }
+    }
+}
+
+test "a file that changes while the question is open is left alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        let file = "${desk.root}/demo/main.blood"
+        std.sys.write_text(file, "one\n")?
+        let script = new_script([.Yes, .Yes, .Yes])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            for (name, args, leaf) in [
+                ("write_file", args_of(["path", "demo/main.blood", "content", "mine\n"]), "main.blood"),
+                ("delete_file", args_of(["path", "demo/main.blood"]), "main.blood"),
+                ("write_file", args_of(["path", "demo/new.md", "content", "mine\n"]), "new.md"),
+            ] {
+                script.with { mut s => s.meddle = .Some(("${desk.root}/demo/$leaf", "theirs $name\n")) }
+                let r = run_tool(mut desk, name, args)?
+                assert !r.ok
+                assert r.text.contains("in the meantime")
+                assert std.sys.Fs.read_text("${desk.root}/demo/$leaf")? == "theirs $name\n"
+            }
+            assert desk.undo.is_empty()
+        }
+    }
+}
+
+test "a link that appears while the question is open is not followed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        let outside = t.join("outside")?
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.write_text("$outside/victim.md", "safe")?
+        let script = new_script([.Yes, .Yes])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            script.with { mut s => s.meddle = .Some(("${desk.root}/demo/sub", "->$outside")) }
+            assert !(run_tool(mut desk, "write_file", args_of(["path", "demo/sub/victim.md", "content", "bad"]))?).ok
+            script.with { mut s => s.meddle = .Some(("${desk.root}/demo/new.md", "->$outside/victim.md")) }
+            assert !(run_tool(mut desk, "write_file", args_of(["path", "demo/new.md", "content", "bad"]))?).ok
+            assert questions(take_seen(script)) == 2
+            assert std.sys.Fs.read_text("$outside/victim.md")? == "safe"
+            assert std.sys.Fs.list(outside)?.len() == 1
+
+            // Undoing does not follow one either.
+            desk.undo = [Saved { path: "demo/sub/victim.md", before: .Some("bad") }, Saved { path: "demo/new.md", before: .None }]
+            assert undo(mut desk).is_empty()
+            assert desk.undo.len() == 2
+            assert std.sys.Fs.read_text("$outside/victim.md")? == "safe"
+        }
+    }
+}
+
+test "pipes and devices are refused" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        desk.edits_ok = true
+        let c = std.sys.command("/usr/bin/mkfifo")
+        std.sys.arg(mut c, "${desk.root}/demo/pipe.md")
+        let _ = std.sys.Process.run_status(c)?
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            assert (run_tool(mut desk, "read_file", "{\"path\":\"demo/pipe.md\"}")?).text.contains("not a normal file")
+            assert !(run_tool(mut desk, "write_file", args_of(["path", "demo/pipe.md", "content", "x"]))?).ok
+            assert !(run_tool(mut desk, "delete_file", args_of(["path", "demo/pipe.md"]))?).ok
+            assert (run_tool(mut desk, "search", "{\"text\":\"x\"}")?).ok
+        }
+    }
+}
+
+test "edits must be exact" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        desk.edits_ok = true
+        std.sys.write_text("${desk.root}/demo/a.md", "aaa\nñoño\n")?
+        std.sys.write_text("${desk.root}/demo/win.md", "one\r\ntwo\r\nthree\r\n")?
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            for (old, why) in [("zzz", "is not in"), ("aa", "appears 2 times"), ("ño", "appears 2 times"), ("", "is empty"), ("aaa", "nothing changed")] {
+                let r = run_tool(mut desk, "edit_file", args_of(["path", "demo/a.md", "old", old, "new", "aaa"]))?
+                assert r.text.contains(why)
+            }
+            assert std.sys.Fs.read_text("${desk.root}/demo/a.md")? == "aaa\nñoño\n"
+            let r = run_tool(mut desk, "edit_file", args_of(["path", "demo/win.md", "old", "one\ntwo", "new", "1\n2"]))?
+            assert r.ok
+            assert std.sys.Fs.read_text("${desk.root}/demo/win.md")? == "1\r\n2\r\nthree\r\n"
+        }
+    }
+}
+
+test "text that would hide something is refused" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        desk.edits_ok = true
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            for bad in ["a\u{1b}[2Jb", "a\u{202e}b", "a\u{2066}b", "a\rb", "end\r", "a\u{0}b", "a\u{7f}", "a\u{200b}b", "\u{feff}a", "a\u{e0041}", "a\u{2028}b"] {
+                let r = run_tool(mut desk, "write_file", args_of(["path", "demo/a.md", "content", bad]))?
+                assert !r.ok
+            }
+            assert !std.sys.Fs.exists("${desk.root}/demo/a.md")?
+            assert take_seen(script).all({ line => line.starts_with("failed ") })
+            let good = "tab\there\r\nemoji 👩‍🚀 and ñ\n"
+            assert (run_tool(mut desk, "write_file", args_of(["path", "demo/a.md", "content", good]))?).ok
+            assert std.sys.Fs.read_text("${desk.root}/demo/a.md")? == good
+            assert take_seen(script)[0] == "diff demo/a.md\n+tab    here␍\n+emoji 👩‍🚀 and ñ"
+
+            // What was there before is shown with escapes.
+            std.sys.write_text("${desk.root}/demo/b.md", "x\u{1b}[2J\n")?
+            assert (run_tool(mut desk, "write_file", args_of(["path", "demo/b.md", "content", "x\n"]))?).ok
+            assert take_seen(script)[0] == "diff demo/b.md\n-x\\x1b[2J\n+x"
+
+            let big = std.text.repeat("a", FILE_MAX + 1)
+            assert (run_tool(mut desk, "write_file", args_of(["path", "demo/c.md", "content", big]))?).text.contains("too big")
+        }
+    }
+}
+
+test "reading, listing and searching" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        let root = desk.root.clone()
+        std.sys.Fs.make_dir_all("$root/demo/.git")?
+        std.sys.Fs.make_dir_all("$root/demo/1/2/3/4/5")?
+        std.sys.Fs.make_dir_all("$root/many")?
+        std.sys.write_text("$root/demo/.git/config", "needle")?
+        std.sys.write_text("$root/demo/.env", "needle")?
+        std.sys.write_text("$root/demo/key.rtf", "needle")?
+        std.sys.write_text("$root/demo/picture.png", "needle\u{0}")?
+        std.sys.write_text("$root/demo/main.blood", "first\r\nA Needle here\r\nÑANDÚ\r\n")?
+        std.sys.write_text("$root/AGENTS.md", "rules")?
+        std.sys.Fs.symlink("/etc", "$root/demo/etc")?
+        let long = ""
+        for i: u64 in 1..=3000 { long.push("needle $i\n") }
+        std.sys.write_text("$root/demo/long.txt", long)?
+        for i: u64 in 0..310 { std.sys.Fs.make_dir_all("$root/many/$i")? }
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            let list = (run_tool(mut desk, "list_files", "{\"path\":\"demo\"}")?).text
+            assert list == "1/\n  2/\n    3/\n      4/ …\netc (a link, not followed)\nlong.txt\nmain.blood\npicture.png\n"
+            let all = (run_tool(mut desk, "list_files", "")?).text
+            assert all.contains("AGENTS.md\n")
+            assert all.contains("cut at 300 entries")
+
+            let read = (run_tool(mut desk, "read_file", "{\"path\":\"demo/main.blood\"}")?).text
+            assert read == "1: first\n2: A Needle here\n3: ÑANDÚ\n"
+            let part = (run_tool(mut desk, "read_file", "{\"path\":\"demo/long.txt\",\"from_line\":2999}")?).text
+            assert part == "2999: needle 2999\n3000: needle 3000\n"
+            let two = (run_tool(mut desk, "read_file", "{\"path\":\"demo/long.txt\",\"lines\":1,\"from_line\":0}")?).text
+            assert two == "1: needle 1\n… lines 2 to 3000 are left: read again with from_line 2\n"
+            assert (run_tool(mut desk, "read_file", "{\"path\":\"demo/long.txt\"}")?).text.contains("from_line 2001")
+            for bad in ["demo", "demo/picture.png", "demo/.env", "demo/.git/config", "demo/key.rtf", "demo/etc/hosts", "nothing.md"] {
+                let r = run_tool(mut desk, "read_file", args_of(["path", bad]))?
+                assert !r.ok
+                assert !r.text.contains("needle")
+            }
+            assert !(run_tool(mut desk, "read_file", "{\"path\":\"demo/long.txt\",\"from_line\":18446744073709551615}")?).ok
+
+            let hits = (run_tool(mut desk, "search", "{\"text\":\"needle\",\"path\":\"demo\"}")?).text
+            assert hits.count("\n") == SEARCH_MAX + 1
+            assert !hits.contains(".git") && !hits.contains(".env") && !hits.contains("rtf") && !hits.contains("png")
+            assert (run_tool(mut desk, "search", "{\"text\":\"ñandú\"}")?).text == "demo/main.blood:3: ÑANDÚ\n"
+            assert (run_tool(mut desk, "search", "{\"text\":\"NEEDLE HERE\",\"path\":\"demo/main.blood\"}")?).text == "demo/main.blood:2: A Needle here\n"
+            assert (run_tool(mut desk, "search", "{\"text\":\"nowhere\"}")?).text == "Nothing found."
+            assert questions(take_seen(script)) == 0
+        }
+    }
+}
+
+test "skills and the privacy scan" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            std.sys.Fs.make_dir_all("${desk.root}/demo/data")?
+            std.sys.write_text("${desk.root}/demo/main.blood", "namespace demo\nlet password = \"correct-horse\"\n")?
+            std.sys.write_text("${desk.root}/demo/data/people.csv", "ana,ana@correo.test\n")?
+            std.sys.write_text("${desk.root}/demo/.env", "HIDDEN=do-not-show")?
+            let r = run_tool(mut desk, "privacy_scan", "{\"project\":\"demo\"}")?
+            assert r.ok && r.text.starts_with("2 files read, 0 skipped")
+            assert r.text.contains("PRIVATE demo/.env") && r.text.contains("POSSIBLE demo/main.blood:2") && r.text.contains("PERSONAL demo/data/people.csv:1")
+            assert !r.text.contains("correct-horse") && !r.text.contains("do-not-show") && !r.text.contains("correo")
+            assert !(run_tool(mut desk, "privacy_scan", "{\"project\":\"..\"}")?).ok
+
+            std.sys.Fs.make_dir_all("${desk.settings}/skills/review")?
+            std.sys.write_text("${desk.settings}/skills/review/SKILL.md", "Look twice.")?
+            assert (run_tool(mut desk, "skill", "{\"name\":\"review\"}")?).text == "Look twice."
+            assert (run_tool(mut desk, "skill", "{\"name\":\"other\"}")?).text.contains("there are: review")
+            std.sys.Fs.make_dir_all("${desk.settings}/skills/review/references")?
+            std.sys.write_text("${desk.settings}/skills/review/references/more.md", "More.")?
+            assert (run_tool(mut desk, "skill", "{\"name\":\"review\",\"file\":\"references/more.md\"}")?).text == "More."
+            for bad in ["../../settings.json", "references", "nope.md", "/etc/hosts", ""] {
+                assert !(run_tool(mut desk, "skill", args_of(["name", "review", "file", bad]))?).ok
+            }
+            for bad in ["../review", "", "Review", "review/../review", "-"] {
+                assert !(run_tool(mut desk, "skill", args_of(["name", bad]))?).ok
+            }
+        }
+    }
+}
+
+test "bad arguments never stop the program" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        std.sys.write_text("${desk.root}/demo/main.blood", "ñ one\nñ two\n")?
+        std.sys.write_text("${desk.root}/demo/package.blood", "Package { name: \"demo\" }\n")?
+        let script = new_script([])
+        defer close_script(move script)
+        let values = [
+            "null", "true", "0", "-1", "1e400", "99999999999999999999999", "1.5", "[]", "[1]", "[\"a\",null]", "{}", "\"\"",
+            "\"demo\"", "\"demo/main.blood\"", "\"ñ\"", "\"\\ud800\"", "\"\\u0000\"", "\"-x\"", "\"run\"", "\"check\"", "\"guide\"",
+            "\"../..\"", "\"/\"", "\"~\"", "[\"--\",\"-x\"]", "18446744073709551615", "\"\\n\"", "\" \"",
+        ]
+        let keys = ["path", "content", "old", "new", "from_line", "lines", "text", "name", "command", "project", "args", "kind", "query"]
+        let names = TOOL_NAMES.split(", ")
+        let r = seed * 7919 + 3
+        provide { Front.Test(script) } {
+            for raw in ["", " ", "{", "}", "[]", "null", "\"a\"", "{\"path\":\"demo", "{\"path\":1,}", "{}x", "{\"path\":\"a\"}{}", "\u{0}"] {
+                for name in names { let _ = run_tool(mut desk, name, raw)? }
+            }
+            for _ in 0..400 {
+                let args = "{"
+                for key in keys {
+                    if next_random(mut r) % 3 == 0 { continue }
+                    if args.len > 1 { args.push(",") }
+                    args.push("\"$key\":${values[next_random(mut r) % values.len()]}")
+                }
+                args.push("}")
+                let _ = run_tool(mut desk, names[next_random(mut r) % names.len()], args)?
+            }
+            let strange = run_tool(mut desk, "sh\u{1b}[2J\n", "{}")?
+            assert !strange.ok
+        }
+        // The user always said no, so nothing may have changed.
+        assert std.sys.Fs.read_text("${desk.root}/demo/main.blood")? == "ñ one\nñ two\n"
+        assert std.sys.Fs.list(desk.root)?.len() == 1
+        assert std.sys.Fs.list("${desk.root}/demo")?.len() == 2
+        assert desk.undo.is_empty()
+        assert take_seen(script).all({ line => !line.contains("\u{1b}") })
+    }
+}
+
+// With the real compiler
+
+/// A desk with the compiler of this Mac, and everything else temporary.
+priv fn real_desk(base: str) -> Desk needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let desk = test_desk(base)?
+    desk.home = std.sys.Env.var_non_empty("HOME") ?? ""
+    desk
+}
+
+test "a whole project with the real compiler" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = real_desk(t.path())?
+        let script = new_script([.No, .Yes])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            assert (run_tool(mut desk, "blood_docs", "{\"kind\":\"find\",\"query\":\"x\"}")?).text.contains("create one first")
+            assert !(run_tool(mut desk, "new_project", "{\"name\":\"app-1\"}")?).ok
+            assert !std.sys.Fs.exists("${desk.root}/app-1")?
+            let made = run_tool(mut desk, "new_project", "{\"name\":\"app-1\"}")?
+            assert made.ok
+            assert made.text.contains("app-1/main.blood")
+            assert desk.project == "app-1"
+            assert desk.dirty == ["app-1"]
+            for bad in ["app-1", "APP-1", "../x", "", "Demo", "-x", "a b", "1a", "--lib"] {
+                assert !(run_tool(mut desk, "new_project", args_of(["name", bad]))?).ok
+            }
+
+            let _ = take_seen(script)
+            let check = run_tool(mut desk, "blood", "{\"command\":\"check\",\"project\":\"app-1\"}")?
+            assert check.ok
+            assert !check.text.contains("XDG_CACHE_HOME")
+            assert std.sys.Fs.exists("${desk.settings}/cache")?
+            assert take_seen(script) == ["step blood check app-1"]
+
+            // Tests and programs ask; a no stops them.
+            assert !(run_tool(mut desk, "blood", "{\"command\":\"test\",\"project\":\"app-1\"}")?).ok
+            assert questions(take_seen(script)) == 1
+
+            desk.edits_ok = true
+            script.with { mut s => s.answers = [.Always] }
+            let main = "namespace app_1\n\npub fn twice(n: u64) -> u64 { n * 2 }\n\npub fn main() needs { std.sys.Stdio, std.sys.Env } {\n    for a in std.os.args() { std.sys.Stdio.eprintln(a) }\n    std.sys.Stdio.eprintln(\"\\u{1b}[31mred\")\n}\n"
+            assert (run_tool(mut desk, "write_file", args_of(["path", "app-1/main.blood", "content", main]))?).ok
+            let none = run_tool(mut desk, "blood", "{\"command\":\"test\",\"project\":\"app-1\"}")?
+            assert !none.ok
+            assert none.text.contains("at least one")
+            assert desk.runs_ok
+            let tests = "namespace app_1\n\ntest \"good\" { assert twice(2) == 4 }\ntest \"wrong\" { assert twice(2) == 5 }\n"
+            assert (run_tool(mut desk, "write_file", args_of(["path", "app-1/main_tests.blood", "content", tests]))?).ok
+            let _ = take_seen(script)
+            let one = run_blood(desk, "app-1", ["test"], 300)?
+            assert !one.ok
+            assert one.text.contains("4 != 5")
+            assert take_seen(script) == ["failed blood test app-1: 1 passed, 1 failed"]
+            assert (run_tool(mut desk, "edit_file", args_of(["path", "app-1/main_tests.blood", "old", "== 5", "new", "== 4"]))?).ok
+            let _ = take_seen(script)
+            assert run_blood(desk, "app-1", ["test"], 300)?.ok
+            assert take_seen(script) == ["step blood test app-1: 2 passed"]
+
+            let run = run_tool(mut desk, "blood", "{\"command\":\"run\",\"project\":\"app-1\",\"args\":[\"--help\",\"a b\",\"$$(id)\"]}")?
+            assert run.ok
+            assert run.text.contains("--help\na b\n$$(id)")
+            assert run.text.contains("red")
+            assert !run.text.contains("[31m")
+            assert !(run_tool(mut desk, "blood", "{\"command\":\"check\",\"project\":\"app-1\",\"args\":[\"--fix\"]}")?).ok
+            assert !(run_tool(mut desk, "blood", "{\"command\":\"pkg\",\"project\":\"app-1\"}")?).ok
+
+            assert (run_tool(mut desk, "blood_docs", "{\"kind\":\"guide\",\"query\":\"testing\"}")?).ok
+            assert (run_tool(mut desk, "blood_docs", "{\"kind\":\"find\",\"query\":\"read_text\"}")?).text.contains("read_text_os")
+            assert (run_tool(mut desk, "blood_docs", "{\"kind\":\"show\",\"query\":\"std.text.len\"}")?).ok
+            for bad in ["--db", "../x", "/etc/hosts", "", "a\nb"] {
+                assert !(run_tool(mut desk, "blood_docs", args_of(["kind", "show", "query", bad]))?).ok
+            }
+
+            // A package is always asked, with what it can reach. Saying yes would use the network.
+            let _ = take_seen(script)
+            assert (run_tool(mut desk, "add_package", "{\"project\":\"app-1\",\"name\":\"nothing_here\"}")?).text.contains("no package called")
+            assert questions(take_seen(script)) == 0
+            assert !(run_tool(mut desk, "add_package", "{\"project\":\"app-1\",\"name\":\"tui\"}")?).ok
+            assert take_seen(script)[0] == "ask Add the package tui to app-1?|It can use: Env.\nIt uses native code, which Blood cannot check (--allow-ffi).|false"
+            for bad in ["--path", "github:a/b@v1", "../x", "TUI", "tui --allow-ffi", ""] {
+                assert !(run_tool(mut desk, "add_package", args_of(["project", "app-1", "name", bad]))?).ok
+            }
+            assert questions(take_seen(script)) == 0
+
+            // The project was made in this request, so undoing takes its files away.
+            assert undo(mut desk).len() > 2
+            assert !std.sys.Fs.exists("${desk.root}/app-1/main.blood")?
+            assert desk.dirty.is_empty()
+            assert desk.project == ""
+        }
+    }
+}
+
+priv fn is_alive(pid_file: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let pid = try { std.text.parse_u64(std.sys.Fs.read_text(pid_file)?.trim())? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.Overflow { .. } => return false }
+    try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { .. } => false }
+}
+
+/// Waits for it to be gone: the system takes a moment to clear a killed process.
+priv fn is_dead_within(pid_file: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    while (std.sys.Clock.now() - start) / 1_000_000 < ms {
+        if !is_alive(pid_file) { return true }
+    }
+    false
+}
+
+/// A program that leaves another one running, which keeps its output open and ignores polite signals.
+priv fn stubborn(after: str) -> str {
+    let shell = "trap '' TERM HUP INT; /bin/sleep 300 & echo $$$$! > child.pid; $after"
+    "namespace slow\n\npub fn main() needs { std.sys.Process } fails { std.sys.IoError } {\n    let c = std.sys.command(\"/bin/sh\")\n    std.sys.arg(mut c, \"-c\")\n    std.sys.arg(mut c, \"$shell\")\n    c.stdout = .Inherit\n    c.stderr = .Inherit\n    let _ = std.sys.Process.run_status(c)?\n}\n"
+}
+
+priv fn slow_project(base: str, after: str) -> Desk needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let desk = real_desk(base)?
+    std.sys.Fs.make_dir_all("${desk.root}/slow")?
+    std.sys.write_text("${desk.root}/slow/package.blood", "Package {\n    name: \"slow\"\n    entry: \"slow.main\"\n}\n")?
+    std.sys.write_text("${desk.root}/slow/main.blood", stubborn(after))?
+    desk.runs_ok = true
+    desk
+}
+
+test "Esc kills a program and what it left running, from inside a fork" {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = slow_project(t.path(), "/bin/sleep 300")?
+        let pid_file = "${desk.root}/slow/child.pid"
+        let started = false
+        let pressed: u64 = 0
+        scope {
+            let task = fork {
+                let mine = desk.clone()
+                provide { Front.Quiet } {
+                    let _ = try { run_tool(mut mine, "blood", "{\"command\":\"run\",\"project\":\"slow\"}")?.ok } catch { Stopped {} => false }
+                }
+            }
+            for _ in 0..1200 {
+                if is_alive(pid_file) { started = true; break }
+                std.tasks.sleep(std.time.millis(50)) ?? ()
+            }
+            pressed = std.sys.Clock.now()
+            task.cancel()
+        }
+        assert started
+        assert is_dead_within(pid_file, 300)
+        assert (std.sys.Clock.now() - pressed) / 1_000_000 < 300
+    }
+}
+
+test "a program left behind does not hang the run, and time runs out" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = slow_project(t.path(), "echo bye")?
+        let pid_file = "${desk.root}/slow/child.pid"
+        let script = new_script([])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            let start = std.sys.Clock.now()
+            let r = run_blood(desk, "slow", ["run"], 120)?
+            assert r.ok
+            assert r.text.contains("bye")
+            assert (std.sys.Clock.now() - start) / 1_000_000_000 < 60
+            assert is_dead_within(pid_file, 300)
+
+            std.sys.write_text("${desk.root}/slow/main.blood", stubborn("/usr/bin/yes"))?
+            let late = run_blood(desk, "slow", ["run"], 3)?
+            assert !late.ok
+            assert late.text.contains("stopped after 3 seconds")
+            assert late.text.len <= TEXT_MAX + 100
+            assert is_dead_within(pid_file, 300)
+        }
+    }
+}

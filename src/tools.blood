@@ -1,0 +1,906 @@
+/// The tools the model can use. It may have been tricked by something it read, so every argument
+/// is checked here, and the user sees what will happen before it does.
+namespace bloody_code
+
+/// The user said no.
+priv struct Declined { what: str }
+
+/// What kind of yes an action needs.
+@derive(Copy, std.Eq)
+priv enum Consent { Edits, Runs, EveryTime }
+
+priv const FILE_MAX: u64 = 1_000_000
+priv const READ_MAX: u64 = 8_000_000
+priv const READ_LINES: u64 = 2000
+priv const READ_BYTES: u64 = 100_000
+priv const LIST_DEPTH: u64 = 4
+priv const LIST_MAX: u64 = 300
+priv const SEARCH_MAX: u64 = 80
+priv const SEARCH_FILES: u64 = 5000
+priv const RUN_SECONDS: u64 = 60
+priv const TOOL_SECONDS: u64 = 300
+priv const TOOL_NAMES: str = "list_files, read_file, search, write_file, edit_file, delete_file, new_project, blood, add_package, blood_docs, skill, privacy_scan"
+
+/// The tools, in the format of the `tools` field of a request.
+pub fn tool_specs() -> str {
+    r#"[
+{"type":"function","function":{"name":"list_files","description":"List the files of the work folder, or of a folder in it, as a tree.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Folder, relative to the work folder. Leave it out for everything."}}}}},
+{"type":"function","function":{"name":"read_file","description":"Read a text file. Each line comes as `number: text`; the number is not part of the file.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Like demo/main.blood"},"from_line":{"type":"integer","description":"First line to read, from 1"},"lines":{"type":"integer","description":"How many lines, up to 2000"}},"required":["path"]}}},
+{"type":"function","function":{"name":"search","description":"Find a plain text in the files, ignoring case. Gives `file:line: text`.","parameters":{"type":"object","properties":{"text":{"type":"string"},"path":{"type":"string","description":"File or folder to search in. Leave it out for everything."}},"required":["text"]}}},
+{"type":"function","function":{"name":"write_file","description":"Create a file, or replace the whole of it. The user sees the change and may refuse it. Only files of a Blood project: .blood, .md, .txt, .json, .csv, .toml, .gitignore.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Like demo/main.blood. The project must exist."},"content":{"type":"string","description":"The whole file"}},"required":["path","content"]}}},
+{"type":"function","function":{"name":"edit_file","description":"Replace one piece of a file. `old` must be exact and appear only once: include lines around it. The user sees the change and may refuse it.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string","description":"Text in the file now, without line numbers"},"new":{"type":"string","description":"Text to put in its place"}},"required":["path","old","new"]}}},
+{"type":"function","function":{"name":"delete_file","description":"Delete one file or one empty folder. The user is always asked.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
+{"type":"function","function":{"name":"new_project","description":"Create a Blood project in its own folder, with main.blood and package.blood.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"Lowercase letters, digits and `-`, starting with a letter"}},"required":["name"]}}},
+{"type":"function","function":{"name":"blood","description":"Use the Blood compiler on a project. `run` and `test` have no keyboard input and no screen control, so programs must finish by themselves; `run` is stopped after 60 seconds.","parameters":{"type":"object","properties":{"command":{"type":"string","enum":["check","lint","test","build","run"]},"project":{"type":"string","description":"Folder name of the project"},"args":{"type":"array","items":{"type":"string"},"description":"Arguments for the program, only with `run`"}},"required":["command","project"]}}},
+{"type":"function","function":{"name":"add_package","description":"Add one of Blood's own packages to a project. The user is always asked. Look for it first with blood_docs.","parameters":{"type":"object","properties":{"project":{"type":"string"},"name":{"type":"string","description":"Like regex or http"}},"required":["project","name"]}}},
+{"type":"function","function":{"name":"blood_docs","description":"Look up the Blood language, its standard library and its packages. Blood is new: check here instead of guessing. guide: a topic of the official guide (`list` shows them). find: signatures matching a pattern such as std.*read_text*. show: the source and docs of one name. packages: search the packages. package: one package with its signatures.","parameters":{"type":"object","properties":{"kind":{"type":"string","enum":["guide","find","show","packages","package"]},"query":{"type":"string"}},"required":["kind","query"]}}},
+{"type":"function","function":{"name":"skill","description":"Read the instructions of a skill before doing the kind of work it covers.","parameters":{"type":"object","properties":{"name":{"type":"string"},"file":{"type":"string","description":"Another file of the skill that its instructions mention, like references/language.md"}},"required":["name"]}}},
+{"type":"function","function":{"name":"privacy_scan","description":"Look for keys and personal data in a project. The values found are never shown.","parameters":{"type":"object","properties":{"project":{"type":"string"}},"required":["project"]}}}
+]"#
+}
+
+/// Runs a tool for the model. Whatever `args` holds, a mistake comes back as text it can act on.
+pub fn run_tool(mut desk: Desk, name: str, args: str) -> ToolResult
+    needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped } {
+    if std.tasks.scope_cancelled() { fail Stopped {} }
+    try { dispatch(mut desk, name, Args.parse(args)?)? } catch {
+        Refused { why } => {
+            step(false, "${safe_line(name)}: ${safe_line(why)}")
+            ToolResult { ok: false, text: why }
+        },
+        Declined { what } => {
+            step(false, "refused: $what")
+            ToolResult {
+                ok: false,
+                text: "The user refused this: $what. Nothing was changed. Do not try it again or another way; ask them what they want instead.",
+            }
+        },
+        _ => ?,
+    }
+}
+
+priv fn dispatch(mut desk: Desk, name: str, a: Args) -> ToolResult
+    needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, Declined, Stopped } {
+    if name == "list_files" { return list_files(desk, a.opt_text("path")?.unwrap_or(""))? }
+    if name == "read_file" {
+        return read_file(desk, a.text("path")?, a.opt_number("from_line")?, a.opt_number("lines")?)?
+    }
+    if name == "search" { return search(desk, a.text("text")?, a.opt_text("path")?.unwrap_or(""))? }
+    if name == "write_file" { return write_file(mut desk, a.text("path")?, a.text("content")?)? }
+    if name == "edit_file" { return edit_file(mut desk, a.text("path")?, a.text("old")?, a.text("new")?)? }
+    if name == "delete_file" { return delete_file(mut desk, a.text("path")?)? }
+    if name == "new_project" { return new_project(mut desk, a.text("name")?)? }
+    if name == "blood" { return blood(mut desk, a.text("command")?, a.text("project")?, a.list("args")?)? }
+    if name == "add_package" { return add_package(mut desk, a.text("project")?, a.text("name")?)? }
+    if name == "blood_docs" { return blood_docs(desk, a.text("kind")?, a.text("query")?)? }
+    if name == "skill" { return skill(desk, a.text("name")?, a.opt_text("file")?.unwrap_or("SKILL.md"))? }
+    if name == "privacy_scan" { return privacy_scan(mut desk, a.text("project")?)? }
+    fail Refused { why: "there is no such tool; the tools are $TOOL_NAMES" }
+}
+
+// Arguments
+
+priv struct Args { raw: str }
+
+priv fn Args.parse(raw: str) -> Args fails { Refused } {
+    // Some models send nothing when a tool needs nothing.
+    if raw.trim_view().is_empty() { return Args { raw: "{}" } }
+    let whole = try {
+        let c = std.json.Cursor.new(raw)
+        let object = c.kind()? is .Object
+        c.skip_value()?
+        object && c.at_end()
+    } catch { std.json.Bad { .. } => false }
+    if !whole { fail Refused { why: "the arguments are not one complete JSON object" } }
+    Args { raw: raw.clone() }
+}
+
+priv fn Args.opt_text(a: Args, key: str) -> Option<str> fails { Refused } {
+    try { std.json.Cursor.new(a.raw).opt_str(key)? } catch {
+        std.json.Bad { .. } => fail Refused { why: "`$key` must be a text" },
+    }
+}
+
+priv fn Args.text(a: Args, key: str) -> str fails { Refused } {
+    match a.opt_text(key)? {
+        .Some(t) => t,
+        .None => fail Refused { why: "`$key` is missing" },
+    }
+}
+
+priv fn Args.opt_number(a: Args, key: str) -> Option<u64> fails { Refused } {
+    try { std.json.Cursor.new(a.raw).opt_u64(key)? } catch {
+        std.json.Bad { .. } => fail Refused { why: "`$key` must be a whole number from 0 up" },
+    }
+}
+
+priv fn Args.list(a: Args, key: str) -> Vec<str> fails { Refused } {
+    let out: Vec<str> = []
+    try {
+        if std.json.Cursor.new(a.raw).opt_field(key)? is .Some(items) {
+            let c = items
+            while c.next_elem()? is .Some(item) { out.push(item.as_str()?) }
+        }
+    } catch {
+        std.json.Bad { .. } => fail Refused { why: "`$key` must be a list of texts" },
+    }
+    out
+}
+
+// Talking to the user
+
+priv fn safe_line(s: str) -> str { std.text.escape_term_hazards(cut_middle(s, 300)) }
+
+priv fn step(ok: bool, text: str) needs { Front } {
+    Front.tell(.Add { entry: Entry.new(if ok { Kind.Step } else { Kind.StepFailed }, text.clone()) })
+}
+
+/// Shows a change. Characters that would hide or move text on the screen come out as escapes.
+priv fn show_diff(name: str, before: Option<str>, after: str) needs { Front } {
+    let out = ""
+    for line in diff_text(name, before, after).split("\n") {
+        if !out.is_empty() { out.push("\n") }
+        out.push(std.text.escape_term_hazards(line.replace("\t", "    ")))
+    }
+    Front.tell(.Add { entry: Entry.new(.Diff, out) })
+}
+
+/// Asks the user unless they already said yes for the session. `what` completes "refused: ".
+priv fn permit(mut desk: Desk, need: Consent, title: str, detail: str, what: str) -> ()
+    needs { Front } fails { Declined, Stopped } {
+    if need == Consent.Edits && desk.edits_ok { return }
+    if need == Consent.Runs && desk.runs_ok { return }
+    let answer = Front.ask(Ask { title: title.clone(), detail: detail.clone(), session: need != Consent.EveryTime })?
+    if std.tasks.scope_cancelled() { fail Stopped {} }
+    if answer == Answer.No { fail Declined { what: what.clone() } }
+    if answer == Answer.Always {
+        if need == Consent.Edits { desk.edits_ok = true }
+        if need == Consent.Runs { desk.runs_ok = true }
+    }
+}
+
+// Reading
+
+priv fn cannot(what: str, e: std.sys.IoError) -> Refused { Refused { why: "cannot $what: ${e.kind.message()}" } }
+
+/// The text of a file, or nothing when it is not text. The last name is never followed as a link.
+priv fn read_text_file(full: str, name: str, max: u64) -> Option<str> needs { std.sys.Fs } fails { Refused } {
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(full, max)? } catch {
+        e => {
+            if e.kind is .Invalid { fail Refused { why: "$name is too big: the limit is ${max / 1000} KB" } }
+            fail cannot("read $name", e)
+        },
+    }
+    let text = try { bytes.to_str()? } catch { std.Malformed { .. } => return .None }
+    if text.find_byte_in(0, text.len, 0) < text.len { .None } else { .Some(text) }
+}
+
+/// A program built by Blood sits in the project folder, without an extension.
+priv fn is_build_result(full: str, e: std.sys.DirEntry) -> bool needs { std.sys.Fs } {
+    if !(e.kind is .File) || e.name.contains(".") { return false }
+    try { (std.sys.Fs.lstat(full)?).mode & 0o111 != 0 } catch { std.sys.IoError { .. } => true }
+}
+
+/// What the model may see of a folder, sorted by name.
+priv fn visible_entries(dir: str, shown: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Refused } {
+    let all = try { std.sys.Fs.list(dir)? } catch { e => fail cannot("list $shown", e) }
+    let out: Vec<std.sys.DirEntry> = []
+    for e in move all {
+        if is_private(e.name) || e.name == ".DS_Store" { continue }
+        if e.kind is .Dir && e.name.starts_with(".") { continue }
+        if is_build_result("$dir/${e.name}", e) { continue }
+        out.push(move e)
+    }
+    out
+}
+
+priv fn list_files(desk: Desk, path: str) -> ToolResult needs { Front, std.sys.Fs } fails { Refused, Stopped } {
+    let place = locate(desk.root, path)?
+    if place.stat is .None { fail Refused { why: "${place.name()} does not exist" } }
+    if !place.is_dir() { fail Refused { why: "${place.name()} is a file; use read_file" } }
+    refuse_hidden(place)?
+    let out = ""
+    let count: u64 = 0
+    list_into(mut out, mut count, place.full, place.name(), 1)?
+    step(true, "list ${place.name()}")
+    if out.is_empty() {
+        out = if place.parts.is_empty() { "The work folder is empty. Create a project with new_project." } else { "The folder is empty." }
+    }
+    if count > LIST_MAX { out.push("… cut at $LIST_MAX entries: list one of the folders to see more\n") }
+    ToolResult { ok: true, text: out }
+}
+
+priv fn list_into(mut out: str, mut count: u64, dir: str, shown: str, depth: u64) -> ()
+    needs { std.sys.Fs } fails { Refused, Stopped } {
+    for e in visible_entries(dir, shown)? {
+        if std.tasks.scope_cancelled() { fail Stopped {} }
+        count += 1
+        if count > LIST_MAX { return }
+        out.push(std.text.repeat("  ", depth - 1))
+        out.push(std.text.escape_term_hazards(e.name))
+        match e.kind {
+            .Dir => if depth < LIST_DEPTH {
+                out.push("/\n")
+                list_into(mut out, mut count, "$dir/${e.name}", e.name, depth + 1)?
+            } else {
+                out.push("/ …\n")
+            },
+            .Symlink => out.push(" (a link, not followed)\n"),
+            _ => out.push("\n"),
+        }
+    }
+}
+
+priv fn refuse_hidden(p: Place) -> () fails { Refused } {
+    for i in 0..p.parts.len() {
+        if p.parts[i].starts_with(".") && (i + 1 < p.parts.len() || p.is_dir()) {
+            fail Refused { why: "hidden folders are not opened" }
+        }
+    }
+}
+
+priv fn read_file(desk: Desk, path: str, from_line: Option<u64>, lines: Option<u64>) -> ToolResult
+    needs { Front, std.sys.Fs } fails { Refused } {
+    let place = locate(desk.root, path)?
+    let name = place.name()
+    if place.stat is .None { fail Refused { why: "$name does not exist" } }
+    if place.is_dir() { fail Refused { why: "$name is a folder; use list_files" } }
+    if !place.is_file() { fail Refused { why: "$name is not a normal file" } }
+    refuse_hidden(place)?
+    let .Some(text) = read_text_file(place.full, name, READ_MAX)? else {
+        fail Refused { why: "$name is not a text file, so it cannot be read here" }
+    }
+    let all = lines_with_ends(text)
+    let total = all.len()
+    let first = std.num.max(from_line ?? 1, 1)
+    if total == 0 {
+        step(true, "read $name")
+        return ToolResult { ok: true, text: "$name is empty" }
+    }
+    if first > total { fail Refused { why: "$name has only $total lines" } }
+    let want = std.num.clamp(lines ?? READ_LINES, 1, READ_LINES)
+    let last = std.num.min(total, first - 1 + want)
+    let out = ""
+    let at = first
+    while at <= last && out.len < READ_BYTES {
+        let line = without_end(all[at - 1])
+        out.push("$at: ${cut_middle(line, READ_BYTES / 4)}\n")
+        at += 1
+    }
+    if at <= total { out.push("… lines $at to $total are left: read again with from_line $at\n") }
+    step(true, if first == 1 && at > total { "read $name" } else { "read $name, lines $first-${at - 1}" })
+    ToolResult { ok: true, text: out }
+}
+
+/// A line without its end, also a Windows one.
+priv fn without_end(line: str) -> str {
+    line[0..line.rskip_bytes(line.len, { b => b == '\n' || b == '\r' })].clone()
+}
+
+priv struct Hunt { needle: str, hits: u64, files: u64, out: str }
+
+priv fn search(desk: Desk, text: str, path: str) -> ToolResult needs { Front, std.sys.Fs } fails { Refused, Stopped } {
+    if text.trim_view().is_empty() || text.contains("\n") || text.len > 300 {
+        fail Refused { why: "`text` must be one short line to look for" }
+    }
+    let place = locate(desk.root, path)?
+    if place.stat is .None { fail Refused { why: "${place.name()} does not exist" } }
+    refuse_hidden(place)?
+    let h = Hunt { needle: std.text.lower(text), hits: 0, files: 0, out: "" }
+    if place.is_dir() { search_dir(mut h, place.full, place.rel, 0)? } else { search_in(mut h, place.full, place.rel) }
+    step(true, "search ${std.text.fmt_quoted(safe_line(text))} in ${place.name()}: ${h.hits} found")
+    if h.hits == 0 { return ToolResult { ok: true, text: "Nothing found." } }
+    if h.hits >= SEARCH_MAX { h.out.push("… cut at $SEARCH_MAX: look for something more exact or in one folder\n") }
+    if h.files >= SEARCH_FILES { h.out.push("… stopped after $SEARCH_FILES files: search in one folder\n") }
+    ToolResult { ok: true, text: move h.out }
+}
+
+priv fn search_dir(mut h: Hunt, dir: str, rel: str, depth: u64) -> () needs { std.sys.Fs } fails { Refused, Stopped } {
+    if depth > 20 { return }
+    for e in visible_entries(dir, if rel.is_empty() { "the work folder" } else { rel })? {
+        if std.tasks.scope_cancelled() { fail Stopped {} }
+        if h.hits >= SEARCH_MAX || h.files >= SEARCH_FILES { return }
+        let inner = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        match e.kind {
+            .Dir => search_dir(mut h, "$dir/${e.name}", inner, depth + 1)?,
+            .File => search_in(mut h, "$dir/${e.name}", inner),
+            _ => (),
+        }
+    }
+}
+
+/// Files that are not text, too big or unreadable are left out.
+priv fn search_in(mut h: Hunt, full: str, rel: str) needs { std.sys.Fs } {
+    h.files += 1
+    let read = try { read_text_file(full, rel, FILE_MAX)? } catch { Refused { .. } => .None }
+    let .Some(text) = read else { return }
+    let low = std.text.lower(text)
+    if !low.contains(h.needle) { return }
+    let lines = text.split_views("\n")
+    let lows = low.split_views("\n")
+    for i in 0..lines.len() {
+        if h.hits >= SEARCH_MAX { return }
+        if !lows[i].contains(h.needle) { continue }
+        h.hits += 1
+        h.out.push("${std.text.escape_term_hazards(rel)}:${i + 1}: ${cut_middle(lines[i].trim(), 240)}\n")
+    }
+}
+
+// Writing
+
+/// What a file holds now, for the change and for `/undo`.
+priv fn current_text(p: Place) -> Option<str> needs { std.sys.Fs } fails { Refused } {
+    if !p.is_file() { return .None }
+    match read_text_file(p.full, p.name(), FILE_MAX)? {
+        .Some(t) => .Some(t),
+        .None => fail Refused { why: "${p.name()} is not a text file, so it is left alone" },
+    }
+}
+
+/// Refuses text that would not look on the screen like what it is.
+priv fn check_written_text(text: str) -> () fails { Refused } {
+    let previous: std.text.Char = 0
+    for c in text.chars() {
+        if previous == '\r' && c != '\n' { fail Refused { why: "the text has a lone carriage return; end lines with \\n" } }
+        previous = c
+        let hides = std.text.is_term_hazard(c) || c == 0x200B || c == 0x2060 || c == 0xFEFF || (c >= 0xE0000 && c <= 0xE007F)
+        if hides && c != '\n' && c != '\t' && c != '\r' {
+            fail Refused { why: "the text has an invisible or control character (U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}); write it as an escape, like \\u{${std.text.fmt_hex_u64(c.to_u64(), 4)}}" }
+        }
+    }
+    if previous == '\r' { fail Refused { why: "the text ends in a lone carriage return; end lines with \\n" } }
+}
+
+priv fn write_file(mut desk: Desk, path: str, content: str) -> ToolResult
+    needs { Front, std.sys.Fs } fails { Refused, Declined, Stopped } {
+    let place = locate(desk.root, path)?
+    check_writable(place)?
+    check_written_text(content)?
+    change(mut desk, place, current_text(place)?, content)?
+}
+
+priv fn edit_file(mut desk: Desk, path: str, old: str, new: str) -> ToolResult
+    needs { Front, std.sys.Fs } fails { Refused, Declined, Stopped } {
+    let place = locate(desk.root, path)?
+    check_writable(place)?
+    let .Some(text) = current_text(place)? else {
+        fail Refused { why: "${place.name()} does not exist; create it with write_file" }
+    }
+    if old.is_empty() { fail Refused { why: "`old` is empty; to write a whole file use write_file" } }
+    check_written_text(new)?
+    // read_file hides Windows line ends, so the model cannot know about them.
+    let windows = text.contains("\r\n") && !old.contains("\r")
+    let wanted = if windows { old.replace("\n", "\r\n") } else { old.clone() }
+    let put = if windows { new.replace("\r\n", "\n").replace("\n", "\r\n") } else { new.clone() }
+    let at = try { text.find(wanted)? } catch {
+        std.NotFound { .. } => fail Refused {
+            why: "`old` is not in ${place.name()}. Read the file again and copy the text exactly, with its spaces and without line numbers",
+        },
+    }
+    // From the next character on, so that two that overlap are seen too.
+    let next = at + std.text.scalar_len(text.byte(at))
+    if text[next..text.len].contains(wanted) {
+        let times = std.num.max(text.count(wanted), 2)
+        fail Refused { why: "`old` appears $times times in ${place.name()}; include more lines around it so that it appears once" }
+    }
+    let after = "${text[0..at]}$put${text[(at + wanted.len)..text.len]}"
+    change(mut desk, place, .Some(text), after)?
+}
+
+/// Shows a change, asks, and writes exactly what was shown.
+priv fn change(mut desk: Desk, place: Place, before: Option<str>, after: str) -> ToolResult
+    needs { Front, std.sys.Fs } fails { Refused, Declined, Stopped } {
+    let name = place.name()
+    if after.len > FILE_MAX { fail Refused { why: "$name would be too big: the limit is ${FILE_MAX / 1000} KB" } }
+    if before == Option.Some(after.clone()) { return ToolResult { ok: true, text: "$name already has that text; nothing changed." } }
+    let verb = if before.is_none() { "Create" } else { "Change" }
+    show_diff(name, before, after)
+    if is_manifest(place) {
+        permit(mut desk, .EveryTime, "$verb $name?", "This file decides the rules, packages or permissions of the project, so I always ask.", "${verb.lower()} $name")?
+    } else {
+        permit(mut desk, .Edits, "$verb $name?", "", "${verb.lower()} $name")?
+    }
+    // The user may have taken a while: everything is checked again.
+    let now = locate(desk.root, place.rel)?
+    check_writable(now)?
+    if current_text(now)? != before { fail Refused { why: "$name changed in the meantime; read it again" } }
+    write_text_file(now, after)?
+    keep_before(mut desk, now.rel, before)
+    touched(mut desk, now)
+    let (added, removed) = diff_size(diff_text(name, before, after))
+    step(true, "${if before.is_none() { "created" } else { "changed" }} $name (+$added -$removed)")
+    ToolResult { ok: true, text: "$name written (+$added -$removed lines)." }
+}
+
+priv fn write_text_file(p: Place, text: str) -> () needs { std.sys.Fs } fails { Refused } {
+    try {
+        if p.known + 1 < p.parts.len() {
+            std.sys.Fs.make_dir_all(p.full[0..(p.full.len - p.parts[p.parts.len() - 1].len - 1)])?
+        }
+        std.sys.Fs.write_atomic(p.full, text)?
+    } catch { e => fail cannot("write ${p.name()}", e) }
+}
+
+/// Keeps how a file was before the request, only the first time.
+priv fn keep_before(mut desk: Desk, rel: str, before: Option<str>) {
+    for s in desk.undo { if s.path == rel { return } }
+    desk.undo.push(Saved { path: rel.clone(), before: before.clone() })
+}
+
+/// The project of `p` is now the current one; if its code changed, it must be checked again.
+priv fn touched(mut desk: Desk, p: Place) {
+    desk.project = p.parts[0].clone()
+    let code = std.text.lower(p.rel).ends_with(".blood")
+    if code && !desk.dirty.contains(desk.project) { desk.dirty.push(desk.project.clone()) }
+}
+
+priv fn delete_file(mut desk: Desk, path: str) -> ToolResult
+    needs { Front, std.sys.Fs } fails { Refused, Declined, Stopped } {
+    let place = locate(desk.root, path)?
+    let name = place.name()
+    if place.parts.is_empty() { fail Refused { why: "the work folder is never deleted" } }
+    if place.stat is .None { fail Refused { why: "$name does not exist" } }
+    if place.is_dir() {
+        check_empty_folder(place)?
+        permit(mut desk, .EveryTime, "Delete the empty folder $name?", "", "delete $name")?
+        let now = locate(desk.root, place.rel)?
+        if !now.is_dir() { fail Refused { why: "$name changed in the meantime" } }
+        check_empty_folder(now)?
+        remove(now)?
+    } else {
+        check_in_project(place)?
+        if !place.is_file() { fail Refused { why: "$name is not a normal file" } }
+        let before = text_if_any(place)
+        if before is .Some(_) { show_diff(name, before, "") }
+        let detail = if before is .Some(_) { "/undo can bring it back." } else { "It is not a small text file: /undo cannot bring it back." }
+        permit(mut desk, .EveryTime, "Delete $name?", detail, "delete $name")?
+        let now = locate(desk.root, place.rel)?
+        if !now.is_file() || !same_file(now, place) || text_if_any(now) != before {
+            fail Refused { why: "$name changed in the meantime" }
+        }
+        remove(now)?
+        if before is .Some(_) { keep_before(mut desk, now.rel, before) }
+        touched(mut desk, now)
+    }
+    step(true, "deleted $name")
+    ToolResult { ok: true, text: "$name deleted." }
+}
+
+priv fn same_file(a: Place, b: Place) -> bool {
+    match (a.stat, b.stat) {
+        (.Some(x), .Some(y)) => x.inode == y.inode && x.dev == y.dev && x.len == y.len && x.modified == y.modified,
+        _ => false,
+    }
+}
+
+priv fn text_if_any(p: Place) -> Option<str> needs { std.sys.Fs } {
+    try { read_text_file(p.full, p.rel, FILE_MAX)? } catch { Refused { .. } => .None }
+}
+
+priv fn check_empty_folder(p: Place) -> () needs { std.sys.Fs } fails { Refused } {
+    for part in p.parts { if part.starts_with(".") { fail Refused { why: "hidden folders are not touched" } } }
+    let inside = try { std.sys.Fs.list_lossless(p.full)? } catch { e => fail cannot("list ${p.name()}", e) }
+    if !inside.entries.is_empty() || !inside.invalid.is_empty() {
+        fail Refused { why: "${p.name()} is not empty; only single files and empty folders can be deleted" }
+    }
+}
+
+/// Only ever removes one file or one empty folder.
+priv fn remove(p: Place) -> () needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.remove(p.full)? } catch { e => fail cannot("delete ${p.name()}", e) }
+}
+
+/// Puts back every file of `desk.undo` as it was, and gives their paths. What could not be put
+/// back stays in `desk.undo`.
+pub fn undo(mut desk: Desk) -> Vec<str> needs { std.sys.Fs } {
+    let saved = std.mem.take(mut desk.undo)
+    let done: Vec<str> = []
+    let failed: Vec<Saved> = []
+    while saved.len() > 0 {
+        let s = saved.pop() catch { std.NotFound { .. } => break }
+        let ok = try { restore(desk.root, s)?; true } catch { Refused { .. } => false }
+        if ok { done.push(s.path.clone()) } else { failed.push(move s) }
+    }
+    failed.reverse()
+    desk.undo = move failed
+    // A project that was new is gone again: there is nothing left to check in it.
+    let gone: Vec<str> = []
+    for p in desk.dirty {
+        let there = try { let _ = blood_project(desk, p)?; true } catch { Refused { .. } => false }
+        if !there { gone.push(p.clone()) }
+    }
+    desk.dirty.retain { p => !gone.contains(p) }
+    if gone.contains(desk.project) { desk.project = "" }
+    done
+}
+
+priv fn restore(root: str, s: Saved) -> () needs { std.sys.Fs } fails { Refused } {
+    let p = locate(root, s.path)?
+    check_in_project(p)?
+    if p.stat.is_some() && !p.is_file() { fail Refused { why: "${p.name()} is not a file any more" } }
+    if s.before is .Some(text) { return write_text_file(p, text)? }
+    if p.stat.is_some() { remove(p)? }
+    // Folders that were made for the file go too, as long as nothing else is in them.
+    for n in 1..p.parts.len() {
+        let dir = locate(root, std.text.join(p.parts.slice(0, p.parts.len() - n), "/"))?
+        if !dir.is_dir() { continue }
+        check_empty_folder(dir) catch { Refused { .. } => return }
+        remove(dir)?
+    }
+}
+
+// Projects and the compiler
+
+priv fn new_project(mut desk: Desk, name: str) -> ToolResult
+    needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, Declined, Stopped } {
+    if !is_plain(name, "-", 41) {
+        fail Refused { why: "project names have up to 41 lowercase letters, digits and `-`, and start with a letter" }
+    }
+    if locate(desk.root, name)?.stat.is_some() { fail Refused { why: "there is already something called $name" } }
+    permit(mut desk, .Edits, "Create the project $name?", "", "create the project $name")?
+    let ran = launch(desk, compiler(desk), ["new", name.clone()], desk.root, TOOL_SECONDS)?
+    let p = locate_project(desk.root, name) catch { Refused { .. } => fail Refused { why: "the project was not created: ${ran.out}" } }
+    let files = ""
+    for e in try { std.sys.Fs.list(p.full)? } catch { e => fail cannot("list $name", e) } {
+        if !(e.kind is .File) { continue }
+        keep_before(mut desk, "$name/${e.name}", .None)
+        files.push(" $name/${e.name}")
+    }
+    desk.project = p.rel.clone()
+    if !desk.dirty.contains(p.rel) { desk.dirty.push(p.rel.clone()) }
+    step(true, "created the project $name")
+    ToolResult { ok: ran.passed(), text: "Project $name created:$files" }
+}
+
+/// `[a-z][a-z0-9<extra>]*`
+priv fn is_plain(name: str, extra: str, max: u64) -> bool {
+    if name.is_empty() || name.len > max || !std.text.is_ascii_lower(name.byte(0)) { return false }
+    name.rskip_bytes(name.len, { b => std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || extra.find_byte_in(0, extra.len, b) < extra.len }) == 0
+}
+
+priv fn blood(mut desk: Desk, command: str, project: str, args: Vec<str>) -> ToolResult
+    needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, Declined, Stopped } {
+    let p = blood_project(desk, project)?
+    let asks = match command {
+        "check" | "lint" => false,
+        "test" | "build" | "run" => true,
+        _ => fail Refused { why: "`command` must be check, lint, test, build or run" },
+    }
+    if command != "run" && !args.is_empty() { fail Refused { why: "`args` is only for run" } }
+    let line: Vec<str> = [command.clone()]
+    let shown = ""
+    if !args.is_empty() {
+        line.push("--")
+        for a in args {
+            if a.contains("\u{0}") { fail Refused { why: "an argument has a null character" } }
+            line.push(a.clone())
+            shown.push(" ")
+            shown.push(std.text.escape_term_hazards(std.text.fmt_quoted(a)))
+        }
+        if args.len() > 100 || shown.len > 4000 { fail Refused { why: "too many arguments" } }
+    }
+    let name = p.name()
+    if asks {
+        let title = match command {
+            "test" => "Run the tests of $name?",
+            "build" => "Build $name?",
+            _ => "Run $name?",
+        }
+        permit(mut desk, .Runs, title, if shown.is_empty() { "" } else { "With:$shown" }, "$command $name")?
+    }
+    desk.project = p.rel.clone()
+    run_blood(desk, p.rel, line, if command == "run" { RUN_SECONDS } else { TOOL_SECONDS })?
+}
+
+/// Runs the compiler on a project, without asking, and shows one line with the result.
+pub fn run_blood(desk: Desk, project: str, args: Vec<str>, seconds: u64) -> ToolResult
+    needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped } {
+    let verb = if args.is_empty() { "" } else { args[0].clone() }
+    try {
+        let p = blood_project(desk, project)?
+        let ran = launch(desk, compiler(desk), args, p.full, seconds)?
+        let result = ran.result()
+        let about = ""
+        if verb == "test" {
+            if ran.out.contains("no matching tests") {
+                result = ToolResult { ok: false, text: "The project has no tests. Add at least one, in a file such as ${p.rel}/main_tests.blood." }
+                about = ": no tests"
+            } else if count_after(ran.out, " passed=") is .Some(passed) && count_after(ran.out, " failed=") is .Some(failed) {
+                if failed > 0 { about = ": $passed passed, $failed failed" } else if result.ok { about = ": $passed passed" }
+            }
+        }
+        if !result.ok && about.is_empty() { about = ": ${ran.ending(seconds)}" }
+        step(result.ok, "blood ${safe_line(verb)} ${p.name()}$about")
+        result
+    } catch {
+        Refused { why } => {
+            step(false, "blood ${safe_line(verb)}: ${safe_line(why)}")
+            ToolResult { ok: false, text: why }
+        },
+        _ => ?,
+    }
+}
+
+/// The number after the last `key` in the output.
+priv fn count_after(text: str, key: str) -> Option<u64> {
+    let at = try { text.rfind(key)? + key.len } catch { std.NotFound { .. } => return .None }
+    let end = text.skip_bytes(at, { b => std.text.is_ascii_digit(b) })
+    try { Option.Some(std.text.parse_u64(text[at..end])?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+priv fn blood_project(desk: Desk, project: str) -> Place needs { std.sys.Fs } fails { Refused } {
+    let p = locate_project(desk.root, project)?
+    if !locate(desk.root, "${p.rel}/package.blood")?.is_file() {
+        fail Refused { why: "${p.name()} is not a Blood project: it has no package.blood" }
+    }
+    p
+}
+
+priv fn add_package(mut desk: Desk, project: str, name: str) -> ToolResult
+    needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, Declined, Stopped } {
+    let p = blood_project(desk, project)?
+    if !is_plain(name, "_.", 60) { fail Refused { why: "package names have lowercase letters, digits, `_` and `.`" } }
+    let info = launch(desk, compiler(desk), ["pkg", "show", name.clone()], p.full, TOOL_SECONDS)?
+    if !info.passed() { fail Refused { why: "there is no package called $name; look for one with blood_docs, kind `packages`" } }
+    let access = package_access(info.out, name)?
+    let native = access.contains("ffi")
+    let caps: Vec<str> = []
+    for a in access { if a != "ffi" && a != "pure" { caps.push(a.clone()) } }
+
+    let detail = if caps.is_empty() { "It cannot reach the system by itself." } else { "It can use: ${std.text.join(caps, ", ")}." }
+    if native { detail.push("\nIt uses native code, which Blood cannot check (--allow-ffi).") } else { detail.push("\nNo native code.") }
+    permit(mut desk, .EveryTime, "Add the package $name to ${p.name()}?", detail, "add the package $name")?
+
+    let line: Vec<str> = ["pkg", "add", name.clone()]
+    if !caps.is_empty() {
+        line.push("--caps")
+        line.push(std.text.join(caps, ","))
+    }
+    if native { line.push("--allow-ffi") }
+    let before: Vec<(Place, Option<str>)> = []
+    for file in ["package.blood", "package.lock"] {
+        let f = locate(desk.root, "${p.rel}/$file")?
+        let text = current_text(f)?
+        before.push((f, text))
+    }
+    let ran = launch(desk, compiler(desk), line, p.full, TOOL_SECONDS)?
+    for (f, old) in before {
+        let now = current_text(locate(desk.root, f.rel)?)?
+        if now == old { continue }
+        keep_before(mut desk, f.rel, old)
+        touched(mut desk, f)
+        if f.rel.ends_with(".blood") { show_diff(f.name(), old, now ?? "") }
+    }
+    desk.project = p.rel.clone()
+    step(ran.passed(), "${if ran.passed() { "added" } else { "could not add" }} the package $name")
+    let result = ran.result()
+    if ran.out.contains("authority approval required") {
+        result.text.push("\nAdd the `grants` lines above to package.blood with edit_file, then call add_package again.")
+    }
+    result
+}
+
+/// What the catalog says a package reaches: the words in `name  [Env, ffi]  description`.
+priv fn package_access(shown: str, name: str) -> Vec<str> fails { Refused } {
+    let first = shown[0..shown.find_byte_in(0, shown.len, '\n')].clone()
+    let open = first.find_byte_in(0, first.len, '[')
+    let shut = first.find_byte_in(open, first.len, ']')
+    let words: Vec<str> = if shut < first.len { first[(open + 1)..shut].clone().split(", ") } else { [] }
+    let clear = first.starts_with("$name ") && !words.is_empty()
+    for w in words {
+        if w.is_empty() || w.skip_bytes(0, { b => std.text.is_ascii_alpha(b) }) < w.len { clear = false }
+    }
+    if !clear { fail Refused { why: "the catalog does not say what $name can reach, so it is not added" } }
+    words
+}
+
+priv fn blood_docs(desk: Desk, kind: str, query: str) -> ToolResult
+    needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, Stopped } {
+    let q = query.trim()
+    if q.is_empty() || q.len > 200 { fail Refused { why: "`query` must be a short text" } }
+    if q.starts_with("-") || q.contains("/") || std.text.escape_term_hazards(q) != q {
+        fail Refused { why: "`query` cannot start with `-` or have `/` or control characters" }
+    }
+    let line: Vec<str> = match kind {
+        "guide" => ["guide", q.clone()],
+        "find" => ["map", "--sig", if q.contains("*") { q.clone() } else { "*$q*" }, "--limit", "40"],
+        "show" => ["show", q.clone()],
+        "packages" => ["pkg", "search", q.clone()],
+        "package" => ["pkg", "show", q.clone()],
+        _ => fail Refused { why: "`kind` must be guide, find, show, packages or package" },
+    }
+    let cwd = if kind == "find" || kind == "show" { any_project(desk)? } else { desk.root.clone() }
+    let ran = launch(desk, compiler(desk), line, cwd, TOOL_SECONDS)?
+    step(ran.passed(), "look up $kind ${safe_line(q)}")
+    ToolResult { ok: ran.passed(), text: if ran.out.is_empty() { "Nothing found." } else { cut_middle(ran.out, TEXT_MAX) } }
+}
+
+/// `blood map` and `blood show` only work inside a package.
+priv fn any_project(desk: Desk) -> str needs { std.sys.Fs } fails { Refused } {
+    if !desk.project.is_empty() {
+        let current = try { Option.Some(blood_project(desk, desk.project)?.full) } catch { Refused { .. } => .None }
+        if current is .Some(full) { return full.clone() }
+    }
+    for e in visible_entries(desk.root, "the work folder")? {
+        if !(e.kind is .Dir) { continue }
+        let one = try { Option.Some(blood_project(desk, e.name)?.full) } catch { Refused { .. } => .None }
+        if one is .Some(full) { return full.clone() }
+    }
+    fail Refused { why: "this needs a project: create one first with new_project (guide, packages and package work without it)" }
+}
+
+/// `file` is another file of the skill, such as `references/language.md`.
+priv fn skill(desk: Desk, name: str, file: str) -> ToolResult needs { Front, std.sys.Fs } fails { Refused } {
+    let plain = !name.is_empty() && name.len <= 60
+        && name.skip_bytes(0, { b => std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '-' }) == name.len
+    let skills = "${desk.settings}/skills"
+    if !plain || !(std.sys.Fs.exists("$skills/$name/SKILL.md") ?? false) {
+        let there: Vec<str> = []
+        for e in std.sys.Fs.list(skills) ?? [] { if e.kind is .Dir { there.push(e.name.clone()) } }
+        fail Refused { why: if there.is_empty() { "there are no skills installed" } else { "there is no such skill; there are: ${std.text.join(there, ", ")}" } }
+    }
+    let p = locate("$skills/$name", file)?
+    refuse_hidden(p)?
+    if !p.is_file() { fail Refused { why: "the skill $name has no file ${p.name()}" } }
+    let .Some(text) = read_text_file(p.full, p.name(), READ_BYTES)? else { fail Refused { why: "${p.name()} is not a text file" } }
+    step(true, if p.rel == "SKILL.md" { "skill $name" } else { "skill $name: ${p.name()}" })
+    ToolResult { ok: true, text }
+}
+
+/// Reads every text file of a project. Private files are named, not opened.
+priv fn privacy_scan(mut desk: Desk, project: str) -> ToolResult needs { Front, std.sys.Fs } fails { Refused, Stopped } {
+    let p = locate_project(desk.root, project)?
+    let s = Sweep { found: [], files: 0, skipped: 0 }
+    sweep(mut s, p.full, p.rel, 0)?
+    desk.project = p.rel.clone()
+    step(true, "privacy scan of ${p.name()}: ${s.found.len()} found")
+    let out = "${s.files} files read, ${s.skipped} skipped (not text or too big).\n"
+    out.push(if s.found.is_empty() { "Nothing found." } else { std.text.join(s.found, "\n") })
+    ToolResult { ok: true, text: cut_middle(out, TEXT_MAX) }
+}
+
+priv struct Sweep { found: Vec<str>, files: u64, skipped: u64 }
+
+priv fn sweep(mut s: Sweep, dir: str, rel: str, depth: u64) -> () needs { std.sys.Fs } fails { Refused, Stopped } {
+    if depth > 20 { return }
+    let all = try { std.sys.Fs.list(dir)? } catch { e => fail cannot("list $rel", e) }
+    for e in all {
+        if is_private(e.name) { s.found.push("PRIVATE ${std.text.escape_term_hazards("$rel/${e.name}")} exists and was not opened: it must not be shared") }
+    }
+    for e in visible_entries(dir, rel)? {
+        if std.tasks.scope_cancelled() { fail Stopped {} }
+        if s.files >= SEARCH_FILES { return }
+        let inner = "$rel/${e.name}"
+        match e.kind {
+            .Dir => sweep(mut s, "$dir/${e.name}", inner, depth + 1)?,
+            .File => {
+                let text = try { read_text_file("$dir/${e.name}", inner, FILE_MAX)? } catch { Refused { .. } => .None }
+                match text {
+                    .Some(t) => { s.files += 1; s.found.append_move(scan_text(std.text.escape_term_hazards(inner), t)) },
+                    .None => s.skipped += 1,
+                }
+            },
+            _ => (),
+        }
+    }
+}
+
+// Running programs
+
+priv const TEXT_MAX: u64 = 24_000
+priv const KEEP_HALF: u64 = 100_000
+/// How long one wait for output lasts: Esc is seen at least this often.
+priv const SLICE_NS: u64 = 50_000_000
+/// How long output is still read after the program ended, if something it left behind holds it.
+priv const LINGER_NS: u64 = 500_000_000
+
+priv struct Ran { exit: Option<std.sys.Exit>, out: str, ms: u64 }
+
+priv fn Ran.passed(r: Ran) -> bool { r.exit is .Some(.Code { code: 0 }) }
+
+priv fn Ran.ending(r: Ran, seconds: u64) -> str {
+    match r.exit {
+        .Some(.Code { code }) => "exit code $code",
+        .Some(.Signal { number }) => "ended by signal $number",
+        .Some(.Unknown) => "ended in an unknown way",
+        .None => "stopped after ${r.ms / 1000} seconds",
+    }
+}
+
+priv fn Ran.result(r: Ran) -> ToolResult {
+    let secs = ""
+    std.text.push_f64(mut secs, r.ms.to_f64() / 1000.0, 1)
+    let head = "${r.ending(0)}, $secs s"
+    ToolResult { ok: r.passed(), text: if r.out.is_empty() { "$head, no output" } else { "$head\n${cut_middle(r.out, TEXT_MAX)}" } }
+}
+
+priv fn compiler(desk: Desk) -> str { "${desk.home}/.blood/bin/blood" }
+
+/// The beginning and the end of `s`, in at most `max` bytes, which are more than 60.
+priv fn cut_middle(s: str, max: u64) -> str {
+    if s.len <= max { return s.clone() }
+    let room = max - 60
+    let head = s.floor_char_boundary(room / 2)
+    let tail = s.floor_char_boundary(s.len - room / 2 + 3)
+    "${s[0..head]} … ${tail - head} bytes left out … ${s[tail..s.len]}"
+}
+
+/// Runs one program until it ends, its time is over or the user presses Esc, and then kills
+/// whatever is left of it. It gets no keyboard and none of our environment.
+priv fn launch(desk: Desk, program: str, args: Vec<str>, cwd: str, seconds: u64) -> Ran
+    needs { std.sys.Process, std.sys.Clock } fails { Refused, Stopped } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some([
+        "HOME=${desk.home}",
+        "PATH=/usr/bin:/bin",
+        "TMPDIR=${desk.tmp}",
+        "XDG_CACHE_HOME=${desk.settings}/cache",
+        "LANG=en_US.UTF-8",
+        "TERM=dumb",
+        "NO_COLOR=1",
+        "GIT_CONFIG_GLOBAL=/dev/null",
+    ])
+    let started = std.sys.Clock.now()
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+        })?
+    } catch {
+        e => {
+            if e.kind is .NotFound { fail Refused { why: "a program is missing: ${program.replace(desk.home, "~")}" } }
+            fail cannot("start ${program.replace(desk.home, "~")}", e)
+        },
+    }
+    defer std.sys.IoChild.abort(move child)
+    let stop_at = std.u64.saturating_add(started, std.u64.saturating_mul(seconds, 1_000_000_000))
+    let exit: Option<std.sys.Exit> = .None
+    let keep = Kept { head: std.bytes.Bytes.new(), tail: std.bytes.Bytes.new(), lost: 0 }
+    let open = true
+    while true {
+        if std.tasks.scope_cancelled() { fail Stopped {} }
+        if std.sys.Clock.now() >= stop_at { break }
+        let quiet = false
+        if open {
+            let chunk = std.bytes.Bytes.new()
+            open = try { child.read_stdout_within(mut chunk, SLICE_NS)? > 0 } catch {
+                e => {
+                    quiet = true
+                    e.kind is .TimedOut || e.is_interrupted() || std.tasks.scope_cancelled()
+                },
+            }
+            keep.add(chunk.view_of())
+        }
+        if exit is .None {
+            exit = if open { child.try_wait() ?? .None } else { child.wait_within(SLICE_NS) ?? .None }
+            if exit is .Some(_) { stop_at = std.num.min(stop_at, std.u64.saturating_add(std.sys.Clock.now(), LINGER_NS)) }
+        }
+        // A program left behind may hold the output open for ever.
+        if exit is .Some(_) && (!open || quiet) { break }
+    }
+    if std.tasks.scope_cancelled() { fail Stopped {} }
+    let ms = (std.sys.Clock.now() - started) / 1_000_000
+    Ran { exit, out: terminal.sanitize(keep.text()).replace("${desk.root}/", "").trim(), ms }
+}
+
+/// The beginning and the end of what a program wrote; the middle is dropped as it arrives.
+priv struct Kept { head: std.bytes.Bytes, tail: std.bytes.Bytes, lost: u64 }
+
+priv fn Kept.add(mut k: Kept, bytes: [u8]) {
+    let room = std.num.min(KEEP_HALF - k.head.len(), bytes.len)
+    k.head.push_bytes(bytes[0..room])
+    k.tail.push_bytes(bytes[room..bytes.len])
+    if k.tail.len() > 2 * KEEP_HALF {
+        let extra = k.tail.len() - KEEP_HALF
+        k.tail.consume(extra)
+        k.lost += extra
+    }
+}
+
+priv fn Kept.text(k: Kept) -> str {
+    let out = std.text.from_utf8_lossy(k.head.view_of())
+    if k.lost > 0 { out.push("\n… ${k.lost} bytes left out …\n") }
+    out.push(std.text.from_utf8_lossy(k.tail.view_of()))
+    out
+}

@@ -1,0 +1,704 @@
+/// The screen: state, drawing and keys. Nothing here touches the terminal or the network, so all
+/// of it is tested with `tui.TestApp`.
+namespace bloody_code
+
+priv const MENU_ROWS: u64 = 8
+priv const INPUT_ROWS: u64 = 6
+/// Time a permission stays on screen before a key can accept it: what the user was typing when
+/// it appeared must not be the answer.
+priv const GUARD_MS: u64 = 400
+/// A drop that swells, falls and splashes inside one character.
+priv const DROP: [str; 8] = ["⠁", "⠃", "⠇", "⡆", "⡄", "⡀", "⣀", " "]
+
+/// What the main loop has to do after a key.
+@derive(std.Eq)
+pub enum Effect {
+    None,
+    Redraw,
+    Quit,
+    /// A prompt, or a command with its slash, for the worker.
+    Send { line: str },
+    /// The answer to the pending `Ask`.
+    Reply { answer: Answer },
+    /// Cut short what the worker is doing. A pending `Ask` has to fail with `Stopped`.
+    Stop,
+}
+
+priv struct Command { name: str, alias: str, about: str }
+
+/// An entry of the conversation and its rows for the last width used.
+priv struct Block {
+    entry: Entry,
+    /// Whether an empty row goes before it.
+    apart: bool,
+    rows: Vec<Row> = [],
+    /// Window width of `rows` plus one, or 0 if they have to be made again.
+    made_for: u64 = 0,
+}
+
+pub struct App {
+    priv commands: Vec<Command>,
+    priv status: Status,
+    priv input: tui.TextInputState,
+    priv blocks: Vec<Block> = [],
+    /// Clock of the animations.
+    priv ms: u64 = 0,
+    priv art_seen: bool = true,
+    /// The last entry is a reply still being written.
+    priv streaming: bool = false,
+
+    /// Rows scrolled up from the end.
+    priv up: u64 = 0,
+    priv page: u64 = 1,
+    /// Rows of the conversation and window width when it was last drawn.
+    priv body: u64 = 0,
+    priv cols: u64 = 0,
+
+    priv busy: bool = false,
+    priv stopping: bool = false,
+    priv busy_since: u64 = 0,
+
+    priv ask: Option<Ask> = .None,
+    /// The permission has been drawn, since this millisecond and this nanosecond.
+    priv ask_drawn: bool = false,
+    priv ask_ms: u64 = 0,
+    priv ask_ns: u64 = 0,
+    priv ask_ready: bool = false,
+    priv ask_pick: u64 = 0,
+
+    priv sent: Vec<str> = [],
+    /// Entry of `sent` shown in the input.
+    priv recalled: Option<u64> = .None,
+    priv menu_pick: u64 = 0,
+    priv menu_closed: bool = false,
+}
+
+/// `skills` are names and descriptions: each one is also a command.
+pub fn App.new(skills: Vec<(str, str)>) -> App {
+    let commands: Vec<Command> = [
+        Command { name: "/help", alias: "", about: "this list" },
+        Command { name: "/new", alias: "/clear", about: "start again" },
+        Command { name: "/model", alias: "", about: "see or change the model" },
+        Command { name: "/project", alias: "", about: "see or change the project" },
+        Command { name: "/resume", alias: "", about: "go on with an earlier session" },
+        Command { name: "/compact", alias: "", about: "summarise the conversation to free space" },
+        Command { name: "/init", alias: "", about: "write the project's AGENTS.md" },
+        Command { name: "/skills", alias: "", about: "see the skills" },
+        Command { name: "/permissions", alias: "", about: "see or reset what you allowed" },
+        Command { name: "/undo", alias: "", about: "undo the last file changes" },
+        Command { name: "/cost", alias: "", about: "what this session has cost" },
+        Command { name: "/exit", alias: "/quit", about: "close Bloody Code" },
+    ]
+    for (skill, about) in skills {
+        let name = "/${skill}"
+        if is_command_word(name) && name.len() > 1 && find_command(commands, name) is .None {
+            commands.push(Command { name: move name, alias: "", about: one_line(about) })
+        }
+    }
+    App {
+        commands: move commands,
+        status: Status { model: DEFAULT_MODEL, project: "", cost: 0.0, tokens: 0 },
+        input: tui.TextInputState.multiline(),
+    }
+}
+
+/// Leaves the terminal's own background in sight: by default `tui` paints a grey of its own.
+pub fn no_background(theme: tui.Theme) -> tui.Theme {
+    let none = ui.tokens.PackedColor.default()
+    tui.Theme { base: none, sunken: none, text: tui.InkPen {}, ..theme.clone() }
+}
+
+priv fn one_line(text: str) -> str { terminal.sanitize(text).replace("\n", " ") }
+
+/// `/word`, as opposed to a path such as `/usr/bin` at the start of a prompt.
+priv fn is_command_word(word: str) -> bool {
+    if !word.starts_with("/") { return false }
+    for i in 1..word.len() {
+        let b = word.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn find_command(commands: Vec<Command>, word: str) -> Option<u64> {
+    commands.find_index { c => c.name == word || (c.alias.len() > 0 && c.alias == word) }
+}
+
+// Conversation
+
+priv fn is_step(kind: Kind) -> bool { kind == .Step || kind == .StepFailed }
+
+priv fn add(mut a: App, kind: Kind, text: str) {
+    // A change must show everything it has; the rest only must not give orders to the terminal.
+    let clean = if kind == .Diff { reveal(text) } else { terminal.sanitize(text.replace("\t", "    ")) }
+    let n = a.blocks.len()
+    let apart = n == 0 || !is_step(kind) || !is_step(a.blocks[n - 1].entry.kind)
+    a.blocks.push(Block { entry: Entry.new(kind, clean.trim_end()), apart })
+    a.streaming = false
+}
+
+priv fn add_text(mut a: App, text: str) {
+    let clean = terminal.sanitize(text.replace("\t", "    "))
+    if a.streaming {
+        let last = a.blocks.len() - 1
+        a.blocks[last].entry.text.push(clean)
+        a.blocks[last].made_for = 0
+        return
+    }
+    let start = clean.trim_start_view()
+    if start.len() == 0 { return }
+    a.blocks.push(Block { entry: Entry.new(.Reply, start.to_owned()), apart: true })
+    a.streaming = true
+}
+
+priv fn entry_rows(e: Entry, cols: u64) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    // Two empty columns stay on the right, as on the left.
+    let width = if cols > 2 { cols - 2 } else { 1 }
+    match e.kind {
+        .User => wrap_text(mut rows, e.text, ink(BLOOD), "  ❯ ", ink(BLOOD, true), width),
+        .Reply => wrap_markdown(mut rows, e.text, "  ● ", ink(BLOOD, true), width),
+        .Note => wrap_text(mut rows, e.text, ink(MUTED), "  · ", ink(MUTED), width),
+        .Problem => wrap_text(mut rows, e.text, ink(BLOOD, true), "  ✗ ", ink(BLOOD, true), width),
+        .Step => wrap_text(mut rows, e.text, ink(MUTED), "  ⎿ ", ink(MUTED), width),
+        .StepFailed => wrap_text(mut rows, e.text, ink(BLOOD, true), "  ⎿ ", ink(BLOOD, true), width),
+        .Diff => {
+            let path = true
+            for line in e.text.split_views("\n") {
+                let style = if path { tui.Style { bold: true } }
+                    else if line.starts_with("+") { ink(ROSE) }
+                    else if line.starts_with("-") { ink(GREY) }
+                    else { ink(MUTED) }
+                wrap_text(mut rows, line, style, if path { "  " } else { "    " }, style, width)
+                path = false
+            }
+        },
+    }
+    rows
+}
+
+/// Makes the rows that are missing for this width and returns how many the conversation takes.
+priv fn wrap_all(mut a: App, cols: u64) -> u64 {
+    let total = 0u64
+    for b in mut a.blocks {
+        if b.made_for != cols + 1 {
+            b.rows = entry_rows(b.entry, cols)
+            b.made_for = cols + 1
+        }
+        total += b.rows.len() + (if b.apart { 1u64 } else { 0 })
+    }
+    total
+}
+
+// Drawing
+
+/// Which art fits in this window, and its rows. Without room for the letters whole, none.
+pub fn art_fit(cols: u64, rows: u64) -> Option<(ArtShape, u64)> {
+    // Under it go four rows of information, a gap, the input between its two rules, and the bar.
+    let room = rows.saturating_sub(9)
+    for shape in [ArtShape.Line, .Stacked] {
+        if cols >= shape.cols() {
+            return if room >= shape.min_rows() { .Some((shape, std.num.min<u64>(room, shape.rows()))) } else { .None }
+        }
+    }
+    .None
+}
+
+priv fn paint_row(row: Row, mut v: tui.View<Msg>) {
+    v.rich { mut v => for s in row.segs { v.span(s.text, s.style) } }
+}
+
+priv fn paint_art(cells: Vec<Cell>, shape: ArtShape, y: u64, cols: u64, mut v: tui.View<Msg>) {
+    let left = std.num.min<u64>(ART_LEFT, (cols - shape.cols()) / 2)
+    v.rich { mut v =>
+        let run = ""
+        let rgb: Option<u32> = .None
+        for x in ART_LEFT - left..ART_LEFT + shape.cols() {
+            let c = cells[y * ART_COLS + x]
+            if c.glyph != ' ' && rgb != .Some(c.rgb) {
+                if rgb is .Some(old) { v.span(run, ink(old)); run.clear() }
+                rgb = .Some(c.rgb)
+            }
+            std.text.push_scalar(mut run, c.glyph)
+        }
+        v.span(run, ink(rgb ?? 0))
+    }
+}
+
+priv fn paint_info(status: Status, i: u64, mut v: tui.View<Msg>) {
+    let (label, value) = if i == 0 { ("[Version]", "${VERSION} · Blood 0.0.30") }
+        else if i == 1 { ("[Model]", status.model.clone()) }
+        else if i == 2 { ("[Project]", if status.project.len() == 0 { "none yet" } else { status.project.clone() }) }
+        else { ("[Keys]", "Enter sends · Esc stops · Ctrl+C exits") }
+    v.rich { mut v =>
+        v.span("  ${label}", ink(BLOOD, true))
+        v.span(" ".repeat(10 - label.len()))
+        v.span(value)
+    }
+}
+
+/// The part of the input that is seen, wrapped, and where the cursor goes in it.
+priv struct InputView { text: str, rows: u64, col: u64, row: u64 }
+
+priv fn input_view(input: tui.TextInputState, width: u64, max_rows: u64) -> InputView {
+    let text = input.text()
+    let caret = input.caret()
+    let starts: Vec<u64> = [0]
+    let col = 0u64
+    let at = 0u64
+    let caret_col = 0u64
+    let caret_row = 0u64
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        let line_end = text.byte(at) == '\n'
+        let w = if line_end { 0u64 } else { std.text.grapheme_width(text[at..next]) }
+        if col > 0 && col + w > width { starts.push(at); col = 0 }
+        if at == caret { caret_col = col; caret_row = starts.len() - 1 }
+        col += w
+        if line_end { starts.push(next); col = 0 }
+        at = next
+    }
+    if caret >= text.len() { caret_col = col; caret_row = starts.len() - 1 }
+    let rows = std.num.min<u64>(starts.len(), max_rows)
+    let first = std.num.min<u64>(if caret_row >= rows { caret_row + 1 - rows } else { 0 }, starts.len() - rows)
+    let shown = ""
+    for i in first..first + rows {
+        let end = if i + 1 < starts.len() { starts[i + 1] } else { text.len() }
+        if i > first { shown.push("\n") }
+        let line = text[starts[i]..end]
+        shown.push(if line.ends_with("\n") { line[0..line.len() - 1] } else { line })
+    }
+    InputView { text: move shown, rows, col: caret_col, row: caret_row - first }
+}
+
+/// Commands that go on with what is written, when the menu is open.
+priv fn menu(a: App) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if a.menu_closed || a.recalled is .Some(_) || a.ask is .Some(_) { return found }
+    let text = a.input.text()
+    if !is_command_word(text) { return found }
+    let i = 0u64
+    for c in a.commands {
+        if c.name.starts_with(text) || c.alias.starts_with(text) { found.push(i) }
+        i += 1
+    }
+    found
+}
+
+priv fn paint_menu(a: App, found: Vec<u64>, rows: u64, mut v: tui.View<Msg>) {
+    let first = if a.menu_pick >= rows { a.menu_pick + 1 - rows } else { 0 }
+    let widest = 0u64
+    for i in found { widest = std.num.max<u64>(widest, a.commands[i].name.len()) }
+    for n in first..std.num.min<u64>(first + rows, found.len()) {
+        let c = a.commands[found[n]]
+        let picked = n == a.menu_pick
+        v.rich { mut v =>
+            v.span(if picked { "  ❯ " } else { "    " }, ink(BLOOD, true))
+            v.span(c.name, if picked { ink(BLOOD, true) } else { tui.Style {} })
+            v.span(" ".repeat(widest + 3 - c.name.len()))
+            v.span(c.about, ink(MUTED))
+            if c.alias.len() > 0 { v.span(" · ${c.alias}", ink(MUTED)) }
+        }
+    }
+}
+
+priv fn options(session: bool) -> Vec<(str, Answer)> {
+    let all: Vec<(str, Answer)> = [("1 Yes", .Yes)]
+    if session { all.push(("2 Yes, for this session", .Always)) }
+    all.push(("3 No", .No))
+    all
+}
+
+/// The pending permission: what goes instead of the input, and what goes at the end of the
+/// conversation because it does not fit there.
+priv struct AskView { panel: Vec<Row>, above: Vec<Row> }
+
+priv fn ask_view(a: App, ask: Ask, cols: u64, room: u64) -> AskView {
+    let width = if cols > 2 { cols - 2 } else { 1 }
+    let whole: Vec<Row> = []
+    wrap_text(mut whole, ask.title, ink(BLOOD, true), "  ", tui.Style {}, width)
+    let brief = whole.len() == 1 && ask.detail.len() == 0
+    if ask.detail.len() > 0 { wrap_text(mut whole, ask.detail, tui.Style {}, "  ", tui.Style {}, width) }
+    let choices = options(ask.session)
+    let space = if room > choices.len() { room - choices.len() } else { 0 }
+    let above: Vec<Row> = []
+    // The change being accepted is in the conversation: a third of the room is left for it.
+    if !brief && whole.len() * 3 > space * 2 {
+        above = move whole
+        whole = [Row { segs: [Seg { text: "  ${ask.title.replace("\n", " ")}", style: ink(BLOOD, true) }] }]
+        if space > 1 { wrap_text(mut whole, "All of it is above · PgUp", ink(MUTED), "  ", tui.Style {}, width) }
+    }
+    let n = 0u64
+    for (label, _) in choices {
+        let picked = a.ask_ready && n == a.ask_pick
+        whole.push(Row { segs: [
+            Seg { text: if picked { "  ❯ " } else { "    " }, style: ink(BLOOD, true) },
+            Seg { text: label.clone(), style: if picked { ink(BLOOD, true) } else if a.ask_ready { tui.Style {} } else { ink(MUTED) } },
+        ] })
+        n += 1
+    }
+    AskView { panel: move whole, above: move above }
+}
+
+/// Right side of the status bar: the longest version that leaves `room`.
+priv fn status_right(s: Status, room: u64) -> str {
+    let cost = "$$"
+    std.text.push_f64(mut cost, s.cost, 4)
+    let tries: Vec<str> = ["${cost} · /help", cost.clone(), ""]
+    if s.project.len() > 0 { let _ = tries.insert(0, "${s.project} · ${cost} · /help") ?? () }
+    for t in tries { if std.text.str_width(t) <= room { return t.clone() } }
+    ""
+}
+
+priv fn paint_status(a: App, found: Vec<u64>, cols: u64, mut v: tui.View<Msg>) {
+    let hint = if a.ask is .Some(_) { "↑↓ choose · Enter answers · Esc is no" }
+        else if found.len() > 0 { "${a.menu_pick + 1}/${found.len()} · Enter runs · Tab completes · Esc closes" }
+        else { "" }
+    let left = if hint.len() > 0 { move hint } else { a.status.model.clone() }
+    let taken = std.text.str_width(left) + 7
+    let right = if cols > taken { status_right(a.status, cols - taken) } else { "" }
+    let used = std.text.str_width(left) + std.text.str_width(right) + 4
+    v.rich { mut v =>
+        v.span("  ${left}", ink(MUTED))
+        if right.len() > 0 { v.span("${" ".repeat(cols - used)}${right}", ink(MUTED)) }
+    }
+}
+
+priv fn paint_busy(a: App, mut v: tui.View<Msg>) {
+    let waited = a.ms.saturating_sub(a.busy_since)
+    v.rich { mut v =>
+        v.span("  ${DROP[waited / 120 % 8]} ", ink(BLOOD, true))
+        if a.stopping {
+            v.span("Stopping…", ink(BLOOD))
+            v.span(" Ctrl+C again exits", ink(MUTED))
+        } else {
+            v.span("Thinking…", ink(BLOOD))
+            v.span(" ${waited / 1000}s · Esc to stop", ink(MUTED))
+        }
+    }
+}
+
+pub fn draw(mut a: App, mut v: tui.View<Msg>) {
+    let cols = v.width().to_u64()
+    let rows = v.height().to_u64()
+    if a.ask is .Some(_) && !a.ask_ready {
+        if !a.ask_drawn {
+            a.ask_drawn = true
+            a.ask_ms = a.ms
+            a.ask_ns = v.now()
+        } else if v.now().saturating_sub(a.ask_ns) >= GUARD_MS * 1_000_000 {
+            // Even if the animation clock is stopped, a permission can be answered.
+            a.ask_ready = true
+        }
+    }
+
+    // In a low window the decoration goes first.
+    let air = if rows < 12 { 0u64 } else { 1 }
+    let frame = if rows < 6 || (rows < 9 && a.ask is .Some(_)) { 0u64 } else { 3 }
+    let thinking = if a.busy && a.ask is .None { 1u64 } else { 0 }
+    let room = rows.saturating_sub(air + frame + thinking)
+    let asked: Option<AskView> = if a.ask is .Some(ask) { .Some(ask_view(a, ask, cols, room)) } else { .None }
+    let typed = input_view(a.input, if cols > 7 { cols - 7 } else { 1 }, std.num.clamp<u64>(rows / 3, 1, INPUT_ROWS))
+    let low = if asked is .Some(q) { q.panel.len() } else { typed.rows }
+    let gap = room.saturating_sub(low)
+
+    let (shape, art) = art_fit(cols, rows) ?? (ArtShape.Line, 0u64)
+    let head = (if art > 0 { art } else { 2 }) + 4
+    let body = wrap_all(mut a, cols)
+    if a.up > 0 && a.cols == cols { a.up += body.saturating_sub(a.body) }
+    a.body = body
+    a.cols = cols
+    let above = if asked is .Some(q) && q.above.len() > 0 { q.above.len() + 1 } else { 0 }
+    let total = head + body + above
+    a.up = std.num.min<u64>(a.up, total.saturating_sub(gap))
+    a.page = std.num.max<u64>(gap, 2) - 1
+    let end = total - a.up
+    let from = end.saturating_sub(gap)
+    let found = menu(a)
+    a.menu_pick = std.num.min<u64>(a.menu_pick, found.len().saturating_sub(1))
+    let menu_rows = std.num.min<u64>(std.num.min<u64>(found.len(), MENU_ROWS), gap)
+    // The menu covers the last rows, so the input stays where it is.
+    let to = std.num.max<u64>(from, end.saturating_sub(menu_rows))
+    a.art_seen = from < std.num.min<u64>(art, to)
+    let cells = if a.art_seen { art_frame(shape, a.ms.to_f64() / 1000.0, art) } else { [] }
+
+    v.col(.{ width: .Fill, height: .Fill }) { mut v =>
+        for y in from..std.num.min<u64>(to, head) {
+            if y < art { paint_art(cells, shape, y, cols, mut v) }
+            else if y + 4 >= head { paint_info(a.status, y + 4 - head, mut v) }
+            else if y == 0 { v.text("  BLOODY CODE", .{ bold: true, foreground: ui.tokens.PackedColor.hex(BLOOD) }) }
+            else { v.text(" ") }
+        }
+        let y = head
+        for b in a.blocks {
+            if y >= to { break }
+            let size = b.rows.len() + (if b.apart { 1u64 } else { 0 })
+            if y + size > from {
+                if b.apart && y >= from { v.text(" ") }
+                let top = y + size - b.rows.len()
+                for i in from.saturating_sub(top)..std.num.min<u64>(b.rows.len(), to.saturating_sub(top)) { paint_row(b.rows[i], mut v) }
+            }
+            y += size
+        }
+        if asked is .Some(q) {
+            for i in std.num.max<u64>(from, head + body)..to {
+                if i == head + body { v.text(" ") } else { paint_row(q.above[i - head - body - 1], mut v) }
+            }
+        }
+        if menu_rows > 0 { paint_menu(a, found, menu_rows, mut v) }
+        if air > 0 {
+            if a.up > 0 { v.text("  ↓ ${a.up} more rows · PgDn", .{ foreground: ui.tokens.PackedColor.hex(MUTED) }) } else { v.text(" ") }
+        }
+        if thinking > 0 { paint_busy(a, mut v) }
+        if frame > 0 { v.divider(.{ foreground: ui.tokens.PackedColor.hex(CRIMSON) }) }
+        match asked {
+            .Some(q) => for r in q.panel { paint_row(r, mut v) },
+            .None => v.row(.{ width: .Fill }) { mut v =>
+                v.text("  ❯ ", .{ foreground: ui.tokens.PackedColor.hex(BLOOD), bold: true })
+                let empty = a.input.is_empty()
+                v.input_box("input", if empty { "ask for something and I'll build it in Blood…" } else { typed.text.clone() }, .{
+                    placeholder_color: ui.tokens.PackedColor.hex(MUTED),
+                    cursor_col: typed.col.to_u32(),
+                    cursor_row: typed.row.to_u32(),
+                    height: .Fixed { cells: typed.rows.to_u16() },
+                    multiline: true,
+                    is_placeholder: empty,
+                })
+            },
+        }
+        if frame > 0 {
+            v.divider(.{ foreground: ui.tokens.PackedColor.hex(CRIMSON) })
+            paint_status(a, found, cols, mut v)
+        }
+    }
+}
+
+// Messages
+
+/// Applies what the worker says.
+pub fn receive(mut a: App, move m: Msg) -> tui.Action {
+    match move m {
+        .Frame { ms } => {
+            a.ms = ms
+            let guarding = a.ask is .Some(_) && !a.ask_ready
+            if guarding && a.ask_drawn && ms.saturating_sub(a.ask_ms) >= GUARD_MS { a.ask_ready = true }
+            return if a.busy || a.art_seen || guarding { .Redraw } else { .None }
+        },
+        .Text { text } => add_text(mut a, text),
+        .Add { entry } => add(mut a, entry.kind, entry.text),
+        .Ask { ask } => {
+            a.ask = .Some(Ask { title: reveal(ask.title), detail: reveal(ask.detail).trim_end(), session: ask.session })
+            a.ask_drawn = false
+            a.ask_ready = false
+            a.ask_pick = 0
+            a.up = 0
+        },
+        .Status { status } => {
+            a.status = Status { model: one_line(status.model), project: one_line(status.project), cost: status.cost, tokens: status.tokens }
+        },
+        .Replace { entries } => {
+            a.blocks.clear()
+            a.streaming = false
+            a.up = 0
+            a.body = 0
+            for e in entries { add(mut a, e.kind, e.text) }
+        },
+        .Done => {
+            a.busy = false
+            a.stopping = false
+            a.streaming = false
+            a.ask = .None
+        },
+    }
+    .Redraw
+}
+
+// Keys
+
+priv fn help(a: App) -> str {
+    let text = "Ask for something and I'll build it in Blood. I ask before I change a file or run code.\n\n"
+    for c in a.commands {
+        std.text.push_pad_end(mut text, c.name, 14, std.text.Char(32))
+        text.push(c.about)
+        if c.alias.len() > 0 { text.push(" · ${c.alias}") }
+        text.push("\n")
+    }
+    text.push("\nEnter sends. Shift+Enter or Ctrl+J adds a line. Up and Down bring back what you sent.\nPage Up and Page Down move through the conversation. Esc stops. Ctrl+C exits.")
+    text
+}
+
+/// Sends `line` as if the user had typed it. `.None` means that it cannot be sent now.
+pub fn submit(mut a: App, line: str) -> Effect {
+    let text = terminal.sanitize(line).trim()
+    if text.len() == 0 { return .None }
+    let space = std.text.find_byte_from(text, 0) { b => std.text.is_ascii_space(b) } ?? text.len()
+    let word = text[0..space].clone()
+    if is_command_word(word) {
+        let known = find_command(a.commands, word)
+        let name = if known is .Some(i) { a.commands[i].name.clone() } else { "" }
+        if name == "/exit" { return .Quit }
+        if a.busy && name != "/help" { return .None }
+        remember(mut a, text)
+        if name == "/help" {
+            let all = help(a)
+            add(mut a, .Note, all)
+            a.up = 0
+            return .Redraw
+        }
+        if name.len() == 0 {
+            add(mut a, .Note, "I don't know ${word}. Type /help to see the commands.")
+            a.up = 0
+            return .Redraw
+        }
+        text = "${name}${text[space..text.len()]}"
+    } else {
+        if a.busy { return .None }
+        remember(mut a, text)
+    }
+    add(mut a, .User, text)
+    a.up = 0
+    a.busy = true
+    a.stopping = false
+    a.busy_since = a.ms
+    .Send { line: move text }
+}
+
+priv fn remember(mut a: App, text: str) {
+    let n = a.sent.len()
+    if n == 0 || a.sent[n - 1] != text { a.sent.push(text.clone()) }
+}
+
+/// Sends from the input, which is emptied only if it could be sent.
+priv fn submit_input(mut a: App, line: str) -> Effect {
+    let effect = submit(mut a, line)
+    if effect == .None { return .Redraw }
+    set_input(mut a, "")
+    effect
+}
+
+priv fn set_input(mut a: App, move text: str) {
+    a.input.set_text(move text)
+    a.recalled = .None
+    a.menu_pick = 0
+    a.menu_closed = false
+}
+
+priv fn stop(mut a: App) -> Effect {
+    a.stopping = true
+    a.ask = .None
+    .Stop
+}
+
+priv fn answer(mut a: App, answer: Answer) -> Effect {
+    a.ask = .None
+    .Reply { answer }
+}
+
+priv fn answer_key(mut a: App, session: bool, code: u32, mods: u8, kind: u8) -> Effect {
+    if (mods & tui.engine.KEY_MOD_MASK & ~terminal.MOD_SHIFT) != 0 { return .Redraw }
+    if code == terminal.KEY_ESCAPE { return answer(mut a, .No) }
+    // A key still held down from before is not an answer either.
+    if !a.ask_ready || kind != terminal.KEY_PRESS { return .Redraw }
+    let choices = options(session)
+    if code == terminal.KEY_UP { a.ask_pick = if a.ask_pick == 0 { choices.len() - 1 } else { a.ask_pick - 1 } }
+    else if code == terminal.KEY_DOWN { a.ask_pick = (a.ask_pick + 1) % choices.len() }
+    else if code == terminal.KEY_ENTER { return answer(mut a, choices[a.ask_pick].1) }
+    else if code == '1' || code == 'y' || code == 'Y' { return answer(mut a, .Yes) }
+    else if (code == '2' || code == 'a' || code == 'A') && session { return answer(mut a, .Always) }
+    else if code == '3' || code == 'n' || code == 'N' { return answer(mut a, .No) }
+    .Redraw
+}
+
+/// Up and Down through what was sent before. False if the key is for the input.
+priv fn recall(mut a: App, back: bool) -> bool {
+    let n = a.sent.len()
+    let now = a.recalled ?? n
+    if a.recalled is .None && (!back || !a.input.is_empty()) { return false }
+    if back && now == 0 { return true }
+    let next = if back { now - 1 } else { now + 1 }
+    if next >= n {
+        set_input(mut a, "")
+    } else {
+        set_input(mut a, a.sent[next].clone())
+        a.recalled = .Some(next)
+    }
+    true
+}
+
+/// Applies a key or a paste. `bytes` is what came from the terminal.
+pub fn key(mut a: App, ev: terminal.Event, bytes: [u8]) -> Effect {
+    match ev {
+        terminal.Event.Paste { span } => {
+            // It never sends nor answers; with a permission on screen it waits in the input.
+            let text = std.text.from_utf8_lossy(bytes[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()])
+            if a.input.paste(text) { edited(mut a) }
+            .Redraw
+        },
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return .None }
+            if is_ctrl_c(ev) { return interrupt(mut a) }
+            press(mut a, code, mods, kind)
+        },
+        _ => .None,
+    }
+}
+
+/// Ctrl+C, also with a keyboard that is not Latin.
+priv fn is_ctrl_c(ev: terminal.Event) -> bool {
+    if ev is terminal.Event.Key { code, mods, us_key, .. } {
+        let ctrl = (mods & tui.engine.KEY_MOD_MASK) == terminal.MOD_CTRL
+        return code == 3 || (ctrl && (code == 'c' || code == 'C' || (code > 127 && us_key == .Some(99))))
+    }
+    false
+}
+
+/// Never `.None`: `tui` closes the program when nobody takes Ctrl+C.
+priv fn interrupt(mut a: App) -> Effect {
+    if a.busy || a.ask is .Some(_) { return if a.stopping { .Quit } else { stop(mut a) } }
+    if a.input.is_empty() { return .Quit }
+    set_input(mut a, "")
+    .Redraw
+}
+
+priv fn press(mut a: App, code: u32, mods: u8, kind: u8) -> Effect {
+    if code == terminal.KEY_PAGE_UP { a.up += a.page; return .Redraw }
+    if code == terminal.KEY_PAGE_DOWN { a.up = a.up.saturating_sub(a.page); return .Redraw }
+    let asked: Option<bool> = if a.ask is .Some(ask) { .Some(ask.session) } else { .None }
+    if asked is .Some(session) { return answer_key(mut a, session, code, mods, kind) }
+    let plain = (mods & tui.engine.KEY_MOD_MASK) == 0
+    let found = menu(a)
+    if code == terminal.KEY_ESCAPE {
+        if a.busy { return if a.stopping { .Redraw } else { stop(mut a) } }
+        a.menu_closed = true
+        return .Redraw
+    }
+    if plain && (code == terminal.KEY_UP || code == terminal.KEY_DOWN) {
+        let back = code == terminal.KEY_UP
+        if found.len() > 0 {
+            a.menu_pick = (a.menu_pick + (if back { found.len() - 1 } else { 1 })) % found.len()
+            return .Redraw
+        }
+        if recall(mut a, back) { return .Redraw }
+    }
+    if code == terminal.KEY_TAB {
+        if found.len() > 0 { set_input(mut a, "${a.commands[found[a.menu_pick]].name} ") }
+        return .Redraw
+    }
+    let before = a.input.rev()
+    match a.input.handle_key(tui.KeyEvent { code, mods, kind }) {
+        .Submit => {
+            let text = a.input.text()
+            // The menu runs what it points at, unless the whole name of a command is written.
+            if found.len() > 0 && find_command(a.commands, text) is .None { text = a.commands[found[a.menu_pick]].name.clone() }
+            return submit_input(mut a, text)
+        },
+        _ => if a.input.rev() != before { edited(mut a) },
+    }
+    .Redraw
+}
+
+priv fn edited(mut a: App) {
+    a.recalled = .None
+    a.menu_pick = 0
+    a.menu_closed = false
+}

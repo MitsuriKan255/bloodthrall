@@ -1,0 +1,43 @@
+namespace bloody_code
+
+// The made-up keys are put together here, so that no scanner takes this file for a leak.
+
+test "keys are found in the middle of code, and never shown" {
+    let filler = "a1B2".repeat(12)
+    for start in ["sk-or-v1-", "sk-ant-", "ghp_", "github_pat_", "AKIA", "AIza", "xoxb-", "hf_", "eyJ"] {
+        let key = "$start$filler"
+        let found = scan_text("demo/main.blood", "namespace demo\nlet k = \"$key\"")
+        assert found.len() == 1
+        assert found[0].starts_with("SECRET demo/main.blood:2 ")
+        assert !found[0].contains(filler)
+    }
+    assert scan_text("f", "-----BEGIN RSA ${"PRIVATE"} KEY-----") == ["SECRET f:1 private key"]
+    assert scan_text("f", "postgres://admin:${"hunter"}22@db.internal/x") == ["SECRET f:1 address with a password"]
+}
+
+test "what only looks like a key is left alone" {
+    for line in [
+        "a task-list-with-a-very-long-name-in-it-and-more", "sk-short", "https://host/path@2x.png",
+        "postgres://user:$${PASSWORD}@host", "let token = next_token(input)", "password: \"your-password\"",
+        "token = \"two words here\"", "@derive(std.Eq)", "a@b", "git@github.com:o/r", "me@example.com",
+        "1+noreply@users.noreply.github.com", "/Users/you/project", "/Users/Shared/x", "", "::", "token =", "token = \"", "@", "://",
+    ] { assert scan_text("f", line).is_empty() }
+}
+
+test "passwords in the code, emails and home paths" {
+    assert scan_text("f", "  db_password = \"correct-horse\"") == ["POSSIBLE f:1 password or token written in the code"]
+    assert scan_text("f", "{\"api_key\": 'abcdefgh1'}") == ["POSSIBLE f:1 password or token written in the code"]
+    assert scan_text("f", "Ask ana.ruiz@correo.test for it") == ["PERSONAL f:1 email address"]
+    assert scan_text("f", "cd /Users/ana/x; cd /home/ana") == ["PERSONAL f:1 path with a user name"]
+}
+
+test "no text stops the scan" (seed: u64, n: u64) {
+    let pieces = ["@", "://", ":", "sk-", "password", "=", "\"", "'", " ", "ñ", "/Users/", "a.b", "🩸", "\n", "eyJ", "AKIA"]
+    let text = ""
+    let at = seed
+    for _ in 0..(n % 60) {
+        text.push(pieces[at % pieces.len()])
+        at = at / 3 + n % 1000 + 7 * (at % 11)
+    }
+    for found in scan_text("f", text) { assert found.contains(" f:") }
+}

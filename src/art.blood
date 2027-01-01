@@ -1,0 +1,134 @@
+/// The start screen: "ANSI Shadow" letters that drip blood. A pure function of time, ported
+/// number by number from sketch 47, with the two words in a line or one under the other.
+namespace bloody_code
+
+/// Columns of a frame: three empty ones and the letters in a line.
+pub const ART_COLS: u64 = 89
+/// Column where the letters start.
+pub const ART_LEFT: u64 = 3
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ArtShape { Line, Stacked }
+
+/// Columns the letters take.
+pub fn ArtShape.cols(s: ArtShape) -> u64 { if s == .Line { 86 } else { 51 } }
+/// Rows of the letters alone: the fewest that show them whole.
+pub fn ArtShape.min_rows(s: ArtShape) -> u64 { if s == .Line { 8 } else { 12 } }
+/// Rows of the art with its whole fall.
+pub fn ArtShape.rows(s: ArtShape) -> u64 { if s == .Line { 17 } else { 23 } }
+
+/// One character of the art. An empty cell has a space.
+@derive(Copy, std.Eq, std.Show)
+pub struct Cell { pub glyph: u32, pub rgb: u32 }
+
+priv const LETTERS: [[str; 6]; 2] = [
+    [
+        "██████╗ ██╗      ██████╗  ██████╗ ██████╗ ██╗   ██╗",
+        "██╔══██╗██║     ██╔═══██╗██╔═══██╗██╔══██╗╚██╗ ██╔╝",
+        "██████╔╝██║     ██║   ██║██║   ██║██║  ██║ ╚████╔╝ ",
+        "██╔══██╗██║     ██║   ██║██║   ██║██║  ██║  ╚██╔╝  ",
+        "██████╔╝███████╗╚██████╔╝╚██████╔╝██████╔╝   ██║   ",
+        "╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝    ╚═╝   ",
+    ],
+    [
+        " ██████╗ ██████╗ ██████╗ ███████╗",
+        "██╔════╝██╔═══██╗██╔══██╗██╔════╝",
+        "██║     ██║   ██║██║  ██║█████╗  ",
+        "██║     ██║   ██║██║  ██║██╔══╝  ",
+        "╚██████╗╚██████╔╝██████╔╝███████╗",
+        " ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝",
+    ],
+]
+
+/// Columns the blood drips from: the sketch picks them with `noise(x, 1) > 0.62` among the blocks
+/// of the last row of letters.
+priv const LINE_DRIPS: [u64; 16] = [0, 4, 8, 13, 18, 31, 36, 45, 54, 59, 63, 67, 71, 75, 79, 83]
+priv const STACKED_DRIPS: [u64; 5] = [2, 6, 10, 18, 31]
+
+@derive(Copy)
+priv struct Stop { at: f64, r: f64, g: f64, b: f64 }
+
+priv const RAMP: [Stop; 6] = [
+    Stop { at: 0.0, r: 30.0, g: 0.0, b: 5.0 },
+    Stop { at: 0.3, r: 96.0, g: 0.0, b: 12.0 },
+    Stop { at: 0.55, r: 168.0, g: 0.0, b: 18.0 },
+    Stop { at: 0.78, r: 255.0, g: 18.0, b: 38.0 },
+    Stop { at: 0.92, r: 255.0, g: 84.0, b: 94.0 },
+    Stop { at: 1.0, r: 255.0, g: 190.0, b: 192.0 },
+]
+
+/// Blood red by brightness, from 0 (almost black) to 1 (almost white).
+pub fn blood_red(brightness: f64) -> u32 {
+    let v = std.f64.clamp(brightness, 0.0, 1.0)
+    let i = 1u64
+    while i < 5 && v > RAMP[i].at { i += 1 }
+    let a = RAMP[i - 1]
+    let b = RAMP[i]
+    let k = (v - a.at) / (b.at - a.at)
+    (mix(a.r, b.r, k) << 16) | (mix(a.g, b.g, k) << 8) | mix(a.b, b.b, k)
+}
+
+priv fn mix(a: f64, b: f64, k: f64) -> u32 { std.f64.floor(a + (b - a) * k + 0.5).to_u32() }
+
+/// The sketch's repeatable noise, from 0 to 1.
+priv fn noise(a: u64, b: f64) -> f64 {
+    let q = std.f64.sin(a.to_f64() * 127.1 + b * 311.7) * 43758.5453
+    q - std.f64.floor(q)
+}
+
+priv fn put(mut cells: Vec<Cell>, x: u64, y: u64, glyph: u32, rgb: u32) {
+    let at = y * ART_COLS + x
+    if at < cells.len() { cells[at] = Cell { glyph, rgb } }
+}
+
+/// The art `t` seconds after the start: `ART_COLS` cells for each of `height` rows. With fewer
+/// rows than `shape.rows()`, the fall of the drops gets shorter and the letters stay whole.
+pub fn art_frame(shape: ArtShape, t: f64, height: u64) -> Vec<Cell> {
+    let rows = std.num.min<u64>(height, shape.rows())
+    let cells = Vec.filled(ART_COLS * rows, Cell { glyph: ' ', rgb: 0 })
+    let stacked = shape == .Stacked
+    // Three rows for the blood come before the empty ones on top.
+    let top = if stacked { std.num.min<u64>(rows.saturating_sub(15), 2) } else { 2 }
+    let word = 0u64
+    for letters in LETTERS {
+        let y = 0u64
+        for line in letters {
+            let x = if word == 1 && !stacked { 53u64 } else { 0 }
+            let down = if word == 1 && stacked { y + 6 } else { y }
+            for c in line.chars() {
+                let glyph: u32 = c
+                if glyph != ' ' && t * 22.0 >= (down * 3).to_f64() + noise(x, 0.0) * 5.0 {
+                    let b = ((x + down * 2).to_f64() - std.f64.rem_euclid(t * 34.0, 150.0) + 10.0) / 4.0
+                    let v = if glyph == '█' { 0.84 - y.to_f64() * 0.07 + 0.22 * std.f64.exp(-b * b) } else { 0.36 }
+                    put(mut cells, ART_LEFT + x, top + down, glyph, blood_red(v))
+                }
+                x += 1
+            }
+            y += 1
+        }
+        word += 1
+    }
+    // The blood comes out over the last row of the letters.
+    let foot = top + (if stacked { 11u64 } else { 5 })
+    let drips: [u64] = if stacked { STACKED_DRIPS } else { LINE_DRIPS }
+    for x in drips {
+        let period = 2.4 + noise(x, 2.0) * 2.6
+        let u = t - 1.0 - noise(x, 3.0) * 2.0
+        if u < 0.0 { continue }
+        let c = std.f64.rem_euclid(u, period) / period
+        let long = if c < 0.6 { c / 0.6 * (1.0 + noise(x, 4.0) * 3.0) } else { 0.6 }
+        let i = 0u64
+        while i.to_f64() < long {
+            put(mut cells, ART_LEFT + x, foot + i, if (i + 1).to_f64() >= long { '╽' } else { '┃' }, blood_red(0.72))
+            i += 1
+        }
+        if c > 0.6 && rows > foot + 1 {
+            let k = (c - 0.6) / 0.4
+            // A drop comes off three rows down, or sooner if it would have nowhere to fall.
+            let from = std.num.max<u64>(foot + 1, std.num.min<u64>(foot + 3, rows.saturating_sub(3)))
+            let at = std.f64.floor(from.to_f64() + k * k * (rows - from).to_f64()).to_u64()
+            put(mut cells, ART_LEFT + x, at, if k < 0.5 { '●' } else { '•' }, blood_red(0.78 * (1.0 - k * 0.85)))
+        }
+    }
+    cells
+}

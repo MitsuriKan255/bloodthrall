@@ -1,0 +1,8 @@
+.blood/
+/bloody_code
+.DS_Store
+
+.env
+.env.*
+!.env.example
+__pycache__/

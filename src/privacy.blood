@@ -1,0 +1,130 @@
+/// Looks for keys and personal data in a text. What it finds is never part of the result: only
+/// the kind and the line, because the result goes to the model.
+namespace bloody_code
+
+/// How a key starts, what it opens, and how long it is at least.
+priv const KEYS: [(str, str, u64); 15] = [
+    ("sk-", "API key", 24), ("sk_live_", "payment key", 20), ("rk_live_", "payment key", 20),
+    ("ghp_", "GitHub token", 30), ("gho_", "GitHub token", 30), ("ghs_", "GitHub token", 30),
+    ("github_pat_", "GitHub token", 30), ("glpat-", "GitLab token", 20), ("AKIA", "AWS key", 20),
+    ("AIza", "Google key", 30), ("xoxb-", "Slack token", 20), ("xoxp-", "Slack token", 20),
+    ("hf_", "Hugging Face token", 30), ("npm_", "npm token", 30), ("eyJ", "signed token", 30),
+]
+
+priv const SECRET_NAMES: [str; 7] = ["password", "passwd", "secret", "api_key", "apikey", "api-key", "token"]
+/// Words that give away a made-up value.
+priv const PLACEHOLDERS: [str; 9] = ["example", "your", "xxx", "changeme", "placeholder", "<", "$", "{", "..."]
+
+/// One line for each thing found: `SECRET`, `POSSIBLE` or `PERSONAL`, where, and what it looks like.
+pub fn scan_text(name: str, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = 0
+    for line in text.split("\n") {
+        n += 1
+        for (level, kind) in scan_line(line) { out.push("$level $name:$n $kind") }
+    }
+    out
+}
+
+priv fn scan_line(line: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") { out.push(("SECRET", "private key")) }
+    for (start, kind, least) in KEYS {
+        if has_key(line, start, least) { out.push(("SECRET", kind.clone())) }
+    }
+    let login = has_url_password(line)
+    if login { out.push(("SECRET", "address with a password")) }
+    if out.is_empty() && has_assigned_secret(line) { out.push(("POSSIBLE", "password or token written in the code")) }
+    if !login && has_email(line) { out.push(("PERSONAL", "email address")) }
+    if has_home_path(line) { out.push(("PERSONAL", "path with a user name")) }
+    out
+}
+
+/// Where `what` appears from `at` on.
+priv fn next_at(line: str, what: str, at: u64) -> Option<u64> { try line.find_from(what, at) }
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '-' }
+
+priv fn has_key(line: str, start: str, least: u64) -> bool {
+    let at: u64 = 0
+    while next_at(line, start, at) is .Some(found) {
+        let end = line.skip_bytes(found, { b => is_word(b) })
+        // In the middle of a word it is something else, such as `task-…`.
+        if (found == 0 || !is_word(line.byte(found - 1))) && end - found >= least { return true }
+        at = found + start.len
+    }
+    false
+}
+
+/// `scheme://user:password@host`
+priv fn has_url_password(line: str) -> bool {
+    let at: u64 = 0
+    while next_at(line, "://", at) is .Some(found) {
+        let from = found + 3
+        let end = line.skip_bytes(from, { b => b > ' ' && b != '/' && b != '"' && b != '\'' && b != '`' })
+        let host = line[from..end].clone()
+        let parts = host.split("@")
+        if parts.len() > 1 {
+            let login = parts[0].split(":")
+            if login.len() > 1 && !login[1].is_empty() && !is_placeholder(login[1]) { return true }
+        }
+        at = from
+    }
+    false
+}
+
+priv fn is_placeholder(value: str) -> bool {
+    let low = std.text.ascii_lower_str(value)
+    for p in PLACEHOLDERS { if low.contains(p) { return true } }
+    false
+}
+
+/// `password = "…"`, `"token": "…"` and the like.
+priv fn has_assigned_secret(line: str) -> bool {
+    let low = std.text.ascii_lower_str(line)
+    for name in SECRET_NAMES {
+        let at: u64 = 0
+        while next_at(low, name, at) is .Some(found) {
+            at = found + name.len
+            let sign = low.skip_bytes(at, { b => is_word(b) || b == ' ' || b == '"' || b == '\'' })
+            if sign >= low.len || (low.byte(sign) != '=' && low.byte(sign) != ':') { continue }
+            let quote = low.skip_bytes(sign + 1, { b => b == ' ' })
+            if quote >= low.len || (low.byte(quote) != '"' && low.byte(quote) != '\'') { continue }
+            let mark = low.byte(quote)
+            let end = low.skip_bytes(quote + 1, { b => b != mark })
+            let value = low[quote + 1..end].clone()
+            if end < low.len && value.len >= 8 && !value.contains(" ") && !is_placeholder(value) { return true }
+        }
+    }
+    false
+}
+
+priv fn has_email(line: str) -> bool {
+    let at: u64 = 0
+    while next_at(line, "@", at) is .Some(found) {
+        at = found + 1
+        let from = line.rskip_bytes(found, { b => is_word(b) || b == '.' || b == '+' || b == '%' })
+        let end = line.skip_bytes(at, { b => std.text.is_ascii_alnum(b) || b == '-' || b == '.' })
+        let host = std.text.ascii_lower_str(line[at..end].clone()).split(".")
+        if from == found || host.len() < 2 || host[0].is_empty() { continue }
+        let user = std.text.ascii_lower_str(line[from..found].clone())
+        let last = host[host.len() - 1].clone()
+        // `icon@2x.png` is a picture.
+        let real = last.len >= 2 && host[0] != "2x" && host[0] != "3x" && last.skip_bytes(0, { b => std.text.is_ascii_alpha(b) }) == last.len
+        if real && user != "git" && !user.contains("noreply") && !host.contains("example") && !host.contains("noreply") { return true }
+    }
+    false
+}
+
+priv fn has_home_path(line: str) -> bool {
+    for start in ["/Users/", "/home/"] {
+        let at: u64 = 0
+        while next_at(line, start, at) is .Some(found) {
+            at = found + start.len
+            let user = line[at..line.skip_bytes(at, { b => is_word(b) || b == '.' })].clone()
+            let low = std.text.ascii_lower_str(user)
+            if !low.is_empty() && low != "shared" && low != "you" && low != "user" && low != "username" && low != "name" { return true }
+        }
+    }
+    false
+}
