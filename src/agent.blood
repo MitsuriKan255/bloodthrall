@@ -32,7 +32,7 @@ pub struct Worker {
 pub fn Worker.new(move desk: Desk, move server: Server) -> Worker needs { std.sys.Fs, std.sys.Clock } {
     let saved = load_settings(desk.settings)
     let chat = Session.new(saved.choice(server))
-    let skills = load_skills(desk.settings)
+    let skills = load_skills(desk)
     desk.learn = saved.learn
     desk.only_always()
     Worker { desk: move desk, chat: move chat, skills: move skills, server: move server }
@@ -65,6 +65,8 @@ pub fn Worker.status(w: Worker) -> Status needs { std.sys.Fs } {
 /// whatever the ending goes in `finish`.
 pub fn Worker.handle(mut w: Worker, line: str) -> Outcome needs { Brain, Front, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     try {
+        // Another window may have turned one on or off.
+        w.look_at_skills()
         w.order(line)?
         Outcome.Ok
     } catch {
@@ -113,7 +115,7 @@ priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs,
         if w.desk.project.len() == 0 { say(.Note, "Choose a project first with /project <name>.") } else { w.request(line, INIT)? }
     }
     else if word == "/project" { w.pick_project(rest) }
-    else if word == "/skills" { w.list_skills() }
+    else if word == "/skills" { w.pick_skills(rest)? }
     else if word == "/permissions" { w.permissions(rest) }
     else if word == "/migrate" { w.migrate(rest)? }
     else if word == "/learn" { w.learn(rest)? }
@@ -122,7 +124,7 @@ priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs,
     else {
         for s in w.skills {
             if word == "/${s.name}" {
-                let text = read_small("${w.desk.settings}/skills/${s.name}/SKILL.md")
+                let text = read_small("${s.folder}/SKILL.md")
                 let ask = if rest.len() > 0 { rest.clone() } else { "Do it on the current project." }
                 return w.request(line, "Follow this skill (${s.name}):\n\n${text}\n\nThe user asks: ${ask}")?
             }
@@ -558,11 +560,30 @@ priv fn Worker.pick_project(mut w: Worker, name: str) needs { Front, std.sys.Fs 
     say(.Note, move list)
 }
 
-priv fn Worker.list_skills(w: Worker) needs { Front } {
-    if w.skills.len() == 0 { say(.Note, "There are no skills in ${w.desk.settings}/skills."); return }
-    let list = "Skills:"
-    for s in w.skills { list.push("\n/${s.name}  ${s.brief()}") }
-    say(.Note, move list)
+/// Takes the skills as they are now. The screen has to know them too: each one is a command.
+priv fn Worker.look_at_skills(mut w: Worker) needs { Front, std.sys.Fs } {
+    let all = all_skills(w.desk)
+    let now = [s.clone() for s in all if s.on]
+    if now == w.skills { return }
+    w.skills = move now
+    Front.tell(.Skills { all: move all, open: false })
+}
+
+/// `/skills`. The screen sends `toggle`, and shows by itself what has changed.
+priv fn Worker.pick_skills(mut w: Worker, rest: str) needs { Front, std.sys.Fs } fails { std.sys.IoError } {
+    if rest.len() == 0 { Front.tell(.Skills { all: all_skills(w.desk), open: true }); return }
+    let words = rest.split(" ")
+    let what = words[0].clone()
+    if words.len() != 2 || (what != "on" && what != "off" && what != "toggle") { say(.Note, "Type /skills to see them, or /skills on and a name, or /skills off and a name."); return }
+    let name = if words[1].starts_with("/") { words[1][1..words[1].len()].clone() } else { words[1].clone() }
+    let on = if what == "toggle" { w.skills.find_index({ s => s.name == name }) is .None } else { what == "on" }
+    if !turn_skill(w.desk, name, on)? {
+        let known = w.skills.find_index({ s => s.name == name }) is .Some(_)
+        say(.Note, if known { "${name} is one of your own skills, which are always on." } else { "There is no optional skill called ${name}. Type /skills to see them." })
+        return
+    }
+    w.look_at_skills()
+    if what != "toggle" { say(.Note, if on { "${name} is on. The model uses it when it fits, or type /${name}." } else { "${name} is off." }) }
 }
 
 priv fn granted(ok: bool, always: bool) -> str { if always { "always allowed" } else if ok { "allowed in this session" } else { "asks" } }

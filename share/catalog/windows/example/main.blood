@@ -1,0 +1,75 @@
+/// A list of tasks in a window: a field, a button and a line for each task.
+namespace tasks
+
+pub struct Task { title: str, done: bool = false }
+
+pub struct State { draft: str = "", tasks: Vec<Task> = [] }
+
+pub enum Msg {
+    Write { text: str },
+    Add,
+    Flip { at: u64 },
+}
+
+/// The whole window, from the state. It changes nothing.
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let page = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x15171C, 1.0)), pad: ui.Insets.all(24.0) })
+    let title = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xF2F3F5, 1.0)), font: ui.Font { size_pt: 22.0 } })
+    let plain = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xF2F3F5, 1.0)), font: ui.Font { size_pt: 14.0 }, pad: ui.Insets.xy(10.0, 7.0), radius: 8.0, hover_bg: .Some(ui.Color.from_rgb(0x23262E, 1.0)) })
+    let faded = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x8D93A1, 1.0)), font: ui.Font { size_pt: 14.0 }, pad: ui.Insets.xy(10.0, 7.0), radius: 8.0, hover_bg: .Some(ui.Color.from_rgb(0x23262E, 1.0)) })
+    let input = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xF2F3F5, 1.0)), bg: .Some(ui.Color.from_rgb(0x23262E, 1.0)), font: ui.Font { size_pt: 14.0 }, pad: ui.Insets.xy(10.0, 0.0), radius: 8.0 })
+    v.col("page", ui.Box { h: .Fill, gap: 14.0, style: page }) { mut v =>
+        v.text("title", left(s), title)
+        v.row("new", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.field("draft", "New task", s.draft, ui.FieldSpec { style: input }) { move text => Msg.Write { text } }
+            v.button_styled("add", "Add", plain, .Add)
+        }
+        v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            if s.tasks.len() == 0 { v.text("none", "Nothing to do yet. Write a task above.", faded) }
+            for i in 0..s.tasks.len() {
+                let t = s.tasks[i]
+                v.button_styled("t$i", if t.done { "✓  ${t.title}" } else { "○  ${t.title}" }, if t.done { faded } else { plain }, .Flip { at: i })
+            }
+        }
+    }
+    v.key(.Enter, ui.Mods {}, .Add)
+}
+
+fn left(s: State) -> str {
+    let n = 0u64
+    for t in s.tasks { if !t.done { n += 1 } }
+    if n == 1 { "1 task left" } else { "$n tasks left" }
+}
+
+/// The only place that changes the state, so the tests need no window.
+fn on(mut s: State, move msg: Msg) {
+    match move msg {
+        .Write { text } => s.draft = move text,
+        .Add => {
+            let title = s.draft.trim()
+            if title.len() == 0 { return }
+            s.tasks.push(Task { title: move title })
+            s.draft = ""
+        },
+        .Flip { at } => if at < s.tasks.len() { s.tasks[at].done = !s.tasks[at].done },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("Tasks", 460.0, 560.0, State {}, { s, mut v => draw(s, mut v) }, { mut s, move msg, mut _c => on(mut s, move msg) })
+    }
+}
+
+test "a task is added once and can be finished" {
+    let s = State {}
+    on(mut s, .Write { text: "  water the plants " })
+    on(mut s, .Add)
+    // The field is empty now: a second press adds nothing.
+    on(mut s, .Add)
+    assert s.tasks.len() == 1 && s.tasks[0].title == "water the plants" && s.draft == ""
+    assert left(s) == "1 task left"
+    on(mut s, .Flip { at: 0 })
+    on(mut s, .Flip { at: 9 })
+    assert s.tasks[0].done && left(s) == "0 tasks left"
+}

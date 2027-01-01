@@ -1,6 +1,7 @@
 namespace bloodthrall
 
-priv fn app() -> App { App.new([("review", "look for mistakes"), ("two words", "not a command"), ("help", "taken")]) }
+priv fn skill_of(name: str, about: str, optional: bool = false, on: bool = true) -> Skill { Skill { name: name.clone(), about: about.clone(), folder: "", optional, on, source: "Ours · MIT" } }
+priv fn app() -> App { App.new([skill_of("review", "look for mistakes"), skill_of("two words", "not a command"), skill_of("help", "taken")]) }
 
 priv fn paint(mut t: tui.TestApp<Msg>, mut a: App) { let _ = t.draw { mut v => draw(mut a, mut v) } }
 
@@ -292,6 +293,33 @@ test "commands: aliases, skills, unknown ones and paths" {
     assert !text.contains("taken") && !text.contains("two words")
 }
 
+test "the optional skills are walked and turned on with a key" {
+    let a = app()
+    assert enter(mut a, "/skills") == .Send { line: "/skills" }
+    let all: Vec<Skill> = [skill_of("review", "look for mistakes"), skill_of("plans", "Writes plans. Long story.", true, false), skill_of("windows", "Draws windows.", true, true)]
+    let _ = receive(mut a, .Skills { all: all.clone(), open: true })
+    let _ = receive(mut a, .Done)
+    let t = look(mut a, 90, 30)
+    assert t.contains("always on: review") && t.contains("❯ [ ] plans") && t.contains("  [x] windows") && t.contains("Long story. Ours · MIT") && t.contains("Space turns on or off")
+    let n = a.blocks.len()
+    assert press_key(mut a, ' ') == .Send { line: "/skills toggle plans" }
+    // One at a time, and without "Thinking…" in between.
+    assert press_key(mut a, ' ') == .Redraw && !look(mut a, 90, 30).contains("Thinking")
+    all[1].on = true
+    let _ = receive(mut a, .Skills { all: all.clone(), open: false })
+    let _ = receive(mut a, .Done)
+    assert look(mut a, 90, 30).contains("❯ [x] plans") && a.blocks.len() == n
+    for (cols, rows) in [(20u16, 6u16), (40u16, 9u16), (5u16, 3u16)] { let _ = look(mut a, cols, rows) }
+    let _ = press_key(mut a, terminal.KEY_UP)
+    assert press_key(mut a, terminal.KEY_ENTER) == .Send { line: "/skills toggle windows" }
+    let _ = receive(mut a, .Done)
+    assert press_key(mut a, terminal.KEY_ESCAPE) == .Redraw
+    assert look(mut a, 90, 30).contains("describe what to build")
+    // What is on is a command, and a change from another window opens nothing.
+    let _ = receive(mut a, .Skills { all: move all, open: false })
+    assert enter(mut a, "/plans now") == .Send { line: "/plans now" } && a.skills is .None
+}
+
 // Permissions
 
 test "a permission cannot be accepted until it has been seen" {
@@ -504,7 +532,7 @@ test "help does not cut the reply that is being written" {
 }
 
 test "Enter runs what the menu points at, also with a whole name written" {
-    let a = App.new([("model-check", "a skill")])
+    let a = App.new([skill_of("model-check", "a skill")])
     write(mut a, "/model")
     assert menu(a).len() == 2
     let _ = press_key(mut a, terminal.KEY_DOWN)

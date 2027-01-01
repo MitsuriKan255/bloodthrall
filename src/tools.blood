@@ -912,13 +912,16 @@ priv fn any_project(desk: Desk) -> str needs { std.sys.Fs } fails { Refused } {
 priv fn skill(desk: Desk, name: str, file: str) -> ToolResult needs { Front, std.sys.Fs } fails { Refused } {
     let plain = !name.is_empty() && name.len <= 60
         && name.skip_bytes(0, { b => std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '-' }) == name.len
-    let skills = "${desk.settings}/skills"
-    if !plain || !(std.sys.Fs.exists("$skills/$name/SKILL.md") ?? false) {
-        let there: Vec<str> = []
-        for e in std.sys.Fs.list(skills) ?? [] { if e.kind is .Dir { there.push(e.name.clone()) } }
-        fail Refused { why: if there.is_empty() { "there are no skills installed" } else { "there is no such skill; there are: ${std.text.join(there, ", ")}" } }
+    let folder = "${desk.settings}/skills/$name"
+    if !plain || !(std.sys.Fs.exists("$folder/SKILL.md") ?? false) {
+        // An optional one, only if the user turned it on.
+        let there = load_skills(desk)
+        match there.find_index({ s => plain && s.name == name }) {
+            .Some(i) => folder = there[i].folder.clone(),
+            .None => fail Refused { why: if there.is_empty() { "there are no skills installed" } else { "there is no such skill; there are: ${std.text.join([s.name.clone() for s in there], ", ")}" } },
+        }
     }
-    let p = locate("$skills/$name", file)?
+    let p = locate(folder, file)?
     refuse_hidden(p)?
     if !p.is_file() { fail Refused { why: "the skill $name has no file ${p.name()}" } }
     let .Some(text) = read_text_file(p.full, p.name(), READ_BYTES)? else { fail Refused { why: "${p.name()} is not a text file" } }

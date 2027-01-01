@@ -15,6 +15,8 @@ pub enum Request {
     Answer { id: u64, answer: Answer },
     Stop,
     Lists,
+    /// Turns an optional skill on or off. It is done at once, even in the middle of an order.
+    Skill { name: str, on: bool },
 }
 
 /// `.None` for a line that is not understood.
@@ -34,6 +36,8 @@ pub fn parse_line(line: [u8]) -> Option<Request> {
             let said = c.str_or("answer", "")?
             let answer: Option<Answer> = if said == "yes" { .Some(.Yes) } else if said == "always" { .Some(.Always) } else if said == "no" { .Some(.No) } else { .None }
             if c.opt_u64("id")? is .Some(id) && answer is .Some(a) { Option.Some(Request.Answer { id, answer: a }) } else { Option.None }
+        } else if what == "skill" {
+            if c.opt_str("name")? is .Some(name) { Option.Some(Request.Skill { name, on: c.bool_or("on", false)? }) } else { Option.None }
         } else { Option.None }
     }
     parsed ?? .None
@@ -88,15 +92,26 @@ pub fn encode_msg(m: Msg, id: u64 = 0) -> str {
             let list = ["{${entry_fields(e)}}" for e in entries]
             "{\"is\":\"replace\",\"entries\":[${std.text.join(list, ",")}]}"
         },
+        // The window asks for the lists, and has its own place to turn them on and off.
+        .Skills { all, open } => if open { encode_msg(.Add { entry: Entry.new(.Note, skills_text(all)) }) } else { "" },
         .Done => "{\"is\":\"done\"}",
     }
+}
+
+/// The skills, for somebody who only reads.
+priv fn skills_text(all: Vec<Skill>) -> str {
+    let list = "Skills:"
+    let off = ""
+    for s in all { if s.on { list.push("\n/${s.name}  ${s.brief()}") } else { off.push("\n${s.name}  ${s.brief()}") } }
+    if off.len() > 0 { list.push("\nOptional, turned off:${off}") }
+    "${list}\nType /skills on or /skills off, and the name of an optional one."
 }
 
 /// What the window shows around the conversation. It only reads files.
 pub fn lists_line(desk: Desk) -> str needs { std.sys.Fs } {
     let sessions = ["{\"id\":${quote(p.id)},\"title\":${quote(one_line(p.title))},\"project\":${quote(one_line(p.project))}}" for p in past_sessions(desk.settings, LISTED_SESSIONS)]
     let folders = [quote(one_line(p)) for p in projects(desk.root)]
-    let skills = ["{\"name\":${quote(one_line(s.name))},\"about\":${quote(one_line(s.brief()))}}" for s in load_skills(desk.settings)]
+    let skills = ["{\"name\":${quote(one_line(s.name))},\"about\":${quote(one_line(s.brief()))},\"optional\":${s.optional},\"on\":${s.on},\"source\":${quote(if s.optional { one_line(s.source) } else { "" })}}" for s in all_skills(desk)]
     "{\"is\":\"lists\",\"folder\":${quote(one_line(desk.root))},\"sessions\":[${std.text.join(sessions, ",")}],\"projects\":[${std.text.join(folders, ",")}],\"skills\":[${std.text.join(skills, ",")}]}"
 }
 
@@ -224,7 +239,7 @@ pub fn open_app(desk: Desk, opening: str, secret: str, server: Server) -> u8 nee
     defer release_turn(move turn)
 
     // What the screen does with a line before the worker sees it: /help, unknown commands.
-    let app = App.new([(s.name.clone(), s.brief()) for s in load_skills(desk.settings)])
+    let app = App.new(load_skills(desk))
     scope {
         let writer = fork { write_lines(out, quit, ended, written) }
         let worker = fork {
@@ -253,10 +268,19 @@ pub fn open_app(desk: Desk, opening: str, secret: str, server: Server) -> u8 nee
             for raw in lines.feed(input.view_of()) {
                 let .Some(request) = parse_line(raw) else { continue }
                 match move request {
-                    .Send { text } => leaving = said(mut app, turn, out, orders, text),
+                    .Send { text } => {
+                        // Another window may have turned one on, and its name is a command.
+                        app.set_skills(load_skills(desk))
+                        leaving = said(mut app, turn, out, orders, text)
+                    },
                     .Answer { id, answer } => if turn.with({ t => t.take(id) }) { answers.with { ch => { let _ = ch.try_send((id, answer)) } } },
                     .Stop => { let _ = stops.try_send(()) },
                     .Lists => { let _ = out.send(lists_line(desk)) },
+                    .Skill { name, on } => {
+                        let saved: Option<bool> = try turn_skill(desk, name, on)
+                        if saved is .None { let _ = out.send(encode_msg(.Add { entry: Entry.new(.Problem, "The change to the skills could not be saved.") })) }
+                        let _ = out.send(lists_line(desk))
+                    },
                 }
                 if leaving { break }
             }

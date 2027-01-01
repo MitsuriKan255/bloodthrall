@@ -407,8 +407,8 @@ test "skills and the privacy scan" {
             assert !(run_tool(mut desk, "privacy_scan", "{\"project\":\"..\"}")?).ok
 
             std.sys.Fs.make_dir_all("${desk.settings}/skills/review")?
-            std.sys.write_text("${desk.settings}/skills/review/SKILL.md", "Look twice.")?
-            assert (run_tool(mut desk, "skill", "{\"name\":\"review\"}")?).text == "Look twice."
+            std.sys.write_text("${desk.settings}/skills/review/SKILL.md", "---\ndescription: Finds bugs.\n---\nLook twice.")?
+            assert (run_tool(mut desk, "skill", "{\"name\":\"review\"}")?).text.ends_with("Look twice.")
             assert (run_tool(mut desk, "skill", "{\"name\":\"other\"}")?).text.contains("there are: review")
             std.sys.Fs.make_dir_all("${desk.settings}/skills/review/references")?
             std.sys.write_text("${desk.settings}/skills/review/references/more.md", "More.")?
@@ -419,6 +419,16 @@ test "skills and the privacy scan" {
             for bad in ["../review", "", "Review", "review/../review", "-"] {
                 assert !(run_tool(mut desk, "skill", args_of(["name", bad]))?).ok
             }
+
+            // An optional one opens once it is on, and only from its own folder.
+            desk.catalog = "${t.path()}/catalog"
+            std.sys.Fs.make_dir_all("${desk.catalog}/windows")?
+            std.sys.write_text("${desk.catalog}/windows/SKILL.md", "---\ndescription: Windows.\n---\nOpen one.")?
+            std.sys.write_text("${desk.catalog}/other.md", "no")?
+            assert !(run_tool(mut desk, "skill", "{\"name\":\"windows\"}")?).ok
+            assert turn_skill(desk, "windows", true)?
+            assert (run_tool(mut desk, "skill", "{\"name\":\"windows\"}")?).text.contains("Open one.")
+            assert !(run_tool(mut desk, "skill", "{\"name\":\"windows\",\"file\":\"../other.md\"}")?).ok
         }
     }
 }

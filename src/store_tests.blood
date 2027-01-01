@@ -75,8 +75,38 @@ test "skills" {
             std.sys.Fs.make_dir_all("${dir}/skills/review")?
             std.sys.Fs.make_dir_all("${dir}/skills/empty")?
             std.sys.Fs.write_atomic("${dir}/skills/review/SKILL.md", "---\nname: review\ndescription: Finds bugs.\n---\n\n# Body")?
-            let list = load_skills(dir)
+            let list = load_skills(Desk { root: "", home: "", settings: dir.clone() })
             assert list.len() == 1 && list[0].name == "review" && list[0].about == "Finds bugs."
+        }?
+    }
+}
+
+test "an optional skill is only its name in the settings, and the user's own one wins" {
+    provide { std.sys.Host } {
+        with_folder { dir =>
+            for name in ["windows", "review"] {
+                std.sys.Fs.make_dir_all("${dir}/catalog/${name}")?
+                std.sys.Fs.write_atomic("${dir}/catalog/${name}/SKILL.md", "---\ndescription: From the program.\nsource: Ours\nlicense: MIT\n---\n")?
+            }
+            std.sys.Fs.make_dir_all("${dir}/skills/review")?
+            std.sys.Fs.write_atomic("${dir}/skills/review/SKILL.md", "---\ndescription: Mine.\n---\n")?
+            let desk = Desk { root: "", home: "", settings: dir.clone(), catalog: "${dir}/catalog" }
+            let all = all_skills(desk)
+            assert all.len() == 2 && all[0].about == "Mine." && !all[0].optional
+            assert all[1].name == "windows" && all[1].optional && !all[1].on && all[1].source == "Ours · MIT"
+            assert load_skills(desk).len() == 1
+            save_choice(dir, Choice { api: OPENROUTER_BASE, model: "a/c", context: 2000 })?
+            assert turn_skill(desk, "windows", true)? && turn_skill(desk, "windows", true)?
+            let now = load_skills(desk)
+            assert now.len() == 2 && now[1].folder == "${dir}/catalog/windows"
+            let saved = load_settings(dir)
+            assert saved.skills == ["windows"] && saved.choices.len() == 1
+            // Neither one that does not exist nor one that is always on.
+            for bad in ["review", "other", "../catalog/windows", ""] { assert !turn_skill(desk, bad, true)? }
+            assert turn_skill(desk, "windows", false)? && load_skills(desk).len() == 1
+            // A name that is not in the catalog says nothing.
+            std.sys.Fs.write_atomic("${dir}/settings.json", "{\"skills\":[\"evil\",\"../skills\"]}")?
+            assert load_skills(desk).len() == 1
         }?
     }
 }

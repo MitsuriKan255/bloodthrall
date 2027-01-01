@@ -71,10 +71,27 @@ pub struct App {
     priv recalled: Option<u64> = .None,
     priv menu_pick: u64 = 0,
     priv menu_closed: bool = false,
+
+    /// The optional skills, while they are on screen to be turned on and off.
+    priv skills: Option<Vec<Skill>> = .None,
+    /// The ones that are always on, for the line above them.
+    priv own: str = "",
+    priv skill_pick: u64 = 0,
 }
 
-/// `skills` are names and descriptions: each one is also a command.
-pub fn App.new(skills: Vec<(str, str)>) -> App {
+/// Each one of `skills` is also a command.
+pub fn App.new(skills: Vec<Skill>) -> App {
+    App {
+        commands: commands_with(skills),
+        status: Status { model: DEFAULT_MODEL, project: "", cost: 0.0, tokens: 0 },
+        input: tui.TextInputState.multiline(),
+    }
+}
+
+/// The skills that are on have changed.
+pub fn App.set_skills(mut a: App, skills: Vec<Skill>) { a.commands = commands_with(skills) }
+
+priv fn commands_with(skills: Vec<Skill>) -> Vec<Command> {
     let commands: Vec<Command> = [
         Command { name: "/help", alias: "", about: "this list" },
         Command { name: "/new", alias: "/clear", about: "start a new conversation" },
@@ -84,7 +101,7 @@ pub fn App.new(skills: Vec<(str, str)>) -> App {
         Command { name: "/resume", alias: "", about: "resume an earlier session" },
         Command { name: "/compact", alias: "", about: "summarise the conversation to free space" },
         Command { name: "/init", alias: "", about: "write the project's AGENTS.md" },
-        Command { name: "/skills", alias: "", about: "see the skills" },
+        Command { name: "/skills", alias: "", about: "see the skills and turn the optional ones on" },
         Command { name: "/permissions", alias: "", about: "see or change what it may do without asking" },
         Command { name: "/learn", alias: "", about: "explain each change, or teach a topic" },
         Command { name: "/migrate", alias: "", about: "move the project to the installed Blood" },
@@ -92,17 +109,13 @@ pub fn App.new(skills: Vec<(str, str)>) -> App {
         Command { name: "/cost", alias: "", about: "what this session has cost" },
         Command { name: "/exit", alias: "/quit", about: "close Bloodthrall" },
     ]
-    for (skill, about) in skills {
-        let name = "/${skill}"
+    for s in skills {
+        let name = "/${s.name}"
         if is_command_word(name) && name.len() > 1 && find_command(commands, name) is .None {
-            commands.push(Command { name: move name, alias: "", about: one_line(about) })
+            commands.push(Command { name: move name, alias: "", about: one_line(s.brief()) })
         }
     }
-    App {
-        commands: move commands,
-        status: Status { model: DEFAULT_MODEL, project: "", cost: 0.0, tokens: 0 },
-        input: tui.TextInputState.multiline(),
-    }
+    commands
 }
 
 /// Leaves the terminal's own background in sight: by default `tui` paints a grey of its own.
@@ -328,7 +341,7 @@ priv fn input_view(input: tui.TextInputState, width: u64, max_rows: u64) -> Inpu
 /// Commands that go on with what is written, when the menu is open.
 priv fn menu(a: App) -> Vec<u64> {
     let found: Vec<u64> = []
-    if a.menu_closed || a.recalled is .Some(_) || a.ask is .Some(_) { return found }
+    if a.menu_closed || a.recalled is .Some(_) || a.ask is .Some(_) || a.skills is .Some(_) { return found }
     let text = a.input.text()
     if !is_command_word(text) { return found }
     let i = 0u64
@@ -394,6 +407,48 @@ priv fn ask_view(a: App, ask: Ask, cols: u64, room: u64) -> AskView {
     AskView { panel: move whole, above: move above }
 }
 
+/// The optional skills, which go instead of the input: a list that is walked, and what the one
+/// under the cursor is for.
+priv fn skills_view(a: App, skills: Vec<Skill>, cols: u64, room: u64) -> Vec<Row> {
+    let width = if cols > 2 { cols - 2 } else { 1 }
+    let out: Vec<Row> = [Row { segs: [Seg { text: "  Optional skills", style: ink(BLOOD, true) }, Seg { text: if a.own.len() > 0 { "  always on: ${a.own}" } else { "" }, style: ink(MUTED) }] }]
+    if skills.len() == 0 { wrap_text(mut out, "There are none in this installation.", ink(MUTED), "  ", tui.Style {}, width); return out }
+    let widest = 0u64
+    for s in skills { widest = std.num.max<u64>(widest, s.name.len()) }
+    let about: Vec<Row> = []
+    wrap_text(mut about, "${one_line(skills[a.skill_pick].about)} ${one_line(skills[a.skill_pick].source)}", ink(MUTED), "  ", tui.Style {}, width)
+    // In a low window the explanation goes first, and then the list moves with the cursor.
+    let explain = room > skills.len() + about.len() + 1
+    let shown = std.num.clamp<u64>(room.saturating_sub(1), 1, skills.len())
+    let first = if a.skill_pick >= shown { a.skill_pick + 1 - shown } else { 0 }
+    for i in first..first + shown {
+        let picked = i == a.skill_pick
+        out.push(Row { segs: [
+            Seg { text: if picked { "  ❯ " } else { "    " }, style: ink(BLOOD, true) },
+            Seg { text: if skills[i].on { "[x] " } else { "[ ] " }, style: if skills[i].on { ink(BLOOD, true) } else { ink(MUTED) } },
+            Seg { text: one_line(skills[i].name), style: if picked { ink(BLOOD, true) } else { tui.Style {} } },
+            Seg { text: cut_to("${" ".repeat(widest + 3 - skills[i].name.len())}${one_line(skills[i].brief())}", width.saturating_sub(8 + skills[i].name.len())), style: ink(MUTED) },
+        ] })
+    }
+    if explain { out.push(Row { segs: [Seg { text: " ", style: tui.Style {} }] }); out.append_move(move about) }
+    out
+}
+
+/// The beginning of `text`, in at most `cols` columns.
+priv fn cut_to(text: str, cols: u64) -> str {
+    if std.text.str_width(text) <= cols { return text.clone() }
+    let at = 0u64
+    let used = 0u64
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        let w = std.text.grapheme_width(text[at..next])
+        if used + w + 1 > cols { break }
+        used += w
+        at = next
+    }
+    if cols == 0 { "" } else { "${text[0..at].trim_end()}…" }
+}
+
 /// Right side of the status bar: the longest version that leaves `room`.
 priv fn status_right(s: Status, room: u64) -> str {
     let cost = if s.priced { "$$" } else { "${s.tokens} tokens" }
@@ -414,6 +469,7 @@ priv fn model_name(model: str, cols: u64) -> str {
 
 priv fn paint_status(a: App, found: Vec<u64>, cols: u64, mut v: tui.View<Msg>) {
     let hint = if a.ask is .Some(_) { "↑↓ choose · Enter answers · Esc is no" }
+        else if a.skills is .Some(_) { "↑↓ choose · Space turns on or off · Esc closes" }
         else if found.len() > 0 { "${a.menu_pick + 1}/${found.len()} · Enter runs · Tab completes · Esc closes" }
         else { "" }
     let left = if hint.len() > 0 { move hint } else { "${model_name(a.status.model, cols)}${if a.status.effort.len() > 0 { " · ${a.status.effort}" } else { "" }}" }
@@ -457,11 +513,13 @@ pub fn draw(mut a: App, mut v: tui.View<Msg>) {
     // In a low window the decoration goes first.
     let air = if rows < 12 { 0u64 } else { 1 }
     let frame = if rows < 6 || (rows < 9 && a.ask is .Some(_)) { 0u64 } else { 3 }
-    let thinking = if a.busy && a.ask is .None { 1u64 } else { 0 }
+    // Turning a skill on takes no time worth showing.
+    let thinking = if a.busy && a.ask is .None && a.skills is .None { 1u64 } else { 0 }
     let room = rows.saturating_sub(air + frame + thinking)
     let asked: Option<AskView> = if a.ask is .Some(ask) { .Some(ask_view(a, ask, cols, room)) } else { .None }
     let typed = input_view(a.input, input_width(cols), std.num.clamp<u64>(rows / 3, 1, INPUT_ROWS))
-    let low = if asked is .Some(q) { q.panel.len() } else { typed.rows }
+    let listed: Option<Vec<Row>> = if asked is .None && a.skills is .Some(all) { .Some(skills_view(a, all, cols, room)) } else { .None }
+    let low = if asked is .Some(q) { q.panel.len() } else if listed is .Some(rows) { rows.len() } else { typed.rows }
     let gap = room.saturating_sub(low)
 
     let (shape, art) = art_fit(cols, rows) ?? (ArtShape.Line, 0u64)
@@ -513,9 +571,10 @@ pub fn draw(mut a: App, mut v: tui.View<Msg>) {
         }
         if thinking > 0 { paint_busy(a, mut v) }
         if frame > 0 { v.divider(.{ foreground: ui.tokens.PackedColor.hex(CRIMSON) }) }
-        match asked {
-            .Some(q) => for r in q.panel { paint_row(r, mut v) },
-            .None => v.row(.{ width: .Fill }) { mut v =>
+        if asked is .Some(q) { for r in q.panel { paint_row(r, mut v) } }
+        else if listed is .Some(rows) { for r in rows { paint_row(r, mut v) } }
+        else {
+            v.row(.{ width: .Fill }) { mut v =>
                 v.text("  ❯ ", .{ foreground: ui.tokens.PackedColor.hex(BLOOD), bold: true })
                 let empty = a.input.is_empty()
                 v.input_box("input", if empty { "describe what to build in Blood…" } else { typed.text.clone() }, .{
@@ -526,7 +585,7 @@ pub fn draw(mut a: App, mut v: tui.View<Msg>) {
                     multiline: true,
                     is_placeholder: empty,
                 })
-            },
+            }
         }
         if frame > 0 {
             v.divider(.{ foreground: ui.tokens.PackedColor.hex(CRIMSON) })
@@ -564,6 +623,14 @@ pub fn receive(mut a: App, move m: Msg) -> tui.Action {
             a.up = 0
             a.body = 0
             for e in entries { add(mut a, e.kind, e.text) }
+        },
+        .Skills { all, open } => {
+            a.set_skills([s.clone() for s in all if s.on])
+            if open || a.skills is .Some(_) {
+                if open { a.skill_pick = 0 }
+                a.own = std.text.join([one_line(s.name) for s in all if !s.optional], ", ")
+                a.skills = .Some([s.clone() for s in all if s.optional])
+            }
         },
         .Done => {
             a.busy = false
@@ -680,6 +747,20 @@ priv fn answer_key(mut a: App, session: bool, code: u32, mods: u8, kind: u8) -> 
     .Redraw
 }
 
+/// A key while the skills are on screen.
+priv fn skill_key(mut a: App, skills: Vec<Skill>, code: u32) -> Effect {
+    let n = skills.len()
+    if code == terminal.KEY_ESCAPE { a.skills = .None }
+    else if code == terminal.KEY_UP && n > 0 { a.skill_pick = (a.skill_pick + n - 1) % n }
+    else if code == terminal.KEY_DOWN && n > 0 { a.skill_pick = (a.skill_pick + 1) % n }
+    else if (code == ' ' || code == terminal.KEY_ENTER) && n > 0 && !a.busy {
+        a.busy = true
+        a.busy_since = a.ms
+        return .Send { line: "/skills toggle ${skills[a.skill_pick].name}" }
+    }
+    .Redraw
+}
+
 /// Up and Down through what was sent before. False if the key is for the input.
 priv fn recall(mut a: App, back: bool) -> bool {
     let n = a.sent.len()
@@ -725,6 +806,7 @@ priv fn is_ctrl_c(ev: terminal.Event) -> bool {
 
 /// Never `.None`: `tui` closes the program when nobody takes Ctrl+C.
 priv fn interrupt(mut a: App) -> Effect {
+    if a.skills is .Some(_) { a.skills = .None; return .Redraw }
     if a.busy || a.ask is .Some(_) { return if a.stopping { .Quit } else { stop(mut a) } }
     if a.input.is_empty() { return .Quit }
     set_input(mut a, "")
@@ -736,6 +818,8 @@ priv fn press(mut a: App, code: u32, mods: u8, kind: u8) -> Effect {
     if code == terminal.KEY_PAGE_DOWN { a.up = a.up.saturating_sub(a.page); return .Redraw }
     let asked: Option<bool> = if a.ask is .Some(ask) { .Some(ask.session) } else { .None }
     if asked is .Some(session) { return answer_key(mut a, session, code, mods, kind) }
+    let listed: Option<Vec<Skill>> = a.skills.clone()
+    if listed is .Some(skills) { return if kind == terminal.KEY_RELEASE { .None } else { skill_key(mut a, skills, code) } }
     let plain = (mods & tui.engine.KEY_MOD_MASK) == 0
     let found = menu(a)
     if code == terminal.KEY_ESCAPE {

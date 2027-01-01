@@ -48,10 +48,11 @@ test "lines of the window, good and bad" {
     assert parsed("{\"do\":\"answer\",\"id\":3,\"answer\":\"always\"}") == .Some(.Answer { id: 3, answer: .Always })
     assert parsed("{\"do\":\"stop\"}\r") == .Some(.Stop)
     assert parsed("{\"do\":\"lists\"}") == .Some(.Lists)
+    assert parsed("{\"do\":\"skill\",\"name\":\"windows\",\"on\":true}") == .Some(.Skill { name: "windows", on: true })
     for bad in [
         "", "stop", "[]", "{", "{\"do\":\"stop\"} more", "{\"do\":\"run\"}", "{\"do\":1}", "{\"do\":\"send\"}", "{\"do\":\"send\",\"text\":5}",
         "{\"do\":\"answer\",\"answer\":\"yes\"}", "{\"do\":\"answer\",\"id\":\"3\",\"answer\":\"yes\"}", "{\"do\":\"answer\",\"id\":-3,\"answer\":\"yes\"}",
-        "{\"do\":\"answer\",\"id\":3,\"answer\":\"YES\"}", "{\"do\":\"answer\",\"id\":3}", "[".repeat(100000),
+        "{\"do\":\"answer\",\"id\":3,\"answer\":\"YES\"}", "{\"do\":\"answer\",\"id\":3}", "{\"do\":\"skill\",\"on\":true}", "{\"do\":\"skill\",\"name\":\"x\",\"on\":1}", "[".repeat(100000),
     ] {
         assert parsed(bad) is .None
     }

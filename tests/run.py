@@ -926,6 +926,66 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     assert t.close() == 0
 
 
+def optional_skills(c):
+    """Turning one on only keeps its name, and nothing outside the catalog can be turned on or read."""
+    saved = lambda: json.load(open(c.settings + "/settings.json")).get("skills", [])
+    with open(c.settings + "/settings.json", "w") as f:
+        json.dump({"skills": ["../../../etc", "nope", "-x", 7]}, f)
+    t = c.open_app()
+    t.wait("done")
+    t.send("lists")
+    skills = {s["name"]: s for s in t.wait("lists")["skills"]}
+    assert set(skills) == {"blood", "privacy", "review", *os.listdir(HERE + "/../share/catalog")} - {"SUPERPOWERS-LICENSE.txt"}, skills
+    assert all(s["on"] != s["optional"] for s in skills.values()) and "MIT" in skills["windows"]["source"], skills
+    for name in ("../skills/blood", "SUPERPOWERS-LICENSE.txt", "", "windows/../windows", "nope"):
+        t.send("skill", name=name, on=True)
+        assert not [s for s in t.wait("lists")["skills"] if s["optional"] and s["on"]], name
+    t.send("skill", name="windows", on=True)
+    assert [s["name"] for s in t.wait("lists")["skills"] if s["optional"] and s["on"]] == ["windows"]
+    assert saved() == ["windows"]
+    assert sorted(os.listdir(c.settings + "/skills")) == ["blood", "privacy", "review"]
+
+    t.send("send", text="a window")
+    t.wait("done", 30)
+    bodies = c.bodies()
+    system = json.dumps(bodies[0]["messages"][0])
+    assert "windows" in system and "web-servers" not in system, system
+    opened, example, off, above, licence = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"]
+    assert opened.startswith("# ") or "# Programs with windows" in opened, opened[:200]
+    assert "namespace tasks" in example, example[:200]
+    for refused in (off, above, licence):
+        assert refused.startswith("Error"), refused[:200]
+    t.send("skill", name="windows", on=False)
+    t.wait("lists")
+    assert saved() == []
+    t.send("send", text="again")
+    t.wait("done", 30)
+    assert "windows" not in json.dumps(c.bodies()[-1]["messages"][0]).split("# Skills")[-1][:3000]
+    assert t.close() == 0
+
+    t = c.open()
+    t.wait("[Version]")
+    t.line("/skills")
+    t.wait("Optional skills")
+    t.send(" ")
+    t.wait("[x]")
+    assert saved() == ["design-first"]
+    t.send("\x1b", 0.5)
+    assert "Space turns on or off" not in t.text()
+    t.line("/skills off design-first")
+    t.wait("is off")
+    assert saved() == []
+
+
+optional_skills.script = [{"calls": [
+    call("skill", name="windows"),
+    call("skill", name="windows", file="example/main.blood"),
+    call("skill", name="web-servers"),
+    call("skill", name="windows", file="../web-servers/SKILL.md"),
+    call("skill", name="windows", file="../SUPERPOWERS-LICENSE.txt"),
+]}, {"text": "Ready."}, {"text": "Again."}]
+
+
 def write_a():
     return {"calls": [call("write_file", path="greeter/a.blood", content="namespace greeter\n")]}
 
@@ -1345,7 +1405,7 @@ anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "S
 
 
 CASES = [first_run, install, install_desktop, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
-         app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, app_stops_everything, app_goes_away, app_launcher]
+         app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, app_stops_everything, app_goes_away, app_launcher]
 
 
 def run(case):

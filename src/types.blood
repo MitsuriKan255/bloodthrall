@@ -31,6 +31,8 @@ pub enum Msg {
     Status { status: Status },
     /// Replaces the conversation (`/new`, `/resume`).
     Replace { entries: Vec<Entry> },
+    /// Every skill there is, after a change. `open` shows them to be turned on and off.
+    Skills { all: Vec<Skill>, open: bool },
     /// The worker is waiting for the next order.
     Done,
 }
@@ -207,6 +209,8 @@ pub struct Desk {
     pub home: str,
     /// Bloodthrall's settings folder (`~/.bloodthrall`).
     pub settings: str,
+    /// Folder of the optional skills that come with the program, or empty.
+    pub catalog: str = "",
     /// Folder for temporary files, from TMPDIR.
     pub tmp: str = "/tmp",
     /// Folder of the current project inside `root`, or empty.

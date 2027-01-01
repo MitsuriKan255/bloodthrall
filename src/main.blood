@@ -181,7 +181,9 @@ pub fn main() -> u8 {
         }
 
         let opening = if first == "--continue" || first == "-c" { "/resume latest" } else { std.text.join(args, " ").trim() }
-        let desk = Desk { root: move real, home, settings, tmp: (std.sys.Env.var("TMPDIR") ?? "/tmp").clone(), always }
+        // The launcher says where its own files are. Without it there are no optional skills.
+        let catalog = if std.sys.Env.var_non_empty("BLOODTHRALL_SHARE") is .Some(share) { "${share}/catalog" } else { "" }
+        let desk = Desk { root: move real, home, settings, catalog, tmp: (std.sys.Env.var("TMPDIR") ?? "/tmp").clone(), always }
         if server.base.starts_with("https://") {
             provide { Roots, http.DnsLookup, crypto.awslc.Live, tls.awslc.Live } {
                 provide { http.Client.Reactor(client_config(server)) } {
@@ -215,7 +217,7 @@ priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs 
     let answers = std.sync.Shared.new(std.sync.Channel.new<Answer>(4))
     defer release_answers(move answers)
 
-    let app = App.new([(s.name.clone(), s.brief()) for s in load_skills(desk.settings)])
+    let app = App.new(load_skills(desk))
     if opening.len() > 0 { let _ = act(submit(mut app, opening), orders, answers, stops) }
     scope {
         let a = fork { animate(inbox, waker) ?? () }

@@ -1,0 +1,80 @@
+/// A list in the terminal that is walked with the arrows: Space marks a line and q leaves.
+namespace picker
+
+pub struct State { items: Vec<str>, marked: Vec<bool>, at: u64 = 0 }
+
+fn State.new(move items: Vec<str>) -> State {
+    let marked = Vec.filled(items.len(), false)
+    State { items: move items, marked: move marked }
+}
+
+/// Nothing is clicked here, so there are no messages.
+@derive(Copy)
+enum Msg { Nothing }
+
+/// The whole screen, from the state.
+fn draw(s: State, mut v: tui.View<Msg>) {
+    v.col(.{ width: .Fill, height: .Fill, padding: .all(1) }) { mut v =>
+        v.text("What do you want to pack?", .{ bold: true })
+        v.text(" ")
+        for i in 0..s.items.len() {
+            // `text_untrusted` is for what the program did not write itself: names of files, replies…
+            v.text_untrusted("${if i == s.at { "›" } else { " " }} ${if s.marked[i] { "[x]" } else { "[ ]" }} ${s.items[i]}", .{ bold: i == s.at })
+        }
+        v.text(" ")
+        v.text("↑↓ move · Space marks · q leaves", .{ dim: true })
+    }
+}
+
+fn on_key(mut s: State, ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), ev) { return .Quit }
+    let n = s.items.len()
+    if n == 0 { return .None }
+    if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), ev) { s.at = (s.at + 1) % n; return .Redraw }
+    if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), ev) { s.at = (s.at + n - 1) % n; return .Redraw }
+    if tui.matches_chord(tui.chord(' ', 0), ev) { s.marked[s.at] = !s.marked[s.at]; return .Redraw }
+    // For Ctrl+C, `.None` closes the program and leaves the terminal as it was.
+    .None
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+            std.sys.Stdio.eprintln("This program needs a terminal.")
+            return 1
+        }
+        let config = tui.RunConfig { title: "Packing" }
+        let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let inbox = std.sync.Channel.new<Msg>(16)
+        defer std.sync.Channel.release(inbox)
+        let state = State.new(["Passport", "Toothbrush", "Charger"])
+        let code = tui.run(
+            mut rt, mut state, config, wake, inbox,
+            { mut s, mut v => draw(s, mut v) },
+            { mut _s, move _m => tui.Action.Redraw },
+            { mut s, ev, _ => on_key(mut s, ev) },
+        )
+        if code == 0 { 0 } else { 1 }
+    }
+}
+
+fn press(mut s: State, code: u32) -> tui.Action { on_key(mut s, terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS }) }
+
+test "the arrows go around and Space marks" {
+    let s = State.new(["a", "b"])
+    assert press(mut s, terminal.KEY_UP) == .Redraw && s.at == 1
+    let _ = press(mut s, ' ')
+    let _ = press(mut s, terminal.KEY_DOWN)
+    assert s.at == 0 && s.marked[1] && !s.marked[0]
+    let t = tui.TestApp.new<Msg>(40, 10)
+    let _ = t.draw { mut v => draw(s, mut v) }
+    assert t.contains("› [ ] a") && t.contains("  [x] b")
+    assert press(mut s, 'q') == .Quit
+}
+
+test "an empty list does nothing" {
+    let s = State.new([])
+    assert press(mut s, terminal.KEY_DOWN) == .None
+}

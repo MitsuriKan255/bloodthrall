@@ -421,7 +421,7 @@ prepare() {
 
 key=$(find_key)
 # A clean environment: whatever keys your terminal holds stay out of its reach.
-clean=("HOME=$HOME" PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null "XDG_CACHE_HOME=$settings/cache" "BLOODTHRALL_WORK=$work" "BLOODTHRALL_API=$api")
+clean=("HOME=$HOME" PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null "XDG_CACHE_HOME=$settings/cache" "BLOODTHRALL_SHARE=$program/share" "BLOODTHRALL_WORK=$work" "BLOODTHRALL_API=$api")
 for name in TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION LANG LC_ALL LC_CTYPE NO_COLOR; do
   [[ -z ${!name-} ]] || clean+=("$name=${!name}")
 done
