@@ -25,7 +25,7 @@ Bloodthrall turns a request in plain language into a working Blood project. It w
 Blood is a recent language, and most models have little knowledge of it. Bloodthrall includes the official Blood skill and gives the model access to the compiler's own documentation.
 
 > [!WARNING]
-> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.2.0 targets **Blood 0.0.30** and supports **macOS on Apple Silicon** only. A desktop app and versions for Linux and Windows are [coming soon](#platforms).
+> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.2.1 targets **Blood 0.0.30** and supports **macOS on Apple Silicon** only. A desktop app and versions for Linux and Windows are [coming soon](#platforms).
 
 ## Features
 

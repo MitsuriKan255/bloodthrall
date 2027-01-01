@@ -630,7 +630,7 @@ def install(c):
             assert os.readlink(home + "/.local/bin/bloodthrall") == app + "/bin/bloodthrall"
             assert os.listdir(home + "/.local/share") == ["bloodthrall"]
         v = subprocess.run([home + "/.local/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.2.0" and not v.stderr, v
+        assert v.stdout.strip() == "0.2.1" and not v.stderr, v
         toolchain = home + "/.blood/toolchains/v0.0.27"
         os.makedirs(toolchain)
         os.makedirs(home + "/.blood/bin")

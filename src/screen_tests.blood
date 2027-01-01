@@ -68,7 +68,7 @@ test "80x24 shows the whole start screen" {
     assert t.row(0).starts_with("   ${BLOOD_TOP}") && t.row(6).starts_with("   ${THRALL_TOP}")
     // The last row of letters, which the blood comes out over.
     assert t.row(10).starts_with("      ██║   ██║  ██║██║  ██║██║  ██║███████╗███████╗") && t.row(11).contains("═")
-    assert t.contains("[Version] 0.2.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
+    assert t.contains("[Version] 0.2.1 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
     assert t.contains("[Project] none yet") && t.contains("[Keys]    Enter sends · Esc stops · Ctrl+C exits")
     assert t.row(21).contains("❯ describe what to build in Blood…")
     assert t.row(23).contains("deepseek/deepseek-v4.1-flash-1214") && t.row(23).trim_end().ends_with("$$0.0000 · /help")

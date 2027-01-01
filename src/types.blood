@@ -1,7 +1,7 @@
 /// Types and services shared by every part of Bloodthrall.
 namespace bloodthrall
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.1"
 pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
 
 /// The user pressed Esc, or the program is closing.
