@@ -10,7 +10,7 @@ A coding agent for the Blood language, written in Blood 0.0.30. It comes in two 
 - `zsh scripts/desktop.sh`: builds both programs and makes `.blood/desktop/Bloodthrall.app` and its disk image. macOS only. Publishes and installs nothing.
 - In `desktop/`, which is a package of its own: the same `blood check`, `blood test` and `blood lint`.
 - `python3 desktop/tests/window.py <program of the app> [case…]`: the window against the real engine and a fake server. It opens windows, so it needs a screen. `SHOTS=<folder>` keeps the screenshots. Incurs no cost.
-- `desktop/tests/linux.sh <linux-arm64|linux-x86_64> [folder]`: the tests of `tests/run.py` and of the window on Linux, in a container without network and with a screen in memory. Needs Docker and `scripts/release.sh linux`. The folder keeps the screenshots.
+- `desktop/tests/linux.sh <linux-arm64|linux-x86_64> [folder]`: the tests of `tests/run.py` and of the window on Linux, in a container without network and with a screen in memory. Needs Docker and `scripts/release.sh linux`. The folder keeps the screenshots. An emulated processor has no filter of system calls and cannot use `blood run`: there, the cases that need them are left out. Test x86_64 on a real one, such as WSL 2, before a release.
 - `python3 desktop/logos/make.py`: builds `desktop/icons.ttf`, the font with the logos of the providers, from the drawings of that folder, and the symbols of the interface for Linux, from `symbols.py`. Run it after changing one.
 - `python3 docs/images/make.py`: generates the README images from the real program.
 - `install.sh`: installs the CLI, or Desktop with `--desktop`. `BLOODTHRALL_RELEASE` and `BLOODTHRALL_APPLICATIONS` are only for its tests.

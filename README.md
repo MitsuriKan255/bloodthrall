@@ -130,7 +130,7 @@ What is different from macOS in this beta:
 - It has no support for screen readers.
 - Under Wayland, the input methods for languages such as Chinese or Japanese do not work.
 - On GNOME with Wayland, the window goes through XWayland, because GNOME does not draw the title bar of a window like this one. With a fractional scale, it may look less sharp.
-- It has been tested in containers with Ubuntu 24.04 and a virtual screen, with the x86_64 version running under emulation. It has not been tested yet with the screen and the graphics card of a real computer, nor on other distributions.
+- It has been tested on Ubuntu 24.04 with a virtual screen: in a container on ARM64, and in WSL 2 on x86_64. It has not been tested yet with the screen and the graphics card of a real computer, nor on other distributions.
 
 ### Bloodthrall CLI
 

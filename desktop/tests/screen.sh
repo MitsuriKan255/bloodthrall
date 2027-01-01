@@ -1,7 +1,9 @@
 #!/bin/sh
 # Runs a command on a screen in memory with a window manager and a session bus. Inside the container.
 set -eu
-export DISPLAY=:7 XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
+# Its own folder: the one there is may be of another user, as in WSL.
+XDG_RUNTIME_DIR=$(mktemp -d)
+export DISPLAY=:7 XDG_RUNTIME_DIR
 # The tests take the screenshots from there.
 SCREEN=$(mktemp -d)
 export SCREEN
