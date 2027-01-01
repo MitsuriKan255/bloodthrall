@@ -331,7 +331,7 @@ The shortcuts of Desktop are in Settings › Shortcuts.
 
 A session starts in **Build**, where the agent writes files and runs programs with your approval. In **Plan** it can read the project, search the documentation and check the code, and it answers with a plan. The limit does not depend on the model: in Plan, the tools that change or run something are not offered to it, and are refused if it asks for them, whatever `/permissions` allows.
 
-Change between them with the button under the text field or `⌘P` in Desktop, and with `Tab`, `/plan` or `/build` in the CLI. The mode is always in view and belongs to each session. When a plan is ready, **Build this plan** in Desktop, or `/build` followed by what to do, carries it out.
+Change between them with the button under the text field or `⌘P` (`Ctrl+P` on Linux) in Desktop, and with `Tab`, `/plan` or `/build` in the CLI. The mode is always in view and belongs to each session. When a plan is ready, **Build this plan** in Desktop, or `/build` followed by what to do, carries it out.
 
 ### Running a program
 
