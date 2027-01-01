@@ -12,11 +12,12 @@ sys.path.insert(0, ROOT + "/desktop/tests")
 import window
 from run import Case, call
 
+# The mistake is in `main`, out of the picture: what it shows is valid Blood.
 CODE = """namespace tips
 
 /// The tip in cents, rounded to the nearest cent.
 pub fn tip(bill: u64, percent: u64) -> u64 {
-    let mut cents = bill * percent
+    let cents = bill * percent
     (cents + 50) / 100
 }
 
@@ -26,7 +27,7 @@ pub fn share(total: u64, people: u64) -> u64 { (total + people - 1) / people }
 fn money(cents: u64) -> str { "${cents / 100}.${cents / 10 % 10}${cents % 10}" }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let total = 4850 + tip(4850, 15)
+    let mut total = 4850 + tip(4850, 15)
     std.sys.Stdio.write_out("Bill    ${money(4850)}\\nTip      ${money(tip(4850, 15))}  (15 %)\\nTotal   ${money(total)}\\nEach    ${money(share(total, 3))}  (3 people)\\n")?
 }
 """
@@ -41,7 +42,7 @@ SCRIPT = [
     {"calls": [call("write_file", path="tips/main.blood", content=CODE)]},
     {"text": "The program is written."},
     {"text": "`let mut` is not Blood: locals are already mutable.", "calls": [
-        call("edit_file", path="tips/main.blood", old="    let mut cents", new="    let cents"),
+        call("edit_file", path="tips/main.blood", old="    let mut total", new="    let total"),
         call("write_file", path="tips/tips_tests.blood", content=TESTS)]},
     {"text": "`tips` splits a bill with its tip, in whole cents."},
 ]
