@@ -188,7 +188,7 @@ git clone https://github.com/MitsuriKan255/bloodthrall.git && cd bloodthrall
 ./install.sh
 ```
 
-**Desktop.** On macOS, this builds the app in `.blood/desktop` and opens that folder. The one for Linux is built with Docker, with `scripts/release.sh linux`. Drag Bloodthrall to Applications:
+**Desktop.** The one for Linux is built with Docker, with `scripts/release.sh linux`. On macOS, this builds the app in `.blood/desktop` and opens that folder. Drag Bloodthrall to Applications:
 
 ```bash
 zsh scripts/desktop.sh && open .blood/desktop
