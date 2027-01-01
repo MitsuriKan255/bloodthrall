@@ -1,7 +1,7 @@
 /// Types and services shared by every part of Bloodthrall.
 namespace bloodthrall
 
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
 
 /// How long a model may think, from least to most. Servers use these names.
@@ -31,6 +31,8 @@ pub enum Msg {
     Status { status: Status },
     /// Replaces the conversation (`/new`, `/resume`).
     Replace { entries: Vec<Entry> },
+    /// Every skill there is, after a change. `open` shows them to be turned on and off.
+    Skills { all: Vec<Skill>, open: bool },
     /// The worker is waiting for the next order.
     Done,
 }
@@ -81,6 +83,11 @@ pub struct Status {
     pub priced: bool = true,
     /// Learning mode is on.
     pub learn: bool = false,
+    /// Plan mode: nothing can be changed or run.
+    pub plan: bool = false,
+    /// How the program of the project is run: `panel`, `terminal` if it draws in one, or empty if
+    /// there is none.
+    pub run: str = "",
     /// Installed version of Blood.
     pub blood: str = "",
     /// Tokens the last request took.
@@ -207,6 +214,8 @@ pub struct Desk {
     pub home: str,
     /// Bloodthrall's settings folder (`~/.bloodthrall`).
     pub settings: str,
+    /// Folder of the optional skills that come with the program, or empty.
+    pub catalog: str = "",
     /// Folder for temporary files, from TMPDIR.
     pub tmp: str = "/tmp",
     /// Folder of the current project inside `root`, or empty.
@@ -224,4 +233,6 @@ pub struct Desk {
     pub undo: Vec<Saved> = [],
     /// Learning mode: explain the code to somebody who is learning Blood.
     pub learn: bool = false,
+    /// Plan mode, as in `Session.plan`. No permission goes over it.
+    pub plan: bool = false,
 }

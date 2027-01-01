@@ -33,7 +33,8 @@ class Term:
     def command(work, settings, api, args, sandbox=True, plain=False):
         env = {"HOME": HOME, "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "TERM": "xterm-256color",
                "COLORTERM": "truecolor", "LANG": "en_US.UTF-8", "TMPDIR": settings + "/tmp",
-               "XDG_CACHE_HOME": settings + "/cache", "BLOODTHRALL_WORK": work, "BLOODTHRALL_HOME": settings}
+               "XDG_CACHE_HOME": settings + "/cache", "BLOODTHRALL_WORK": work, "BLOODTHRALL_HOME": settings,
+               "BLOODTHRALL_SHARE": PROGRAM + "/share"}
         if api:
             env["BLOODTHRALL_API"] = api
             if not plain:

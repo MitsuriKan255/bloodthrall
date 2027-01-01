@@ -82,10 +82,12 @@
 <section id="desktop" class="desktop">
   <h2>Bloodthrall Desktop</h2>
   <p class="intro">A native app, also written in Blood. This is the real one, on a Mac. The replies of the model were scripted for the picture.</p>
-  <figure><img src="/desktop-session.webp" width="2080" height="1300" alt="Bloodthrall Desktop. In the middle, a session that wrote a tip calculator, corrected an error of the compiler and now asks to run the tests. On the right, the changes of each file."></figure>
+  <figure><img src="/desktop-session.webp" width="2080" height="1300" alt="Bloodthrall Desktop. In the middle, a session that wrote a tip calculator, corrected an error of the compiler and passed its tests. On the right, the changes of each file. Below, what the program prints."></figure>
   <dl class="limits">
     <div><dt>Several sessions at once</dt><dd>Each one in its tab. If a session in the background needs your approval, or finishes, you get a notification.</dd></div>
     <div><dt>The changes in view</dt><dd>What the agent adds and removes in each file stays in a panel next to the conversation.</dd></div>
+    <div><dt>Plan first, if you want</dt><dd>A button next to the model changes between Build and Plan, where the agent only reads and proposes. One click builds the plan.</dd></div>
+    <div><dt>Run it from there</dt><dd>One button runs the finished program. What it prints stays in a panel, with the code it ended with.</dd></div>
     <div><dt>You set what it may do</dt><dd>Changing files, running programs and deleting: for each, choose between asking you, allowing it for the session, or always.</dd></div>
     <div><dt>No terminal needed</dt><dd>The work folder, the provider, the key and the model are chosen in the window.</dd></div>
   </dl>
@@ -214,7 +216,7 @@
       <p class="info">Restored: tips/tips_tests.blood, tips/package.blood, tips/main.blood, tips/AGENTS.md, tips/.gitignore, tips/.gitattributes</p>
       <div class="bar">
         <p class="you empty">describe what to build in Blood…</p>
-        <p class="foot"><span>deepseek/deepseek-v4.1-flash-1214</span> <span>tips · /help</span></p>
+        <p class="foot"><span>Build · deepseek/deepseek-v4.1-flash-1214</span> <span>tips · /help</span></p>
       </div>
     </div>
   </div>
@@ -295,8 +297,16 @@
 </section>
 
 <section id="commands" class="commands">
-  <h2>Keep up with Blood</h2>
+  <h2>Work your way</h2>
   <div class="pair">
+    <div>
+      <h3>/plan</h3>
+      <p>The agent reads, checks and proposes, and cannot change or run anything until you go back to /build.</p>
+    </div>
+    <div>
+      <h3>/skills</h3>
+      <p>Eight optional ones come with it: agree on the design first, write the tests before the code, find the cause of a failure, or build windows, terminal programs and web servers.</p>
+    </div>
     <div>
       <h3>/migrate</h3>
       <p>Moves a project to the version of Blood you have installed. Blood’s own conversion tool goes first, and then the agent fixes what still breaks.</p>

@@ -5,6 +5,7 @@ set -eu
 cd ${0:A:h:h}
 app=$PWD/.blood/desktop/Bloodthrall.app
 inside=$app/Contents/Resources/bloodthrall
+python3 tests/skills.py
 rm -rf $app
 mkdir -p $app/Contents/MacOS $inside/licenses
 
@@ -24,6 +25,7 @@ cp ${native[1]:h}/* $inside/licenses/
 # The logos of the providers, which the window reads from its own Resources.
 cp desktop/icons.ttf $app/Contents/Resources/
 cp desktop/logos/LICENSE $inside/licenses/LICENSE.lobe-icons
+cp share/catalog/SUPERPOWERS-LICENSE.txt $inside/licenses/LICENSE.superpowers
 
 icons=$PWD/.blood/desktop/icon.iconset
 rm -rf $icons && mkdir $icons

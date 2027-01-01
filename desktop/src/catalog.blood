@@ -301,6 +301,8 @@ fn move_tab(mut s: State, at: u64, provider: str) {
     let said = id.len() > 0 && (t.shown.find_index({ e => e.kind == .Reply }) is .Some(_) || s.lists.sessions.find_index({ p => p.id == id }) is .Some(_))
     s.tabs[at].queue.clear()
     if said { s.tabs[at].queue.push("/resume $id") } else if s.tabs[at].status.project.len() > 0 { s.tabs[at].queue.push("/project ${s.tabs[at].status.project}") }
+    // A conversation keeps its own mode.
+    if !said && s.tabs[at].status.plan { s.tabs[at].queue.push("/plan") }
     for k in kept { s.tabs[at].queue.push(k.clone()) }
     s.tabs[at].from = if said { id } else { "" }
     s.tabs[at].key = s.next

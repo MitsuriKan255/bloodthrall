@@ -46,6 +46,15 @@ The user is learning Blood and turned this mode on. Teach while you work:
 - At the end, suggest one small exercise on what was just done, without its solution.
 "
 
+priv const PLAN: str = "
+# Plan mode
+The user wants to decide before anything is done. Nothing can change now: there are no tools to write, delete, create projects, add packages, test or run, even if you used them earlier in this conversation.
+- Find out what you need with the tools you have: read, search, `blood_docs`, the skills, and `blood` `check` and `lint`.
+- Ask the user only what the files do not answer and would change the plan.
+- Finish with the plan: what it will do, the files it creates or changes and what goes in each, the steps in order, the tests, and what is not decided yet. Show short pieces of code only where they settle a doubt, never the whole program.
+- Do not say that something is done, and do not ask for permission to start: the user switches to Build mode when they want it carried out.
+"
+
 /// What `/learn <topic>` asks for.
 pub fn lesson(topic: str) -> str {
     "Teach me this about Blood: ${topic}\nLook it up first. Explain it from the beginning with one small example that you have checked with the compiler, in the project `lessons` (create it if it does not exist), and finish with an exercise for me."
@@ -67,7 +76,8 @@ pub fn system_prompt(desk: Desk, skills: Vec<Skill>) -> str needs { std.sys.Fs }
     if mine.trim_view().len > 0 { out.push("\n# The user's own rules\n${mine.trim()}\n") }
     let folder = read_small("${desk.root}/AGENTS.md")
     if folder.trim_view().len > 0 { out.push("\n# Rules of the work folder (AGENTS.md)\n${folder.trim()}\n") }
-    out.push("\n# Now\n- Work folder: ${desk.root}\n")
+    if desk.plan { out.push(PLAN) }
+    out.push("\n# Now\n- Mode: ${if desk.plan { "Plan" } else { "Build. You can change files and run programs, even if an earlier message says otherwise" }}.\n- Work folder: ${desk.root}\n")
     let list = projects(desk.root)
     out.push(if list.len() == 0 { "- It has no projects yet.\n" } else { "- Projects: ${std.text.join(list, ", ")}\n" })
     if desk.project.len() > 0 {

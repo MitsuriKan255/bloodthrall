@@ -62,8 +62,9 @@ def window(c, launcher, orders, home=None, prefs=None, wait=True):
     home = home or c.dir + "/home"
     os.makedirs(home + "/.config/bloodthrall", exist_ok=True)
     # The engine has the real compiler; the window only looks whether there is one.
-    os.makedirs(home + "/.blood/bin", exist_ok=True)
-    open(home + "/.blood/bin/blood", "a").close()
+    if not os.path.exists(home + "/.blood/bin/blood"):
+        os.makedirs(home + "/.blood/bin")
+        open(home + "/.blood/bin/blood", "w").close()
     if prefs != "none":
         with open(home + "/.config/bloodthrall/desktop.json", "w") as f:
             json.dump(prefs or {"met": True}, f)
@@ -196,7 +197,7 @@ def two_providers(c):
             with open(case.log) as f:
                 return [json.loads(l) for l in f]
         launcher, kept = engine(c, other), c.dir + "/home/.config/bloodthrall/desktop.json"
-        window(c, launcher, ["idle", "type my first question", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/two-1.png", "click 480 777", "wait 2000", "shot SHOT/two-2.png",
+        window(c, launcher, ["idle", "type my first question", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/two-1.png", "click 560 777", "wait 2000", "shot SHOT/two-2.png",
                              "type gpt", "wait 300", "key enter", "wait 300", "idle", "wait 300", "type my second question", "key enter", "wait 300", "idle", "wait 400", "shot SHOT/two-3.png", "quit"])
         # Each server only got its own question, and the second one the whole conversation.
         first, second = asked(c), asked(other)
@@ -222,7 +223,7 @@ def first_steps(c):
     """The real launcher: the welcome, a theme, and without a key it asks for it, saves it in the Keychain, verifies it and starts."""
     app, home, cmd = run.made_up_launcher(c)
     os.makedirs(c.dir + "/projects")
-    done = subprocess.run(cmd + ["folder", c.dir + "/projects"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+    done = subprocess.run(cmd + ["folder", c.dir + "/projects"], env={"HOME": home, "PATH": "/usr/bin:/bin", **DESKTOP}, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     window(c, cmd[0], ["wait 1500", "shot SHOT/welcome-1.png", "key enter", "wait 300", "click 870 %d" % (130 - UP), "wait 300", "shot SHOT/welcome-2.png", "key enter", "wait 400", "shot SHOT/first-1.png", "click 500 659", "wait 200", "type sk-or-good-made-up", "wait 200", "shot SHOT/first-2.png", "click 934 659", "wait 2000", "shot SHOT/first-3.png",
                        "click 933 747", "wait 300", "idle", "wait 300", "type are you there", "key enter", "wait 300", "idle", "wait 500", "shot SHOT/first-4.png", "quit"], home=home, prefs="none")
@@ -252,6 +253,99 @@ def first_steps(c):
 first_steps.script = [{"text": "Yes, I am here."}]
 
 
+def with_launcher(c):
+    """The real launcher, ready to work, with the real compiler."""
+    app, home, cmd = run.made_up_launcher(c)
+    os.symlink(run.HOME + "/.blood", home + "/.blood")
+    c.work = home + "/projects"
+    for args, typed in ((["folder", c.work], ""), (["key", "--stdin"], "sk-or-good-made-up\n")):
+        done = subprocess.run(cmd + args, input=typed, env={"HOME": home, "PATH": "/usr/bin:/bin", **DESKTOP}, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+    return cmd[0], home
+
+
+def plans_builds_and_runs(c):
+    """Plan offers the model nothing that changes, one button builds it, and Run shows what the program says."""
+    launcher, home = with_launcher(c)
+    window(c, launcher, ["idle", "key cmd+p", "wait 300", "type a program that greets", "key enter", "wait 300", "idle", "wait 400", "shot SHOT/plan-1.png", "click 457 232", "wait 300", "idle", "wait 400",
+                         "key cmd+r", "ran", "wait 300", "output " + c.dir + "/said", "shot SHOT/plan-2.png"]
+           + (["click 1092 605", "ran", "wait 300", "output " + c.dir + "/command", "shot SHOT/plan-3.png"] if run.LINUX else []) + ["quit"], home=home, prefs={"met": True, "always": "files,run"})
+    bodies = c.bodies()
+    tools = [[f["function"]["name"] for f in b["tools"]] for b in bodies]
+    assert "write_file" not in tools[0] and "write_file" in tools[1], tools
+    assert "Build this plan." in json.dumps(bodies[1]["messages"][-1]), bodies[1]["messages"][-1]
+    assert c.read("greeter/main.blood") == run.MAIN
+    with open(c.dir + "/said") as f:
+        assert f.read() == "Ended with code 0\nHello, blood!\n"
+    if run.LINUX:
+        with open(c.dir + "/command") as f:
+            said = f.read()
+        assert said.startswith("To be run in a terminal\n") and said.rstrip().endswith("/bin/bloodthrall run greeter"), said
+    assert not alive(c), alive(c)
+
+
+plans_builds_and_runs.script = [{"text": "## Plan\n1. A package called `greeter`\n2. `greet`, with its test"}] + run.build_a_program.script
+
+BEAT = """namespace greeter
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = 0u64
+    while true {
+        n += 1
+        if n % 40000000 != 0 { continue }
+        std.sys.write_text("beat", "${n / 40000000}")?
+        std.sys.Stdio.write_out("beat ${n / 40000000}\\n")?
+    }
+}
+"""
+
+
+def stops_what_it_runs(c):
+    """Stop, starting it again and closing the window end the program for real. What does not compile says why."""
+    launcher, home = with_launcher(c)
+    c.project(BEAT)
+    beat = c.work + "/greeter/beat"
+
+    def silent():
+        """Whether nobody writes any more."""
+        before = open(beat).read()
+        time.sleep(0.6)
+        return open(beat).read() == before
+
+    orders = ["idle", "type /project greeter", "key enter", "wait 300", "idle", "wait 300", "key cmd+r", "wait 7000"]
+    window(c, launcher, orders + ["output " + c.dir + "/on", "shot SHOT/stop-1.png", "click 1242 605", "ran", "wait 300", "output " + c.dir + "/off", "shot SHOT/stop-2.png", "wait 1000", "quit"], home=home)
+    with open(c.dir + "/on") as f:
+        said = f.read()
+    assert said.startswith("\nbeat 1\nbeat 2\n"), said[:300]
+    with open(c.dir + "/off") as f:
+        said = f.read()
+    last = int(said.split()[-1])
+    assert said.startswith("Stopped\n") and int(open(beat).read()) <= last + 20 and silent(), said[-200:]
+    os.remove(beat)
+    window(c, launcher, orders + ["key cmd+r", "wait 3000", "quit"], home=home)
+    assert os.path.exists(beat) and silent() and not alive(c), alive(c)
+    with open(c.work + "/greeter/main.blood", "w") as f:
+        f.write("namespace greeter\n\npub fn main() { nothing() }\n")
+    window(c, launcher, orders[:-1] + ["ran", "output " + c.dir + "/wrong", "shot SHOT/stop-3.png", "quit"], home=home)
+    with open(c.dir + "/wrong") as f:
+        said = f.read()
+    assert said.startswith("Ended with code ") and "code 0" not in said and "nothing" in said, said
+
+
+def turns_on_a_skill(c):
+    """One click in the settings, and the next message already has it."""
+    window(c, engine(c), ["idle", "type first", "key enter", "wait 300", "idle", "key cmd+,", "wait 300", "click 95 %d" % (337 - UP), "wait 400", "shot SHOT/skills-1.png", "click 1068 %d" % (475 - UP), "wait 400", "shot SHOT/skills-2.png",
+                          "key esc", "wait 300", "type second", "key enter", "wait 300", "idle", "quit"])
+    with open(c.settings + "/settings.json") as f:
+        assert json.load(f)["skills"] == ["design-first"]
+    first, second = [json.dumps(b["messages"][0]) for b in c.bodies()]
+    assert "design-first" not in first and "design-first" in second, second[-600:]
+    assert not alive(c), alive(c)
+
+
+turns_on_a_skill.script = [{"text": "One."}, {"text": "Two."}]
+
+
 def packaged(c):
     """The finished app, if WINDOW is inside one, with its own launcher and a server on this computer."""
     if "/Contents/MacOS/" not in WINDOW and "/bloodthrall-desktop/bin/" not in WINDOW:
@@ -261,9 +355,9 @@ def packaged(c):
     os.makedirs(c.dir + "/projects")
     os.makedirs(home)
     for args in (["folder", c.dir + "/projects"], ["provider", c.api]):
-        done = subprocess.run([launcher] + args, env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        done = subprocess.run([launcher] + args, env={"HOME": home, "PATH": "/usr/bin:/bin", **DESKTOP}, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
-    p = window(c, "", ["idle", "wait 500", "shot SHOT/app-1.png", "wait 9000", "click 512 458", "wait 1500", "shot SHOT/app-3.png", "type gemma", "wait 300", "key enter", "wait 300", "idle", "wait 500", "shot SHOT/app-4.png", "type hello", "key enter", "wait 400", "idle", "wait 400", "shot SHOT/app-2.png", "quit"], home=home, wait=False)
+    p = window(c, "", ["idle", "wait 500", "shot SHOT/app-1.png", "wait 9000", "click 600 458", "wait 1500", "shot SHOT/app-3.png", "type gemma", "wait 300", "key enter", "wait 300", "idle", "wait 500", "shot SHOT/app-4.png", "type hello", "key enter", "wait 400", "idle", "wait 400", "shot SHOT/app-2.png", "quit"], home=home, wait=False)
     time.sleep(4)
     def used():
         h, m = subprocess.run(["ps", "-o", "time=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip().rsplit(":", 1)
@@ -364,7 +458,7 @@ def a_linux_desktop(c):
 
 a_linux_desktop.script = [{"text": "It is a señal."}, {"text": "Yes."}]
 
-CASES = [builds_a_program, denies, permissions, two_providers, first_steps, packaged, a_linux_desktop]
+CASES = [builds_a_program, denies, permissions, two_providers, first_steps, plans_builds_and_runs, stops_what_it_runs, turns_on_a_skill, packaged, a_linux_desktop]
 if __name__ == "__main__":
     wanted = sys.argv[2:]
     bad = 0

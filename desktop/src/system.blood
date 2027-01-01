@@ -8,6 +8,10 @@ const VAULT: str = if LINUX { "the keyring of your desktop" } else { "the macOS 
 const FILES: str = if LINUX { "the file manager" } else { "Finder" }
 const COMPUTER: str = if LINUX { "computer" } else { "Mac" }
 const FONT_LIST: str = if LINUX { "`fc-list : family` prints the ones there are." } else { "Check its name in Font Book." }
+/// How Run ends with a program for the terminal that it could not open. On Linux there is no common way to do it.
+const NO_TERMINAL: str = if LINUX { "To be run in a terminal" } else { "Terminal did not open" }
+/// What the panel of Run offers for a program that reads the keyboard.
+const TO_TERMINAL: str = if LINUX { "Show its command" } else { "Open in Terminal" }
 /// The room that the buttons of the window need over the sidebar. On Linux they are in a bar of their own.
 const TOP: f32 = if LINUX { 18.0 } else { 46.0 }
 

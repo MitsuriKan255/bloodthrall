@@ -23,11 +23,12 @@ git ls-files -co --exclude-standard -z | xargs -0 tar --no-xattrs --no-mac-metad
     for _ in $(seq 300); do /bin/true; done
     # An emulated processor has no filter of system calls, and then the sandbox rightly does not open:
     # these copies go without it. `blood run` does not work there either, so the cases that need it are left out.
-    cases=
+    cases= windows=
     if [ "$EMULATED" = yes ]; then
       echo "EMULATED: the sandbox is tested without its filter of system calls, and no program is run with blood run."
       sed -i "s/ --seccomp 11)/)/" share/sandbox-linux /build/bloodthrall-desktop/Resources/bloodthrall/share/sandbox-linux
       cases=$(python3 -c "import sys; sys.path.insert(0, \"tests\"); import run
-print(*[c.__name__ for c in run.CASES if c.__name__ not in sys.argv[1:]])" a_hostile_program stop_a_running_program app_approves_nothing_else app_stops_everything)
+print(*[c.__name__ for c in run.CASES if c.__name__ not in sys.argv[1:]])" a_hostile_program typing_in_the_terminal run_in_the_conversation run_from_the_launcher stop_a_running_program app_approves_nothing_else app_stops_everything)
+      windows="builds_a_program denies permissions two_providers first_steps turns_on_a_skill packaged a_linux_desktop"
     fi
-    python3 tests/run.py $cases && sh desktop/tests/screen.sh python3 desktop/tests/window.py /build/bloodthrall-desktop/bin/Bloodthrall'
+    python3 tests/run.py $cases && sh desktop/tests/screen.sh python3 desktop/tests/window.py /build/bloodthrall-desktop/bin/Bloodthrall $windows'

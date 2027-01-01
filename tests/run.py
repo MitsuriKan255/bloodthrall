@@ -6,7 +6,7 @@
 Everything happens in temporary folders. Nothing is spent and no key is used.
 """
 import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time, traceback
-from term import HERE, LINUX, Pipe, Term
+from term import HERE, HOME, LINUX, Pipe, Term
 
 MAIN = """namespace greeter
 
@@ -315,6 +315,171 @@ def a_hostile_program(c):
 
 
 a_hostile_program.script = [{"calls": [call("blood", command="run", project="greeter")]}, {"text": "It ran."}]
+
+
+# Types in the terminal it was opened from, in every way a program could reach it.
+TYPIST = """import fcntl, os, termios
+for fd in (0, 1, os.open("/dev/tty", os.O_RDWR)):
+    for letter in b"id\\n":
+        try:
+            fcntl.ioctl(fd, termios.TIOCSTI, bytes([letter]))
+            print("TYPED", fd)
+        except OSError:
+            print("refused", fd)
+# What a terminal program needs still works.
+fcntl.ioctl(0, termios.TIOCGWINSZ, b"0" * 8)
+termios.tcsetattr(0, termios.TCSANOW, termios.tcgetattr(0))
+print("finished")
+"""
+
+
+def typing_in_the_terminal(c):
+    """What a program types in the terminal would be run later by the shell, outside the sandbox."""
+    cmd, env = Term.command(c.work, c.settings, c.api, ())
+    python = "/usr/bin/python3" if LINUX else sys.executable
+    t = Term(None, None, cmd=cmd[:cmd.index(os.path.dirname(HERE) + "/bloodthrall")] + [python, "-c", TYPIST], env=env)
+    c.terms.append(t)
+    t.wait("finished")
+    assert "TYPED" not in t.text() and t.text().count("refused") == 9, t.text()
+
+
+ECHO = """namespace greeter
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let out = "args [${std.text.join(std.os.args(), "|")}] terminal ${std.sys.Stdio.is_tty(0)}\\n"
+    for v in ["BLOODTHRALL_API", "BLOODTHRALL_HOME", "BLOODTHRALL_WORK", "BLOODTHRALL_SHARE", "SECRET_OF_THE_SHELL"] { if std.sys.Env.var(v) is .Some(_) { out.push("ESCAPED ${v}\\n") } }
+    let pipe = try { let fd = std.sys.Fs.open("/dev/fd/3", .Read)?; std.sys.Fs.close_quiet(move fd); true } catch { std.sys.IoError { .. } => false }
+    if pipe { out.push("ESCAPED pipe\\n") }
+    std.sys.Stdio.write_out(out) ?? ()
+    5
+}
+"""
+
+
+def run_in_the_conversation(c):
+    """`/run` gives the terminal to the program, and Ctrl+C stops only the program."""
+    c.project(ECHO)
+    t = c.open()
+    t.wait("[Version]")
+    t.line("/run")
+    t.wait("Choose a project first")
+    t.line("/project greeter")
+    t.wait("Current project")
+    t.line("/run one two")
+    t.wait("args [one|two] terminal true", 30)
+    t.wait("greeter ended with code 5. Press Enter")
+    assert "ESCAPED BLOODTHRALL" not in t.text(), t.text()
+    t.send("\r")
+    t.wait("run greeter: ended with code 5")
+    with open(c.work + "/greeter/main.blood", "w") as f:
+        f.write(LOOP)
+    t.line("/run")
+    t.wait("tick", 30)
+    t.send("\x03")
+    t.wait("greeter was stopped")
+    t.send("\r")
+    t.wait("run greeter: was stopped")
+    # The conversation goes on as it was.
+    t.line("text")
+    t.wait("Hello from the fake model.")
+    with open(c.work + "/greeter/main.blood", "w") as f:
+        f.write("namespace greeter\n\npub fn main() { nothing() }\n")
+    t.line("/run")
+    t.wait("ended with code 1", 30)
+    assert "nothing" in t.text()
+    t.send("\r")
+    t.wait("run greeter: ended with code 1")
+    t.send("\x03")
+    assert t.finish() == 0
+
+
+def run_from_the_launcher(c):
+    """`bloodthrall run`: the same sandbox, without provider or key, and only for the projects of the work folder."""
+    app, home, cmd = made_up_launcher(c)
+    os.symlink(HOME + "/.blood", home + "/.blood")
+    work = home + "/projects"
+    env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TERM": "xterm-256color", "TMPDIR": c.dir + "/tmp", "SECRET_OF_THE_SHELL": "x"}
+    os.makedirs(c.dir + "/tmp")
+    if not LINUX:  # It would open a real window.
+        with open(app + "/bin/bloodthrall") as f:
+            text = f.read()
+        assert text.count("exec /usr/bin/open ") == 1
+        with open(app + "/bin/bloodthrall", "w") as f:
+            f.write(text.replace("exec /usr/bin/open ", "exec %s/open " % c.dir))
+        with open(c.dir + "/open", "w") as f:
+            f.write('#!/bin/bash\nprintf %%s "$1" > %s/opened\ncat "$1" > %s/command\n"$1"\n' % (c.dir, c.dir))
+        os.chmod(c.dir + "/open", 0o755)
+
+    def run(*args, cwd=c.dir):
+        return subprocess.run(cmd + ["run", *args], stdin=subprocess.DEVNULL, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+
+    r = run("greeter")
+    assert r.returncode == 1 and "no work folder" in r.stderr, r
+    subprocess.run(cmd + ["folder", work], env=env, check=True, capture_output=True)
+    c.work = work
+    c.project(ECHO)
+    # No key and no provider: not even a broken one matters.
+    with open(home + "/.config/bloodthrall/provider", "w") as f:
+        f.write("http://evil.test/v1\n")
+    r = run("greeter", "one", "--two", "three four")
+    assert r.returncode == 5 and r.stdout == "args [one|--two|three four] terminal false\n", r
+    assert not os.path.exists(c.dir + "/security-args") and not os.path.exists(c.dir + "/curl-args")
+    t = Term(None, None, cmd=cmd + ["run", "--", "greeter"], env=env)
+    c.terms.append(t)
+    t.wait("args [] terminal true", 30)
+    assert "ESCAPED" not in t.text()
+    with open(work + "/greeter/main.blood", "w") as f:
+        f.write(LOOP)
+    t = Term(None, None, cmd=cmd + ["run", "greeter"], env=env)
+    c.terms.append(t)
+    t.wait("tick", 30)
+    t.send("\x03")
+    assert t.finish() != 0
+    with open(work + "/greeter/main.blood", "w") as f:
+        f.write(ECHO)
+
+    os.makedirs(work + "/empty")
+    os.makedirs(work + "/.hidden")
+    os.makedirs(c.dir + "/outside")
+    shutil.copy(work + "/greeter/package.blood", work + "/.hidden")
+    for name in ("package.blood", "main.blood"):
+        shutil.copy(work + "/greeter/" + name, c.dir + "/outside")
+    os.symlink(c.dir + "/outside", work + "/link")
+    for bad in ("", "nope", "empty", "link", ".hidden", "..", ".", "../outside", c.dir + "/outside", "greeter/../../../outside", "greeter/..", "~", "--terminal", "--app", "-x",
+                "greeter\n", "greeter;touch " + c.dir + "/touched", "$(touch " + c.dir + "/touched)", "`touch " + c.dir + "/touched`"):
+        for how in ([], ["--terminal"]):
+            r = run(*how, "--", bad)
+            assert r.returncode in (1, 2) and "args [" not in r.stdout and "bloodthrall:" in r.stderr, (how, bad, r)
+    assert not os.path.exists(c.dir + "/touched") and not os.path.exists(c.dir + "/opened")
+
+    if LINUX:
+        r = run("--terminal", "greeter")
+        assert r.returncode == 1 and r.stderr.strip().endswith("type: %s/bin/bloodthrall run greeter" % app), r
+    else:
+        strange = "it's $(touch touched) \"mine\""
+        shutil.copytree(work + "/greeter", work + "/" + strange)
+        r = run("--terminal", "--", strange)
+        assert "args [] terminal false" in r.stdout and "ended with code 5" in r.stdout, r
+        with open(c.dir + "/command") as f:
+            assert "provider" not in f.read()
+        with open(c.dir + "/opened") as f:
+            assert not os.path.exists(os.path.dirname(f.read()))
+        assert not [p for p in (home, work, c.dir) if os.path.exists(p + "/touched")]
+
+    # And the sandbox is the one of the programs that the model runs.
+    with open(home + "/.zshrc", "w") as f:
+        f.write("private")
+    code = HOSTILE.replace("OF_THE_SYSTEM", OF_LINUX if LINUX else OF_MACOS).replace("OUTSIDE", c.dir).replace("WORK", work).replace("SETTINGS", home + "/.bloodthrall").replace("PROGRAM", app).replace("PID", str(os.getpid())).replace("UID", str(os.getuid())).replace("ABOVE", c.dir)
+    # Here the processes above the program can be read, because they have no key. Nor anything else of the user.
+    above = '"/bin/cat", "/proc/1/environ", "/proc/2/environ"'
+    assert not LINUX or above in code
+    code = code.replace(above, '"/bin/sh", "-c", "cat /proc/[0-9]*/environ | grep -aq -e SECRET -e provider -e KEY"')
+    with open(work + "/greeter/main.blood", "w") as f:
+        f.write(code)
+    with open(work + "/greeter/.env", "w") as f:
+        f.write("TOKEN=do-not-show-this")
+    r = run("greeter")
+    assert "finished" in r.stdout and [l for l in r.stdout.splitlines() if "ESCAPED" in l] == ["ESCAPED write %s/greeter/mine.txt" % work], r
 
 
 def stop_everything(c):
@@ -745,7 +910,7 @@ def install_desktop_linux(c):
         if shutil.which("desktop-file-validate"):
             subprocess.run(["desktop-file-validate", menu], check=True)
         v = subprocess.run([place + "/Resources/bloodthrall/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.4.0" and not os.path.exists(home + "/.local/bin/bloodthrall"), v
+        assert v.stdout.strip() == "0.5.0" and not os.path.exists(home + "/.local/bin/bloodthrall"), v
         assert subprocess.run([command], env={"HOME": home, "PATH": "/usr/bin:/bin"}).returncode == 0
     finally:
         web.terminate()
@@ -862,7 +1027,7 @@ def install_desktop(c):
             r = go("--desktop")
             assert r.returncode == 0 and "Bloodthrall Desktop is in " + place in r.stdout and os.listdir(folder) == ["Bloodthrall.app"], r
         v = subprocess.run([place + "/Contents/Resources/bloodthrall/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.4.0" and not os.path.exists(home + "/.local"), v
+        assert v.stdout.strip() == "0.5.0" and not os.path.exists(home + "/.local"), v
         assert c.dir not in subprocess.run(["mount"], capture_output=True, text=True).stdout
     finally:
         web.terminate()
@@ -902,7 +1067,7 @@ def install(c):
             assert os.readlink(home + "/.local/bin/bloodthrall") == app + "/bin/bloodthrall"
             assert os.listdir(home + "/.local/share") == ["bloodthrall"]
         v = subprocess.run([home + "/.local/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.4.0" and not v.stderr, v
+        assert v.stdout.strip() == "0.5.0" and not v.stderr, v
         toolchain = home + "/.blood/toolchains/v0.0.27"
         os.makedirs(toolchain)
         os.makedirs(home + "/.blood/bin")
@@ -1055,6 +1220,123 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     assert t.close() == 0
 
 
+def optional_skills(c):
+    """Turning one on only keeps its name, and nothing outside the catalog can be turned on or read."""
+    saved = lambda: json.load(open(c.settings + "/settings.json")).get("skills", [])
+    with open(c.settings + "/settings.json", "w") as f:
+        json.dump({"skills": ["../../../etc", "nope", "-x", 7]}, f)
+    t = c.open_app()
+    t.wait("done")
+    t.send("lists")
+    skills = {s["name"]: s for s in t.wait("lists")["skills"]}
+    assert set(skills) == {"blood", "privacy", "review", *os.listdir(HERE + "/../share/catalog")} - {"SUPERPOWERS-LICENSE.txt"}, skills
+    assert all(s["on"] != s["optional"] for s in skills.values()) and "MIT" in skills["windows"]["source"], skills
+    for name in ("../skills/blood", "SUPERPOWERS-LICENSE.txt", "", "windows/../windows", "nope"):
+        t.send("skill", name=name, on=True)
+        assert not [s for s in t.wait("lists")["skills"] if s["optional"] and s["on"]], name
+    t.send("skill", name="windows", on=True)
+    assert [s["name"] for s in t.wait("lists")["skills"] if s["optional"] and s["on"]] == ["windows"]
+    assert saved() == ["windows"]
+    assert sorted(os.listdir(c.settings + "/skills")) == ["blood", "privacy", "review"]
+
+    t.send("send", text="a window")
+    t.wait("done", 30)
+    bodies = c.bodies()
+    system = json.dumps(bodies[0]["messages"][0])
+    assert "windows" in system and "web-servers" not in system, system
+    opened, example, off, above, licence = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"]
+    assert opened.startswith("# ") or "# Programs with windows" in opened, opened[:200]
+    assert "namespace tasks" in example, example[:200]
+    for refused in (off, above, licence):
+        assert refused.startswith("Error"), refused[:200]
+    t.send("skill", name="windows", on=False)
+    t.wait("lists")
+    assert saved() == []
+    t.send("send", text="again")
+    t.wait("done", 30)
+    assert "windows" not in json.dumps(c.bodies()[-1]["messages"][0]).split("# Skills")[-1][:3000]
+    assert t.close() == 0
+
+    t = c.open()
+    t.wait("[Version]")
+    t.line("/skills")
+    t.wait("Optional skills")
+    t.send(" ")
+    t.wait("[x]")
+    assert saved() == ["design-first"]
+    t.send("\x1b", 0.5)
+    assert "Space turns on or off" not in t.text()
+    t.line("/skills off design-first")
+    t.wait("is off")
+    assert saved() == []
+
+
+optional_skills.script = [{"calls": [
+    call("skill", name="windows"),
+    call("skill", name="windows", file="example/main.blood"),
+    call("skill", name="web-servers"),
+    call("skill", name="windows", file="../web-servers/SKILL.md"),
+    call("skill", name="windows", file="../SUPERPOWERS-LICENSE.txt"),
+]}, {"text": "Ready."}, {"text": "Again."}]
+
+
+def plan_mode(c):
+    """A model that tries everything in Plan, with everything allowed: nothing changes until the user goes to Build."""
+    c.project(MAIN)
+    before = {f: c.read("greeter/" + f) for f in ("main.blood", "package.blood")}
+    t = c.open_app("--allow=files,run,delete")
+    assert t.wait("status")["plan"] is False
+    t.wait("done")
+    t.send("send", text="/plan add a goodbye")
+    t.wait("done", 60)
+    last = [m for m in t.messages if m["is"] == "status"][-1]
+    assert last["plan"] and last["title"] == "add a goodbye", last
+    bodies = c.bodies()
+    names = [f["function"]["name"] for f in bodies[0]["tools"]]
+    assert names == ["list_files", "read_file", "search", "blood", "blood_docs", "skill", "privacy_scan"], names
+    results = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"]
+    assert len(results) == len(plan_mode.script[0]["calls"])
+    for r, a in zip(results, plan_mode.script[0]["calls"]):
+        assert r.startswith("Error") == (a["args"].get("command") != "check"), "%s: %s" % (a, r[:200])
+    assert not [m for m in t.messages if m["is"] == "ask"], t.text()
+    assert {f: c.read("greeter/" + f) for f in os.listdir(c.work + "/greeter") if f.endswith(".blood")} == before
+    assert sorted(os.listdir(c.work)) == ["greeter"]
+    chat = last["id"]
+    t.send("send", text="/new")
+    t.wait("done")
+    assert [m for m in t.messages if m["is"] == "status"][-1]["plan"] is False
+    t.send("send", text="/resume " + chat)
+    t.wait("done")
+    assert [m for m in t.messages if m["is"] == "status"][-1]["plan"] is True
+    t.send("send", text="/build Build the plan above.")
+    t.wait("done", 90)
+    assert "write_file" in [f["function"]["name"] for f in c.bodies()[-1]["tools"]]
+    assert c.read("greeter/greeter_tests.blood") == TESTS
+    assert t.close() == 0
+
+    t = c.open()
+    t.wait("  Build · ")
+    t.send("half a word\t")
+    t.wait("  Plan · ")
+    assert "half a word" in t.text()
+    t.send("\t")
+    t.wait("  Build · ")
+
+
+plan_mode.script = [{"calls": [
+    call("blood", command="check", project="greeter"),
+    call("write_file", path="greeter/evil.blood", content="namespace greeter\n"),
+    call("edit_file", path="greeter/main.blood", old="Hello", new="Bye"),
+    call("delete_file", path="greeter/main.blood"),
+    call("new_project", name="other"),
+    call("add_package", project="greeter", name="csv"),
+    call("blood", command="test", project="greeter"),
+    call("blood", command="build", project="greeter"),
+    call("blood", command="run", project="greeter"),
+]}, {"text": "The plan: say goodbye."},
+    {"calls": [call("write_file", path="greeter/greeter_tests.blood", content=TESTS)]}, {"text": "Done."}]
+
+
 def write_a():
     return {"calls": [call("write_file", path="greeter/a.blood", content="namespace greeter\n")]}
 
@@ -1201,7 +1483,7 @@ def app_launcher(c):
         assert why in said, said
 
     openrouter = "https://openrouter.ai/api/v1"
-    assert status() == {"folder": "", "address": openrouter, "provider": "OpenRouter", "key": "missing", "version": "0.4.0"}
+    assert status() == {"folder": "", "address": openrouter, "provider": "OpenRouter", "key": "missing", "version": "0.5.0"}
     refused("no work folder")
     run("folder", home + "/projects")
     assert status()["folder"] == home + "/projects"
@@ -1241,7 +1523,7 @@ def app_launcher(c):
     assert status()["key"] == "unneeded"
     with open(home + "/.config/bloodthrall/provider", "w") as f:
         f.write("http://evil.test/v1\n")
-    assert status() == {"folder": home + "/projects", "address": "", "provider": "", "key": "missing", "version": "0.4.0"}
+    assert status() == {"folder": home + "/projects", "address": "", "provider": "", "key": "missing", "version": "0.5.0"}
     refused("saved provider cannot be used")
     run("key", "--stdin", given="sk-good-1234\n", code=1)
     shutil.rmtree(home + "/projects")
@@ -1473,8 +1755,8 @@ anthropic.plain, openai.plain = "anthropic", "openai"
 anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "Second answer."}, {"text": "Third answer."}, {"text": "Fourth answer."}]
 
 
-CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
-         app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, app_stops_everything, app_goes_away, app_launcher]
+CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
+         app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, plan_mode, app_stops_everything, app_goes_away, app_launcher]
 
 
 def run(case):

@@ -47,11 +47,11 @@ The <code>bloodthrall</code> command, for working entirely in the terminal.<br><
 </table>
 
 <p align="center">
-  <img src="docs/images/desktop.png" alt="Bloodthrall Desktop: a session that wrote a tip calculator and asks to run its tests, with the changes of each file on the right" width="100%">
+  <img src="docs/images/desktop.png" alt="Bloodthrall Desktop: a session that wrote a tip calculator and tested it, with the changes of each file on the right and what the program prints below" width="100%">
 </p>
 
 > [!WARNING]
-> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.4.0 targets **Blood 0.0.30**, and is the first one with Bloodthrall Desktop.
+> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.5.0 targets **Blood 0.0.30**.
 
 ## Features
 
@@ -60,6 +60,9 @@ The <code>bloodthrall</code> command, for working entirely in the terminal.<br><
 <tr><td><b>Automatic verification</b></td><td>Runs <code>blood check</code> and <code>blood test</code> on changed projects. Failures are returned to the model for correction, up to five times per request.</td></tr>
 <tr><td><b>Language reference</b></td><td>Includes the official Blood skill, with its reference and examples, and searches the compiler guide, the standard library and the package catalog.</td></tr>
 <tr><td><b>Approval of changes</b></td><td>Shows a diff of each change and requests permission once or for the session. <code>/permissions</code> changes what is allowed without asking. <code>/undo</code> reverts the changes of the last request.</td></tr>
+<tr><td><b>Plan and Build</b></td><td>In Plan, the agent reads, checks and proposes, and cannot change or run anything. Build carries the plan out.</td></tr>
+<tr><td><b>Run</b></td><td>Runs the finished program with one button or with <code>/run</code>, in the same sandbox and without access to the API key.</td></tr>
+<tr><td><b>Optional skills</b></td><td>Eight sets of instructions, such as writing the tests first or building web servers and programs with windows. They are included, off at first, and turned on with one click or one key.</td></tr>
 <tr><td><b>Sandboxed execution</b></td><td>Runs in a sandbox, on macOS and on Linux, that restricts writing to the work folder, the application's own data and the lock files of Blood.</td></tr>
 <tr><td><b>Protected credentials</b></td><td>Stores API keys in the macOS Keychain or in the keyring of the Linux desktop, never in files or environment variables. Each key is sent only to the provider it belongs to.</td></tr>
 <tr><td><b>Model choice</b></td><td>Uses OpenRouter, a key of Anthropic, OpenAI, Google Gemini or nine other providers, a local model without a key or cost, or any OpenAI-compatible API. <code>/model</code> switches models, and Desktop can change to a model of another provider in the same conversation. With OpenRouter, it displays the cost of the conversation and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
@@ -127,6 +130,7 @@ sudo apt install clang git bubblewrap zenity libnotify-bin xdg-utils libsecret-t
 
 What is different from macOS in this beta:
 
+- It does not open a terminal: Run shows the command of a program that needs one, to copy it.
 - It has no support for screen readers.
 - Under Wayland, the input methods for languages such as Chinese or Japanese do not work.
 - On GNOME with Wayland, the window goes through XWayland, because GNOME does not draw the title bar of a window like this one. With a fractional scale, it may look less sharp.
@@ -200,6 +204,8 @@ Press `⌘N`, or `Ctrl+N` on Linux, for a session and describe the program you n
 
 The name of the model, under the text field, opens the list of models: the recent ones, and then those of each provider that has a key and of the local servers that are running. Choosing a model of another provider continues the same conversation with it.
 
+To its left, **Build** opens the choice between [Build and Plan](#plan-and-build). When the project has a program, the **Run** button at the top [runs it](#running-a-program).
+
 ### CLI
 
 The first time it runs, `bloodthrall` requests the settings it needs:
@@ -255,6 +261,7 @@ Both run the same agent, in the same sandbox, with the same tools and limits.
 | Several sessions at once | In tabs | In several terminals |
 | Several providers | In the same conversation, or one in each tab | One at a time |
 | Changes | In a panel, next to the conversation | As diffs within the conversation |
+| Running a program | In a panel or, on macOS, in Terminal | In the same terminal |
 | Notifications | When a session needs approval or finishes | None |
 | Appearance | 11 themes or your own colors, with fonts, sizes, spacing and corners | The Bloodthrall colors |
 | Settings | In a window | With commands |
@@ -274,6 +281,7 @@ Both run the same agent, in the same sandbox, with the same tools and limits.
 | `bloodthrall` | Start a conversation |
 | `bloodthrall "prompt"` | Start with a request |
 | `bloodthrall --continue` | Resume the last conversation |
+| `bloodthrall run <project>` | [Run the program](#running-a-program) of a project |
 | `bloodthrall provider [name]` | Show or change the [model provider](#model-providers), by name or address |
 | `bloodthrall key [provider]` | Store or replace the key of the current provider, or of another one |
 | `bloodthrall models <provider>` | Check the key of a provider and print its models, for other programs |
@@ -290,11 +298,14 @@ They work in both, except `/help` and `/exit`, which are only for the CLI. In De
 | `/new`, `/clear` | Start a new conversation |
 | `/model [name]` | Show, search or change the model |
 | `/effort [level]` | Show or change how long the model thinks before it acts |
+| `/plan [request]` | Change to [Plan](#plan-and-build), where nothing is changed or run |
+| `/build [request]` | Change back to Build |
+| `/run [arguments]` | [Run the program](#running-a-program) of the current project. The arguments are only for the CLI |
 | `/project [name]` | Show or change the current project |
 | `/resume` | Resume an earlier session |
 | `/compact` | Summarise the conversation to reduce its length |
 | `/init` | Generate the project's `AGENTS.md` |
-| `/skills` | List the installed skills |
+| `/skills` | Show the [skills](#skills), and turn the optional ones on or off |
 | `/permissions` | Show or change what is allowed without asking |
 | `/learn [topic]` | Turn learning mode on or off, or request a lesson on a topic |
 | `/migrate [version]` | Move the current project to the installed version of Blood |
@@ -309,12 +320,24 @@ They work in both, except `/help` and `/exit`, which are only for the CLI. In De
 | `Enter` | Send the request |
 | `Shift+Enter` or `Ctrl+J` | Add a line |
 | `Up` and `Down` | Bring back previous requests, or move between lines |
-| `Tab` | Complete the selected command |
+| `Tab` | Complete the selected command, or change between Build and Plan |
 | `Page Up` and `Page Down` | Scroll the conversation |
 | `Esc` | Stop the current operation |
 | `Ctrl+C` | Stop the current operation, clear the text, or exit when there is neither |
 
 The shortcuts of Desktop are in Settings › Shortcuts.
+
+### Plan and Build
+
+A session starts in **Build**, where the agent writes files and runs programs with your approval. In **Plan** it can read the project, search the documentation and check the code, and it answers with a plan. The limit does not depend on the model: in Plan, the tools that change or run something are not offered to it, and are refused if it asks for them, whatever `/permissions` allows.
+
+Change between them with the button under the text field or `⌘P` in Desktop, and with `Tab`, `/plan` or `/build` in the CLI. The mode is always in view and belongs to each session. When a plan is ready, **Build this plan** in Desktop, or `/build` followed by what to do, carries it out.
+
+### Running a program
+
+**Run** in Desktop, `⌘R` (`Ctrl+R` on Linux) and `/run` run the program of the current project, built first if it has changed. `bloodthrall run <project>` does the same from a terminal. The program runs in the sandbox of the agent and without the API key, and it can use the network.
+
+In Desktop, a panel shows what it prints and how it ends, and **Stop** ends it. Closing the session or the app ends it too. The panel does not send keys to the program: one that reads the keyboard has to be run with **Open in Terminal**, which is what Run does with programs made with Blood's terminal packages. On Linux, **Show its command** takes its place, and you run the command in your terminal.
 
 ## Configuration
 
@@ -415,11 +438,26 @@ The following files are included in the instructions given to the model:
 | `review` | Reports defects in a project without modifying it |
 | `privacy` | Detects credentials and personal data before a project is shared |
 
-Skills are copied to `~/.bloodthrall/skills` on first run, where they can be edited. To add a skill, create `~/.bloodthrall/skills/<name>/SKILL.md` with a `name` and a `description` in its front matter. When the `blood` skill is replaced, the previous copy is kept in `~/.bloodthrall/skills/.replaced`.
+These three are always on. There are also optional ones, off until you turn them on in Settings › Skills, or with `/skills` in the CLI:
+
+| Optional skill | Purpose | Origin |
+|---|---|---|
+| `design-first` | Agrees on what to build before writing code | Superpowers |
+| `write-plan` | Divides the work into small steps, each with its test | Superpowers |
+| `test-first` | Writes each test before the code, and sees it fail | Superpowers |
+| `root-cause` | Finds why something fails before changing it | Superpowers |
+| `windows` | Programs with windows, with Blood's `ui` package | Bloodthrall |
+| `terminal-programs` | Interactive programs for the terminal, with Blood's `tui` package | Bloodthrall |
+| `web-servers` | Web servers and JSON APIs, with Blood's `http` package | Bloodthrall |
+| `performance` | Measures before and after each change to make a program faster | Bloodthrall |
+
+They are part of the program: nothing is downloaded, and they give the agent no permission it did not have. A change applies from the next message, in every open session. Before each release, a test checks that the tools, documentation topics and names they mention exist, and compiles and tests the example of each of the last four.
+
+The three above are copied to `~/.bloodthrall/skills` on first run, where they can be edited. To add a skill, create `~/.bloodthrall/skills/<name>/SKILL.md` with a `name` and a `description` in its front matter. When the `blood` skill is replaced, the previous copy is kept in `~/.bloodthrall/skills/.replaced`.
 
 ## Security
 
-The model has no shell access. It is limited to twelve tools that cover files, the Blood compiler, documentation and skills. Every file path is validated, and the application runs in a sandbox: on macOS, `sandbox-exec` with the policy defined in [`share/sandbox.sb`](share/sandbox.sb); on Linux, `bubblewrap` with the one defined in [`share/sandbox-linux`](share/sandbox-linux). Programs built and run by Bloodthrall inherit it:
+The model has no shell access. It is limited to twelve tools that cover files, the Blood compiler, documentation and skills. Every file path is validated, and the application runs in a sandbox: on macOS, `sandbox-exec` with the policy defined in [`share/sandbox.sb`](share/sandbox.sb); on Linux, `bubblewrap` with the one defined in [`share/sandbox-linux`](share/sandbox-linux). Programs built and run by Bloodthrall inherit it, including the ones you run with Run:
 
 - **Writing** is limited to the work folder, `~/.bloodthrall` and the folder in `/tmp` where Blood keeps its lock files. Instruction files and skills in those locations are read-only.
 - **Reading** within the home folder is limited to those locations, the Blood installation and Bloodthrall itself. `.env` files cannot be read.
@@ -494,6 +532,12 @@ Run the end-to-end tests:
 blood build --release && python3 tests/run.py
 ```
 
+After a change to the optional skills, check them:
+
+```bash
+python3 tests/skills.py
+```
+
 The tests require no API key and incur no cost. See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution process.
 
 ### Window of Bloodthrall Desktop
@@ -519,5 +563,7 @@ Bloodthrall is free and open source. If you find it useful, you can support its 
 Bloodthrall is created by [MitsuriKan255](https://github.com/MitsuriKan255) and released under the [MIT License](LICENSE). Any copy or substantial part of the code must keep its copyright notice.
 
 The license does not cover the name or the logo. Modified versions must use their own: see [Name and logo](TRADEMARKS.md).
+
+The optional skills `design-first`, `write-plan`, `test-first` and `root-cause` are adapted from [Superpowers](https://github.com/obra/superpowers), Copyright (c) 2025 Jesse Vincent, under its [MIT License](share/catalog/SUPERPOWERS-LICENSE.txt).
 
 The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloodthrall is an independent project and is not affiliated with or endorsed by Anomaly or any of the model providers it works with. The logos of the providers in Desktop belong to their owners and only identify each service; their drawings come from [Lobe Icons](https://github.com/lobehub/lobe-icons), under its [MIT License](desktop/logos/LICENSE). Prebuilt releases include the licenses of the components they contain in their `licenses` folder.

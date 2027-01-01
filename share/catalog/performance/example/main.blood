@@ -1,0 +1,61 @@
+/// Counts words in two ways and measures both on the same text, one after the other.
+namespace words
+
+/// Looks through everything it has for every word: fine for ten words, not for ten thousand.
+pub fn count_by_search(text: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for word in text.split(" ") {
+        if word.len() == 0 { continue }
+        match out.find_index({ p => p.0 == word }) {
+            .Some(i) => out[i].1 += 1,
+            .None => out.push((word.clone(), 1)),
+        }
+    }
+    out
+}
+
+/// A map finds each word at once, and keeps them in the order in which they appeared.
+pub fn count(text: str) -> Map<str, u64> {
+    let out = Map.new<str, u64>()
+    for word in text.split(" ") {
+        if word.len() == 0 { continue }
+        let n = out.get_cloned(word) ?? 0
+        out.insert(word.clone(), n + 1)
+    }
+    out
+}
+
+/// The same text every time, with `many` different words.
+fn sample(many: u64, words: u64) -> str {
+    let out = ""
+    for i in 0..words { out.push("w${i * 7919 % many} ") }
+    out
+}
+
+/// The best of `times`, in millionths of a second: the others were disturbed by something else.
+fn best(times: u64, run: || -> u64) -> u64 {
+    let least = std.u64.MAX
+    for _ in 0..times {
+        let start = std.perf.now_ns()
+        // Without this the compiler could see that nobody reads the result, and skip the work.
+        let _ = run().black_box()
+        least = std.num.min<u64>(least, std.perf.now_ns() - start)
+    }
+    least / 1000
+}
+
+pub fn main() fails { std.sys.IoError } {
+    let text = sample(2000, 20000)
+    let before = best(5) { count_by_search(text).len() }
+    let after = best(5) { count(text).len() }
+    provide { std.sys.Host } { std.sys.Stdio.write_out("search: $before us\nmap:    $after us\n")? }
+}
+
+test "both ways count the same" {
+    let text = sample(50, 1000)
+    let map = count(text)
+    let list = count_by_search(text)
+    assert list.len() == 50 && map.len() == 50
+    for (word, n) in list { assert map.get_cloned(word) == .Some(n) }
+    assert count("").len() == 0 && count("  a  a ").get_cloned("a") == .Some(2)
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A stand-in for `bin/bloodthrall --app`: speaks the same lines without a model, to test the window."""
-import json, os, subprocess, sys, time
+import glob, json, os, subprocess, sys, time
 
 HOME = os.environ.get("FAKE_HOME", "/tmp/bloodthrall-fake")
 CHOICE = HOME + "/status.json"
@@ -38,8 +38,14 @@ def key_of(s, id):
 if args[:1] == ["status"]:
     s = saved()
     now = next((k for k in KNOWN if k[0] == s["use"]), [s["use"], s["use"].split("/")[2] if "/" in s["use"] else s["use"], "", "", s["use"]])
-    print("folder %s\naddress %s\nprovider %s\nkey %s\nkeys %s\nversion 0.4.0" % (s["folder"], now[4], now[1], key_of(s, now[0]), now[3]))
+    print("folder %s\naddress %s\nprovider %s\nkey %s\nkeys %s\nversion 0.5.0" % (s["folder"], now[4], now[1], key_of(s, now[0]), now[3]))
     print("\n".join("known " + "|".join(k[:4] + [key_of(s, k[0])]) for k in KNOWN))
+    sys.exit()
+if args[:1] == ["run"]:
+    for line in ["Building tips", "", "Bill      $48.50", "Tip       $7.28   (15 %)", "Total     $55.78", "", "3 people: $18.60, $18.59, $18.59"]:
+        print(line, flush=True)
+        time.sleep(0.05)
+    time.sleep(float(os.environ.get("FAKE_RUN", "0")))
     sys.exit()
 if args[:1] == ["folder"]:
     s = saved(); s["folder"] = args[1]; keep(s); print(args[1]); sys.exit()
@@ -73,11 +79,19 @@ if args[:1] == ["models"]:
         print(json.dumps({"is": "models", "models": MODELS.get(args[1], []), "error": "" if args[1] in MODELS else "It does not answer."}))
     sys.exit()
 
-state = {"id": "20270101-101500-1", "title": "", "model": MODELS[args[args.index("--provider") + 1]][0]["id"] if "--provider" in args else MODELS["openrouter"][0]["id"], "effort": "", "project": "", "cost": 0.0, "priced": True, "learn": False, "blood": "0.0.30", "tokens": 0, "edits_ok": False, "runs_ok": False, "deletes_ok": False}
+state = {"id": "20270101-101500-1", "title": "", "model": MODELS[args[args.index("--provider") + 1]][0]["id"] if "--provider" in args else MODELS["openrouter"][0]["id"], "effort": "", "project": "", "cost": 0.0, "priced": True, "learn": False, "plan": False, "run": "", "blood": "0.0.30", "tokens": 0, "edits_ok": False, "runs_ok": False, "deletes_ok": False}
 for name, field in (("files", "edits_ok"), ("run", "runs_ok"), ("delete", "deletes_ok")):
     state[field] = any(a.startswith("--allow=") and name in a[8:].split(",") for a in args)
 asked = 0
 SESSIONS = [("20270101-101500-1", "Tip calculator with tests", "tips"), ("20261230-180000-2", "Round to the nearest cent", "tips"), ("20261229-120000-3", "Tables in the parser", "markdown"), ("20261229-090000-4", "Explain the tokenizer", "markdown"), ("20261228-090000-5", "Migrate to Blood 0.0.30", "orbit"), ("20261227-090000-6", "What is a namespace", "")]
+
+
+SKILLS = [{"name": n, "about": a, "optional": False, "on": True, "source": ""} for n, a in (("blood", "Official Blood language skill"), ("privacy", "Finds keys and personal data before a project is shared"), ("review", "Reports defects in a project without changing it"))]
+for path in sorted(glob.glob(os.path.dirname(os.path.realpath(__file__)) + "/../../share/catalog/*/SKILL.md")):
+    with open(path) as f:
+        head = dict(line.rstrip("\n").split(": ", 1) for line in f.read().split("---")[1].strip().splitlines())
+    SKILLS.append({"name": head["name"], "about": head["description"].split(". ")[0], "optional": True, "on": False, "source": head["source"] + " · " + head["license"]})
+skills_on = {"windows"}
 
 
 def status():
@@ -101,7 +115,10 @@ def ask(title, detail="", session=True):
 def other(m):
     if m["do"] == "lists":
         out(is_="lists", folder=saved()["folder"], sessions=[{"id": a, "title": b, "project": c} for a, b, c in SESSIONS], projects=["tips", "markdown", "orbit"],
-            skills=[{"name": "blood", "about": "Official Blood language skill"}, {"name": "privacy", "about": "Finds keys and personal data before a project is shared"}, {"name": "review", "about": "Reports defects in a project without changing it"}])
+            skills=[dict(k, on=k["on"] or k["name"] in skills_on) for k in SKILLS])
+    elif m["do"] == "skill":
+        (skills_on.add if m["on"] else skills_on.discard)(m["name"])
+        other({"do": "lists"})
 
 
 def say(text):
@@ -114,8 +131,11 @@ DIFF = "tips/main.blood\n /// The tip in cents, rounded.\n pub fn tip(bill: u64,
 
 
 def work(text):
-    state["title"], state["project"] = state["title"] or text[:60], "tips"
+    state["title"], state["project"], state["run"] = state["title"] or text[:60], "tips", "panel"
     status()
+    if state["plan"]:
+        say("## Plan\n1. `tips/main.blood`: keep every amount in **whole cents**, so that nothing is lost\n2. `split`, that shares what is left over, one cent each\n3. Tests first: 0 people, one person, and $10.00 between 3\n4. Check and test\n\nNothing else in the project uses these functions.")
+        return
     say("I'll write the arithmetic in **whole cents**, so no amount is ever lost, and round to the nearest one.\n\n1. The package\n2. `tip`, with its tests\n")
     out(is_="add", kind="step", text="created project tips")
     out(is_="add", kind="step", text="changed tips/main.blood (+10 -7)")
@@ -154,7 +174,7 @@ for line in sys.stdin:
     text = m["text"]
     if text.startswith("/resume "):
         one = [s for s in SESSIONS if s[0] == text[8:]][0]
-        state.update(id=one[0], title=one[1], project=one[2])
+        state.update(id=one[0], title=one[1], project=one[2], run="panel" if one[2] else "", plan=False)
         out(is_="replace", entries=[{"kind": "user", "text": one[1]}, {"kind": "reply", "text": "This is how that conversation ended."}])
     elif text.startswith("/model "):
         if ask("Use %s?" % text[7:], "$0.22 in, $0.95 out per million tokens. Context: 262k tokens.", False) == "yes":
@@ -171,6 +191,12 @@ for line in sys.stdin:
         out(is_="add", kind="note", text="Done: " + text)
     elif text.startswith("/undo"):
         out(is_="add", kind="note", text="Restored: tips/main.blood")
+    elif text in ("/plan", "/build"):
+        state["plan"] = text == "/plan"
+        out(is_="add", kind="note", text="Plan mode." if state["plan"] else "Build mode.")
+    elif text.startswith("/build "):
+        state["plan"] = False
+        work(text[7:])
     elif text.startswith("/"):
         out(is_="add", kind="note", text="Done: " + text)
     else:

@@ -1,0 +1,82 @@
+/// A small web server that keeps notes in memory and answers in JSON.
+namespace notes
+
+@derive(std.Json, Eq, Show)
+struct Note { id: u64, text: str }
+
+@derive(std.Json)
+struct Draft { text: str }
+
+/// Why a note is not accepted, and the status that says it.
+@derive(Copy)
+enum Refused { Empty, TooLong }
+
+impl http.Status for Refused {
+    fn status(e: Refused) -> u16 { match e { .Empty => 422, .TooLong => 413 } }
+}
+
+@derive(http.Api)
+service Notes {
+    @http.get(path: "/notes")
+    fn list() -> Vec<Note>
+
+    @http.get(path: "/notes/{id}")
+    fn get(id: u64) -> Note fails { std.NotFound }
+
+    @http.post(path: "/notes", status: 201)
+    @http.body(draft)
+    fn add(draft: Draft) -> Note fails { Refused }
+}
+
+const TEXT_MAX: u64 = 2000
+
+layer Notes.Memory: Notes {
+    let notes: std.sync.Shared<std.sync.Mutex<Vec<Note>>> = std.sync.Shared.new_mutex<Vec<Note>>([])
+
+    fn list() -> Vec<Note> { notes.with_mutex { ns => ns.clone() } }
+
+    fn get(id: u64) -> Note fails { std.NotFound } {
+        let found = notes.with_mutex { ns => ns.find({ n => n.id == id }) }
+        found ?? fail std.NotFound {}
+    }
+
+    fn add(draft: Draft) -> Note fails { Refused } {
+        // What arrives from outside is checked here, before it is kept.
+        let text = draft.text.trim()
+        if text.len() == 0 { fail Refused.Empty }
+        if text.len() > TEXT_MAX { fail Refused.TooLong }
+        notes.with_mutex { mut ns =>
+            let made = Note { id: ns.len() + 1, text: text.clone() }
+            ns.push(made.clone())
+            made
+        }
+    }
+}
+
+const PORT: u16 = 8080
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Notes.Memory, Notes.Http.App } {
+        std.sys.Stdio.write_out("Listening on http://127.0.0.1:${PORT}/notes\n")?
+        // Only this computer can reach it: that is what `serve` does unless it is told otherwise.
+        http.serve(PORT)?
+    }
+}
+
+test "a note is added, listed and found, without opening a port" {
+    provide { Notes.Memory, Notes.Http.App } {
+        let made = http.call(.Post, "/notes", "content-type: application/json\r\n", "{\"text\":\" milk \"}")
+        assert made.status == 201
+        assert http.call(.Get, "/notes").status == 200
+        assert http.call(.Get, "/notes/1").status == 200
+        assert http.call(.Get, "/notes/2").status == 404
+    }
+}
+
+test "bad requests are refused and nothing is kept" {
+    provide { Notes.Memory, Notes.Http.App } {
+        assert http.call(.Post, "/notes", "content-type: application/json\r\n", "{\"text\":\"  \"}").status == 422
+        assert http.call(.Post, "/notes", "content-type: application/json\r\n", "{\"text\":").status == 422
+        assert Notes.list().len() == 0
+    }
+}

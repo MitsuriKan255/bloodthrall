@@ -34,7 +34,7 @@ test "each message is one line of clean JSON" {
     assert field(all[2], "kind") == "diff" && field(all[2], "text").contains("<U+202E>")
     assert field(all[3], "title").contains("<U+202E>") && all[3].contains("\"id\":7,") && all[3].contains("\"session\":true")
     assert all[4].contains("\"entries\":[{\"kind\":\"user\"") && all[4].contains("{\"kind\":\"reply\",\"text\":\"ok\"}")
-    assert all[5].contains("\"cost\":0.5") && all[5].contains("\"priced\":true") && all[5].contains("\"edits_ok\":true,\"runs_ok\":false")
+    assert all[5].contains("\"cost\":0.5") && all[5].contains("\"priced\":true") && all[5].contains("\"edits_ok\":true,\"runs_ok\":false") && all[5].contains("\"plan\":false")
     assert !field(all[5], "title").contains("\n")
     assert all[6] == "{\"is\":\"done\"}"
     let models = models_line([ModelInfo { id: "a/b", name: NASTY, input: 0.1, output: 2.0, context: 5 }], "")
@@ -48,10 +48,11 @@ test "lines of the window, good and bad" {
     assert parsed("{\"do\":\"answer\",\"id\":3,\"answer\":\"always\"}") == .Some(.Answer { id: 3, answer: .Always })
     assert parsed("{\"do\":\"stop\"}\r") == .Some(.Stop)
     assert parsed("{\"do\":\"lists\"}") == .Some(.Lists)
+    assert parsed("{\"do\":\"skill\",\"name\":\"windows\",\"on\":true}") == .Some(.Skill { name: "windows", on: true })
     for bad in [
         "", "stop", "[]", "{", "{\"do\":\"stop\"} more", "{\"do\":\"run\"}", "{\"do\":1}", "{\"do\":\"send\"}", "{\"do\":\"send\",\"text\":5}",
         "{\"do\":\"answer\",\"answer\":\"yes\"}", "{\"do\":\"answer\",\"id\":\"3\",\"answer\":\"yes\"}", "{\"do\":\"answer\",\"id\":-3,\"answer\":\"yes\"}",
-        "{\"do\":\"answer\",\"id\":3,\"answer\":\"YES\"}", "{\"do\":\"answer\",\"id\":3}", "[".repeat(100000),
+        "{\"do\":\"answer\",\"id\":3,\"answer\":\"YES\"}", "{\"do\":\"answer\",\"id\":3}", "{\"do\":\"skill\",\"on\":true}", "{\"do\":\"skill\",\"name\":\"x\",\"on\":1}", "[".repeat(100000),
     ] {
         assert parsed(bad) is .None
     }

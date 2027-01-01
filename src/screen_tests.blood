@@ -1,6 +1,7 @@
 namespace bloodthrall
 
-priv fn app() -> App { App.new([("review", "look for mistakes"), ("two words", "not a command"), ("help", "taken")]) }
+priv fn skill_of(name: str, about: str, optional: bool = false, on: bool = true) -> Skill { Skill { name: name.clone(), about: about.clone(), folder: "", optional, on, source: "Ours · MIT" } }
+priv fn app() -> App { App.new([skill_of("review", "look for mistakes"), skill_of("two words", "not a command"), skill_of("help", "taken")]) }
 
 priv fn paint(mut t: tui.TestApp<Msg>, mut a: App) { let _ = t.draw { mut v => draw(mut a, mut v) } }
 
@@ -68,7 +69,7 @@ test "80x24 shows the whole start screen" {
     assert t.row(0).starts_with("   ${BLOOD_TOP}") && t.row(6).starts_with("   ${THRALL_TOP}")
     // The last row of letters, which the blood comes out over.
     assert t.row(10).starts_with("      ██║   ██║  ██║██║  ██║██║  ██║███████╗███████╗") && t.row(11).contains("═")
-    assert t.contains("[Version] 0.4.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
+    assert t.contains("[Version] 0.5.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
     assert t.contains("[Project] none yet") && t.contains("[Keys]    Enter sends · Esc stops · Ctrl+C exits")
     assert t.row(21).contains("❯ describe what to build in Blood…")
     assert t.row(23).contains("deepseek/deepseek-v4.1-flash-1214") && t.row(23).trim_end().ends_with("$$0.0000 · /help")
@@ -95,7 +96,7 @@ test "the title follows the window: in a line, stacked or as text" {
         paint(mut t, mut a)
         assert title(t) == want
         assert t.contains("[Version]") && t.contains("[Keys]") && t.contains("❯ describe what")
-        assert row_with(t, "· /help") is .Some(_)
+        assert row_with(t, "  Build · ") is .Some(_) && row_with(t, if w > 50 { "· /help" } else { "$$0.0000" }) is .Some(_)
     }
 }
 
@@ -252,11 +253,11 @@ test "the menu filters, moves, completes and runs" {
     a.ms = 60000
     write(mut a, "/")
     let t = look(mut a, 80, 24)
-    assert t.contains("❯ /help") && t.contains("/init") && !t.contains("/skills") && t.contains("1/16")
+    assert t.contains("❯ /help") && t.contains("/project") && !t.contains("/skills") && t.contains("1/19")
     assert t.row(0).contains(BLOOD_TOP) && row_with(t, "❯ /") is .Some(_)
-    for _ in 0..9 { let _ = press_key(mut a, terminal.KEY_DOWN) }
+    for _ in 0..12 { let _ = press_key(mut a, terminal.KEY_DOWN) }
     assert look(mut a, 80, 24).contains("❯ /permissions")
-    for _ in 0..10 { let _ = press_key(mut a, terminal.KEY_UP) }
+    for _ in 0..13 { let _ = press_key(mut a, terminal.KEY_UP) }
     assert look(mut a, 80, 24).contains("❯ /review")
     write(mut a, "mo")
     assert look(mut a, 80, 24).contains("❯ /model")
@@ -270,6 +271,34 @@ test "the menu filters, moves, completes and runs" {
     write(mut a, "/mo")
     let _ = press_key(mut a, terminal.KEY_ESCAPE)
     assert !look(mut a, 80, 24).contains("change the model")
+}
+
+test "Tab changes the mode, which is always in sight, and keeps what is written" {
+    let a = app()
+    a.ms = 60000
+    assert look(mut a, 80, 24).contains("  Build · deepseek")
+    write(mut a, "hello")
+    assert press_key(mut a, terminal.KEY_TAB) == .Send { line: "/mode" }
+    // Nothing else until the program answers, and nothing in the conversation.
+    assert press_key(mut a, terminal.KEY_TAB) == .Redraw && a.blocks.len() == 0
+    let _ = receive(mut a, .Status { status: Status { model: "m", project: "", cost: 0.0, tokens: 0, plan: true } })
+    let _ = receive(mut a, .Done)
+    let t = look(mut a, 80, 24)
+    assert t.contains("  Plan · m") && a.input.text() == "hello"
+    set_input(mut a, "")
+    assert look(mut a, 80, 24).contains("nothing will change")
+    assert look(mut a, 24, 10).contains("Plan")
+    // With the menu open, Tab still completes.
+    write(mut a, "/pl")
+    assert press_key(mut a, terminal.KEY_TAB) == .Redraw && a.input.text() == "/plan "
+}
+
+test "/run leaves the screen to the program, and never in the middle of an order" {
+    let a = app()
+    assert submit(mut a, "/run one  two") == .Run { args: ["one", "two"] } && !a.busy
+    assert submit(mut a, "/run") == .Run { args: [] }
+    a.busy = true
+    assert submit(mut a, "/run") == .None
 }
 
 test "commands: aliases, skills, unknown ones and paths" {
@@ -290,6 +319,33 @@ test "commands: aliases, skills, unknown ones and paths" {
     let text = a.blocks[a.blocks.len() - 1].entry.text.clone()
     for c in ["/help", "/new", "/clear", "/model", "/effort", "/resume", "/compact", "/init", "/project", "/skills", "/permissions", "/undo", "/cost", "/exit", "/quit", "/review"] { assert text.contains(c) }
     assert !text.contains("taken") && !text.contains("two words")
+}
+
+test "the optional skills are walked and turned on with a key" {
+    let a = app()
+    assert enter(mut a, "/skills") == .Send { line: "/skills" }
+    let all: Vec<Skill> = [skill_of("review", "look for mistakes"), skill_of("plans", "Writes plans. Long story.", true, false), skill_of("windows", "Draws windows.", true, true)]
+    let _ = receive(mut a, .Skills { all: all.clone(), open: true })
+    let _ = receive(mut a, .Done)
+    let t = look(mut a, 90, 30)
+    assert t.contains("always on: review") && t.contains("❯ [ ] plans") && t.contains("  [x] windows") && t.contains("Long story. Ours · MIT") && t.contains("Space turns on or off")
+    let n = a.blocks.len()
+    assert press_key(mut a, ' ') == .Send { line: "/skills toggle plans" }
+    // One at a time, and without "Thinking…" in between.
+    assert press_key(mut a, ' ') == .Redraw && !look(mut a, 90, 30).contains("Thinking")
+    all[1].on = true
+    let _ = receive(mut a, .Skills { all: all.clone(), open: false })
+    let _ = receive(mut a, .Done)
+    assert look(mut a, 90, 30).contains("❯ [x] plans") && a.blocks.len() == n
+    for (cols, rows) in [(20u16, 6u16), (40u16, 9u16), (5u16, 3u16)] { let _ = look(mut a, cols, rows) }
+    let _ = press_key(mut a, terminal.KEY_UP)
+    assert press_key(mut a, terminal.KEY_ENTER) == .Send { line: "/skills toggle windows" }
+    let _ = receive(mut a, .Done)
+    assert press_key(mut a, terminal.KEY_ESCAPE) == .Redraw
+    assert look(mut a, 90, 30).contains("describe what to build")
+    // What is on is a command, and a change from another window opens nothing.
+    let _ = receive(mut a, .Skills { all: move all, open: false })
+    assert enter(mut a, "/plans now") == .Send { line: "/plans now" } && a.skills is .None
 }
 
 // Permissions
@@ -504,7 +560,7 @@ test "help does not cut the reply that is being written" {
 }
 
 test "Enter runs what the menu points at, also with a whole name written" {
-    let a = App.new([("model-check", "a skill")])
+    let a = App.new([skill_of("model-check", "a skill")])
     write(mut a, "/model")
     assert menu(a).len() == 2
     let _ = press_key(mut a, terminal.KEY_DOWN)

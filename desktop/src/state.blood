@@ -50,6 +50,8 @@ pub struct Tab {
     pub later: Option<Status> = .None,
     /// Changes before this one were made by an earlier program, and cannot be undone.
     pub fixed: u64 = 0,
+    /// The program of its project, while it runs and until what it said is closed.
+    pub run: Option<Run> = .None,
 }
 
 @derive(Copy, std.Eq)
@@ -114,9 +116,13 @@ pub struct State {
     /// Whether an address of the user's own has a key.
     pub other_keys: Vec<(str, str)> = [],
     pub setup: Setup = Setup {},
+    /// What opens Bloodthrall in a terminal.
+    pub command: str = "bloodthrall",
     pub prefs: Prefs = Prefs {},
     /// The levels of effort are in view, over the field to write.
     pub leveling: bool = false,
+    /// So are Build and Plan.
+    pub moding: bool = false,
     /// The palette is open.
     pub finding: bool = false,
     pub query: str = "",
@@ -199,6 +205,15 @@ pub enum Msg {
     Levels,
     Effort { level: str },
     Learn,
+    Modes,
+    Mode { plan: bool },
+    FlipMode,
+    BuildPlan,
+    RunProject { terminal: bool },
+    StopRun,
+    HideRun,
+    CopyRun,
+    Skill { name: str, on: bool },
     Permit { which: u64, level: u64 },
     Provider { name: str },
     Address { text: str },
@@ -240,7 +255,11 @@ pub const COPIED_NS: u64 = 1_800_000_000
 /// The piece of a whole reply.
 pub const WHOLE: u64 = 1_000_000
 
-pub const COMMANDS: [(str, str); 10] = [
+pub const COMMANDS: [(str, str); 14] = [
+    ("/plan", "Plan first: nothing is changed or run"),
+    ("/build", "Go back to Build, where it can change files"),
+    ("/run", "Run the program of this project"),
+    ("/skills", "See the skills, and turn them on or off"),
     ("/undo", "Revert the file changes of the last request"),
     ("/compact", "Summarise the conversation to make room"),
     ("/init", "Write the AGENTS.md of this project"),
@@ -310,7 +329,7 @@ fn refuse(mut t: Tab) {
 
 fn send(mut s: State, at: u64, text: str) {
     s.tabs[at].hush = false
-    s.tabs[at].undoing = text == "/undo"
+    s.tabs[at].undoing = text == "/undo" && !s.tabs[at].status.plan
     show(mut s.tabs[at], .User, text)
     s.tabs[at].busy = true
     tell(mut s, at, order(text))
@@ -327,6 +346,17 @@ fn send_quietly(mut s: State, at: u64, text: str, hush: bool = false) {
     s.tabs[at].busy = true
     tell(mut s, at, order(text))
 }
+
+/// Changes between Plan and Build, unless it is in the middle of something.
+fn set_mode(mut s: State, at: u64, plan: bool) {
+    if at >= s.tabs.len() || !can_change(s.tabs[at]) || s.tabs[at].dead.len() > 0 || s.tabs[at].status.plan == plan { return }
+    s.tabs[at].queue.retain { q => q != "/plan" && q != "/build" }
+    s.tabs[at].queue.push(if plan { "/plan" } else { "/build" })
+    s.tabs[at].status.plan = plan
+    take_turn(mut s, at)
+}
+/// The last reply was written in Plan, and can be carried out.
+pub fn has_plan(t: Tab) -> bool { t.status.plan && !t.busy && t.dead.len() == 0 && t.ask is .None && t.shown.len() > 0 && t.shown[t.shown.len() - 1].kind == .Reply }
 
 /// Leaves an order about a permission for when this tab is free. Only the last one of each counts.
 fn permit(mut s: State, at: u64, which: u64, how: str) {
@@ -585,7 +615,7 @@ pub fn completions(s: State, t: Tab) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     if !text.starts_with("/") || text.contains(" ") || text.contains("\n") { return out }
     for (name, about) in COMMANDS { if name.starts_with(text) && name != text { out.push((name.clone(), about.clone())) } }
-    for k in s.lists.skills { if "/${k.name}".starts_with(text) && "/${k.name}" != text { out.push(("/${k.name}", k.about.clone())) } }
+    for k in s.lists.skills { if k.on && "/${k.name}".starts_with(text) && "/${k.name}" != text { out.push(("/${k.name}", k.about.clone())) } }
     out
 }
 
@@ -694,6 +724,8 @@ fn send_draft(mut s: State) -> bool {
     let text = written(s.tabs[at]).trim()
     if text.len() == 0 { return false }
     if text == "/new" || text == "/clear" { write_draft(mut s, at, ""); let provider = default_of(s); let _ = open_tab(mut s, provider); return true }
+    // These two are of the window.
+    if text == "/run" || text == "/skills" { write_draft(mut s, at, ""); return carry(mut s, if text == "/run" { Msg.RunProject { terminal: false } } else { Msg.Section { at: SKILLS } }) }
     send(mut s, at, text)
     write_draft(mut s, at, "")
     true
@@ -722,14 +754,16 @@ fn carry(mut s: State, move msg: Msg) -> bool {
     let at = s.front
     let leveling = s.leveling
     let picking = s.picking
+    let moding = s.moding
     // Anything else that is done closes the levels, and the list of models.
     match msg { .Edit { .. } | .Info { .. } | .Nothing | .Levels => {}, _ => s.leveling = false }
+    match msg { .Edit { .. } | .Info { .. } | .Nothing | .Modes => {}, _ => s.moding = false }
     match msg { .Info { .. } | .Nothing | .Models { .. } | .ModelQuery { .. } | .PickModel { .. } | .UsePicked | .Effort { .. } => {}, _ => s.picking = false }
     match move msg {
         .Edit { change } => { if at < s.tabs.len() { edit(mut s.tabs[at], change) } },
         .Send => return send_draft(mut s),
         .Stop => {
-            if leveling || picking { return false }
+            if leveling || picking || moding { return false }
             if s.finding { s.finding = false; return false }
             if s.page == .Settings { s.page = .Session; return false }
             if s.page == .Session && at < s.tabs.len() && s.tabs[at].busy && !s.tabs[at].moving { if s.tabs[at].ask is .Some(_) { s.tabs[at].ask = .None; refuse(mut s.tabs[at]) }; tell(mut s, at, "{\"do\":\"stop\"}\n") }
@@ -795,7 +829,7 @@ fn carry(mut s: State, move msg: Msg) -> bool {
             let draft = written(s.tabs[at]).trim_end()
             write_draft(mut s, at, "${if draft.len() > 0 { "${draft}\n\n" } else { "" }}In ${lines[0]}, about `${code}`: ")
         },
-        .Undo => { if at < s.tabs.len() && !s.tabs[at].busy && can_undo(s.tabs[at]) { send_quietly(mut s, at, "/undo") } },
+        .Undo => { if at < s.tabs.len() && !s.tabs[at].busy && !s.tabs[at].status.plan && can_undo(s.tabs[at]) { send_quietly(mut s, at, "/undo") } },
         .Changes => s.changes = !s.changes,
         .Find { open } => { s.finding = open; s.query = ""; s.picked = 0 },
         .Query { text } => { s.query = move text; s.picked = 0 },
@@ -805,7 +839,13 @@ fn carry(mut s: State, move msg: Msg) -> bool {
         },
         .Run { at: which } => { let all = found(s); s.finding = false; if which < all.len() { return act(mut s, all[which].msg.clone()) } },
         .RunPicked => { let all = found(s); s.finding = false; if s.picked < all.len() { return act(mut s, all[s.picked].msg.clone()) } },
-        .Command { name } => { s.page = .Session; let to = front_or_new(mut s); write_draft(mut s, to, "${name} ") },
+        .Command { name } => {
+            s.finding = false
+            if name == "/skills" { return carry(mut s, .Section { at: SKILLS }) }
+            s.page = .Session
+            if name == "/run" { if at < s.tabs.len() { write_draft(mut s, at, "") }; return carry(mut s, .RunProject { terminal: false }) }
+            let to = front_or_new(mut s); write_draft(mut s, to, "${name} ")
+        },
         .ModelQuery { text } => { s.model_query = move text; s.at_model = 0; s.reveal = true },
         .Models { open } => {
             s.picking = open && s.page == .Session && at < s.tabs.len() && can_change(s.tabs[at])
@@ -826,6 +866,37 @@ fn carry(mut s: State, move msg: Msg) -> bool {
         },
         .Effort { level } => { if at < s.tabs.len() && !s.tabs[at].busy { send_quietly(mut s, at, "/effort ${if level.len() > 0 { level } else { "default" }}", true) } },
         .Learn => { if at < s.tabs.len() && !s.tabs[at].busy { let on = s.tabs[at].status.learn; send_quietly(mut s, at, if on { "/learn off" } else { "/learn on" }, true) } },
+        .Modes => s.moding = !s.moding && at < s.tabs.len() && can_change(s.tabs[at]),
+        .Mode { plan } => set_mode(mut s, at, plan),
+        .FlipMode => { if s.page == .Session && at < s.tabs.len() { let plan = !s.tabs[at].status.plan; set_mode(mut s, at, plan) } },
+        .BuildPlan => {
+            if at >= s.tabs.len() || !has_plan(s.tabs[at]) { return false }
+            let ask = "Build this plan."
+            send(mut s, at, ask)
+            // The same words, for Build.
+            s.tabs[at].outbox = s.tabs[at].outbox.replace(order(ask), order("/build $ask"))
+            return true
+        },
+        .RunProject { terminal } => {
+            if s.page != .Session || at >= s.tabs.len() { return false }
+            let t = s.tabs[at]
+            // Words typed by the user always get an answer.
+            if t.status.run == "" { if t.dead.len() == 0 { show(mut s.tabs[at], .Note, if t.status.project.len() == 0 { "Choose a project first with /project and its name." } else { "${t.status.project} has no program to run." }) }; return true }
+            run_project(mut s, at, terminal || t.status.run == "terminal")
+        },
+        .StopRun => { if at < s.tabs.len() { stop_run(mut s.tabs[at]) } },
+        .HideRun => { if at < s.tabs.len() && !is_running(s.tabs[at]) { s.tabs[at].run = .None } },
+        .CopyRun => {
+            if at >= s.tabs.len() { return false }
+            let text = match s.tabs[at].run { .Some(r) => if r.terminal { run_command(r.project, s.command) } else { r.text.clone() }, .None => "" }
+            if text.len() > 0 { copy(mut s, at, OUTPUT, 0, move text) }
+        },
+        // Any open session can keep the change, and the others see it with their next message.
+        .Skill { name, on } => {
+            let .Some(to) = s.tabs.find_index({ t => t.dead.len() == 0 }) else { s.told = "Open a session first: none is running."; s.told_ok = false; return false }
+            s.told = ""
+            for i in 0..s.lists.skills.len() { if s.lists.skills[i].optional && s.lists.skills[i].name == name { s.lists.skills[i].on = on; tell(mut s, to, turn(name, on)) } }
+        },
         .Permit { which, level } => {
             if which >= PERMITS.len() { return false }
             let was = s.prefs.always[which]
@@ -892,10 +963,13 @@ fn carry(mut s: State, move msg: Msg) -> bool {
             let had = !is_blank(s.tabs[at])
             let key = s.tabs[at].key
             let provider = s.tabs[at].provider.clone()
+            let running = std.mem.take(mut s.tabs[at].run)
             let _ = open_tab(mut s, provider)
             if had && id.len() > 0 { let new = s.front; s.tabs[new].coming = true; send_quietly(mut s, new, "/resume ${id}") }
             if place_of(s, key) is .Some(gone) { close_tab(mut s, gone) }
             s.front = s.tabs.len() - 1
+            let new = s.front
+            s.tabs[new].run = move running
         },
         .Nothing => {},
     }

@@ -51,6 +51,10 @@
 (deny lsopen)
 (deny appleevent-send)
 
+; A terminal accepts a system call that types commands in it as if the user had, for the shell to
+; run later, outside the sandbox.
+(deny file-ioctl (ioctl-command TIOCSTI))
+
 ; It can only stop programs it launched.
 (deny signal)
 (allow signal (target same-sandbox))

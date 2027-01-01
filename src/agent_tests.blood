@@ -42,6 +42,7 @@ layer Front.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Front {
             .Add { entry } => entry.text.clone(),
             .Replace { entries } => "replace ${entries.len()}",
             .Done => "done",
+            .Skills { all, open } => "skills ${std.text.join(["${s.name}:${s.on}" for s in all], ",")} ${open}",
             _ => "",
         }
         if text.len() > 0 { book.with_mutex { mut s => s.shown.push(text.clone()) } }
@@ -76,6 +77,8 @@ priv fn play(move script: Script, lines: Vec<str>, check: (Worker, Script) -> ()
     std.sys.Fs.make_dir_all("${root}/demo")?
     std.sys.Fs.make_dir_all("${t.path()}/settings/skills/review")?
     std.sys.Fs.write_atomic("${t.path()}/settings/skills/review/SKILL.md", "---\ndescription: Finds bugs.\n---\nLOOK CLOSELY")?
+    std.sys.Fs.make_dir_all("${t.path()}/catalog/windows")?
+    std.sys.Fs.write_atomic("${t.path()}/catalog/windows/SKILL.md", "---\ndescription: Opens windows.\n---\nDRAW A WINDOW")?
     std.sys.Fs.write_atomic("${root}/demo/package.blood", manifest)?
     std.sys.Fs.write_atomic("${root}/demo/lib.blood", "namespace demo\n\npub fn old_name() {}\n")?
     if broken.len() > 0 { std.sys.Fs.write_atomic("${root}/demo/fail-${broken}.txt", reason)? }
@@ -89,7 +92,7 @@ priv fn play(move script: Script, lines: Vec<str>, check: (Worker, Script) -> ()
     let book = std.sync.Shared.new_mutex(move script)
     defer std.sync.Shared.release_mutex(move book)
     provide { Brain.Script(book), Front.Script(book) } {
-        let w = Worker.new(Desk { root, home: "${t.path()}/home", settings: "${t.path()}/settings", tmp: "${t.path()}/tmp" }, Server.at(server) ?? Server.official())
+        let w = Worker.new(Desk { root, home: "${t.path()}/home", settings: "${t.path()}/settings", catalog: "${t.path()}/catalog", tmp: "${t.path()}/tmp" }, Server.at(server) ?? Server.official())
         for l in lines {
             let how = w.handle(l)
             w.finish(how)
@@ -245,10 +248,44 @@ test "resume, new, project, skills, cost and unknown orders" {
         ]) { w, s =>
             assert shows(s, "replace 0") && shows(s, "1. 20") && shows(s, "replace 2")
             assert w.desk.project == "demo" && shows(s, "no project called nope")
-            assert shows(s, "/review  Finds bugs") && s.bodies[1].contains("LOOK CLOSELY") && s.bodies[1].contains("the parser")
+            assert shows(s, "skills review:true,windows:false true") && s.bodies[1].contains("LOOK CLOSELY") && s.bodies[1].contains("the parser")
             assert s.bodies[1].contains("remember this")
             assert shows(s, "$$0.00") && shows(s, "always asks") && shows(s, "Unknown command: /nope") && shows(s, "no file changes")
         }?
+    }
+}
+
+test "an optional skill is offered from the next request on" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("a"), says("b"), says("c")] }, ["hi", "/windows now", "/skills on windows", "again", "/windows now", "/skills off /windows", "/skills off review", "/skills on other", "/skills what"]) { w, s =>
+            assert !s.bodies[0].contains("Opens windows") && shows(s, "Unknown command: /windows")
+            assert s.bodies[1].contains("Opens windows") && !s.bodies[1].contains("DRAW A WINDOW") && s.bodies[2].contains("DRAW A WINDOW")
+            assert shows(s, "skills review:true,windows:true false") && shows(s, "windows is on") && shows(s, "windows is off") && w.skills.len() == 1
+            assert shows(s, "always on") && shows(s, "no optional skill called other") && shows(s, "/skills on and a name")
+        }?
+        // The list on screen shows by itself what changed.
+        play(Script {}, ["/skills toggle windows"]) { w, s => assert w.skills.len() == 2 && !shows(s, "is on") }?
+    }
+}
+
+test "Plan mode offers only what reads, changes nothing and stays with its conversation" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), says("the plan"), writes(), says("done")], answers: [.Always, .Always] },
+            ["/permissions files always", "/plan add a button", "/undo", "/migrate", "/init", "/build go ahead"]) { w, s =>
+            assert !s.bodies[0].contains("\"name\":\"write_file\"") && s.bodies[0].contains("# Plan mode") && s.bodies[0].contains("Mode: Plan.")
+            // It asked for it anyway.
+            assert s.bodies[1].contains("Error: this is Plan mode")
+            assert s.shown.filter({ x => x.contains("Nothing changes in Plan mode") }).len() == 3
+            // The user's own words, without the order that came with them.
+            assert s.bodies[2].contains("\"content\":\"go ahead\"") && s.bodies[2].contains("\"name\":\"write_file\"") && !s.bodies[2].contains("# Plan mode") && s.bodies[2].contains("Mode: Build.")
+            assert w.desk.undo.len() == 1 && !w.desk.plan && w.chat.title == "add a button"
+        }?
+        // Each conversation keeps its own, and a new one starts in Build.
+        play(Script { replies: [says("a")] }, ["/plan", "one", "/new", "/resume 1"]) { w, s => assert w.desk.plan && shows(s, "changes nothing") }?
+        play(Script { replies: [says("a")] }, ["/plan one", "/new"]) { w, _ => assert !w.desk.plan && !w.chat.plan }?
+        play(Script {}, ["/mode"]) { w, s => assert w.desk.plan && s.shown.len() == 1 }?
+        // What was not tested before waits until Build: no question now.
+        play(Script { replies: [writes(), says("b")], escape: false, answers: [.Yes, .No] }, ["one", "/plan"]) { w, s => assert w.desk.plan && s.asked.len() == 2 }?
     }
 }
 
