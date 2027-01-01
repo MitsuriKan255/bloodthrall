@@ -14,7 +14,8 @@
   <a href="#configuration">Configuration</a> ·
   <a href="#security">Security</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="LICENSE">License</a>
+  <a href="LICENSE">License</a> ·
+  <a href="https://ko-fi.com/mitsurikan255">Support</a>
 </p>
 
 Bloodthrall turns a request in plain language into a working Blood project. It writes the code and its tests, presents every change for approval, runs the compiler and the test suite, and corrects the errors they report. It works with any model on [OpenRouter](https://openrouter.ai) that supports tool calling.
@@ -239,6 +240,10 @@ blood build --release && python3 tests/run.py
 ```
 
 The tests require no API key and incur no cost. See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution process.
+
+## Support the project
+
+Bloodthrall is free and open source. If you find it useful, you can support its development on [Ko-fi](https://ko-fi.com/mitsurikan255).
 
 ## License
 
