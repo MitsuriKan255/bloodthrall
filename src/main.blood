@@ -5,7 +5,7 @@ namespace bloodthrall
 
 priv const FRAME_MS: u64 = 60
 
-priv const USAGE: str = "Bloodthrall ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloodthrall                 start a conversation\n  bloodthrall \"prompt\"        start with a request\n  bloodthrall --continue      resume the last conversation\n  bloodthrall provider        choose OpenRouter, Anthropic, OpenAI, a local model…\n  bloodthrall key             store or replace the key of the provider\n  bloodthrall folder [path]   show or change the work folder\n  bloodthrall --version       show the version\n"
+priv const USAGE: str = "Bloodthrall ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloodthrall                 start a conversation\n  bloodthrall \"prompt\"        start with a request\n  bloodthrall --continue      resume the last conversation\n  bloodthrall provider        choose OpenRouter, Anthropic, OpenAI, a local model…\n  bloodthrall key [provider]  store or replace the key of a provider\n  bloodthrall folder [path]   show or change the work folder\n  bloodthrall --version       show the version\n"
 
 priv const BAD_ADDRESS: str = "This address cannot be used. It must start with https://, or with http:// for a server on this computer or on a private IPv4 address, like http://127.0.0.1:8000/v1. The providers that Bloodthrall knows can also be chosen by name, like anthropic."
 
@@ -36,6 +36,24 @@ layer Front.Live(move inbox: std.sync.Sink<Msg>, waker: terminal.Waker, move ans
         let .Some(answer) = got else { fail Stopped {} }
         answer
     }
+}
+
+/// Nobody is there to be told or asked.
+layer Front.Nobody: Front {
+    fn tell(move _m: Msg) {}
+    fn ask(move _a: Ask) -> Answer fails { Stopped } { fail Stopped {} }
+}
+
+/// `--models`, for the desktop window: one line, and it ends.
+priv fn print_models(secret: str, server: Server) -> u8 needs { std.sys.Stdio, std.tasks.Tasks, http.Client } {
+    provide { Front.Nobody } { provide { Brain.Live(secret.clone(), server.clone()) } {
+        let line = try { models_line(Brain.models()?, "") } catch {
+            ApiError { text } => models_line([], text),
+            Stopped {} => models_line([], "Stopped."),
+        }
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))
+    } }
+    0
 }
 
 priv fn animate(inbox: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std.tasks.Tasks, std.sys.Clock, terminal.TermWakeSys } fails { std.tasks.Cancelled } {
@@ -113,7 +131,7 @@ pub fn main() -> u8 {
         // For the launcher: what a name or an address is, checked here and nowhere else.
         if first == "--providers" {
             let list = ""
-            for k in providers() { list.push("${k.id}|${k.name}|${k.about}|${k.keys}\n") }
+            for k in providers() { list.push("${k.id}|${k.name}|${k.about}|${k.keys}|${k.base}\n") }
             let _ = try std.sys.Stdio.write_out(std.bytes.of_str(list))
             return 0
         }
@@ -126,11 +144,12 @@ pub fn main() -> u8 {
             let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${s.base}\n${s.name}\n${key}\n${if s.dialect == .Anthropic { ANTHROPIC_VERSION } else { "" }}\n${s.keys}\n"))
             return 0
         }
-        if first.starts_with("-") && first != "--continue" && first != "-c" {
+        if first.starts_with("-") && first != "--continue" && first != "-c" && first != "--models" {
             std.sys.Stdio.eprintln("bloodthrall: unknown option ${first}\n\n${USAGE}")
             return 2
         }
-        if !app && (!std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1)) {
+        let listing = first == "--models"
+        if !app && !listing && (!std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1)) {
             std.sys.Stdio.eprintln("Bloodthrall needs a terminal: open it without redirecting its input or output.")
             return 1
         }
@@ -166,13 +185,13 @@ pub fn main() -> u8 {
         if server.base.starts_with("https://") {
             provide { Roots, http.DnsLookup, crypto.awslc.Live, tls.awslc.Live } {
                 provide { http.Client.Reactor(client_config(server)) } {
-                    if app { open_app(desk, opening, secret, server) } else { open(desk, opening, secret, server) }
+                    if listing { print_models(secret, server) } else if app { open_app(desk, opening, secret, server) } else { open(desk, opening, secret, server) }
                 }
             }
         } else {
             provide { http.DnsLookup, tls.Disabled } {
                 provide { http.Client.Reactor(client_config(server)) } {
-                    if app { open_app(desk, opening, secret, server) } else { open(desk, opening, secret, server) }
+                    if listing { print_models(secret, server) } else if app { open_app(desk, opening, secret, server) } else { open(desk, opening, secret, server) }
                 }
             }
         }

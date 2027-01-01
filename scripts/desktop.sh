@@ -21,6 +21,9 @@ cp ~/.blood/default/THIRD-PARTY-NOTICES.md ~/.blood/default/UNICODE-LICENSE.txt 
 native=(${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs/native/*/licenses/LICENSE.aws-lc(N) ~/.cache/blood/v1/pkgs/native/*/licenses/LICENSE.aws-lc(N))
 (( $#native )) || { print -u2 "The license of AWS-LC was not found in Blood's cache."; exit 1 }
 cp ${native[1]:h}/* $inside/licenses/
+# The logos of the providers, which the window reads from its own Resources.
+cp desktop/icons.ttf $app/Contents/Resources/
+cp desktop/logos/LICENSE $inside/licenses/LICENSE.lobe-icons
 
 icons=$PWD/.blood/desktop/icon.iconset
 rm -rf $icons && mkdir $icons

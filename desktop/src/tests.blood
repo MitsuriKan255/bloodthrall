@@ -1,14 +1,18 @@
 namespace desktop
 
+const KNOWN: str = "known openrouter|OpenRouter|Hundreds|https://a.test|saved\nknown openai|OpenAI|GPT|https://x.test/keys|saved\nknown groq|Groq|Fast|https://g.test|missing\nknown ollama|Ollama|Local||unneeded\n"
 fn ready() -> State {
-    let s = State { setup: Setup { known: true, folder: "/w", key: "saved" } }
-    let _ = open_tab(mut s, [])
+    let s = State { setup: read_setup("folder /w\naddress https://openrouter.ai/api/v1\nprovider OpenRouter\nkey saved\n$KNOWN") }
+    s.setup.blood = true
+    let _ = open_tab(mut s, "openrouter")
     let key = s.tabs[0].key
     let _ = hear(mut s, key, .Done)
     s.tabs[0].outbox = ""
     s
 }
 fn say_line(mut s: State, line: str) { let key = s.tabs[s.front].key; if understand(line) is .Some(x) { let _ = hear(mut s, key, move x) } }
+/// The launcher answers the first question about models.
+fn answer_models(mut s: State, text: str) { let q = s.queries.remove(0) ?? Query { provider: "", turn: 0 }; stocked(mut s, q, true, text) }
 fn write(mut s: State, text: str) { let at = s.front; write_draft(mut s, at, text.clone()) }
 
 test "lines that are broken or unknown are nothing" {
@@ -42,7 +46,7 @@ test "a request is shown, sent and answered" {
 test "without a model the start screen stays, and a server that fails is told" {
     for (text, left) in [("Choose a model first: type /model and its name.", 0u64), ("Ollama does not answer.", 2u64)] {
         let s = State {}
-        let _ = open_tab(mut s, [])
+        let _ = open_tab(mut s, "openrouter")
         say_line(mut s, "{\"is\":\"status\",\"model\":\"no model yet\"}")
         say_line(mut s, "{\"is\":\"add\",\"kind\":\"note\",\"text\":\"Models of Ollama:\"}")
         say_line(mut s, "{\"is\":\"add\",\"kind\":\"problem\",\"text\":\"${text}\"}")
@@ -95,12 +99,12 @@ test "a change that was denied or undone is not among the changes" {
 
 test "picking a model answers only its own question" {
     let s = ready()
-    let _ = act(mut s, .UseModel { id: "a/b" })
+    let _ = act(mut s, .UseModel { offer: Offer { provider: "openrouter", id: "a/b", name: "B" } })
     s.tabs[0].outbox = ""
     say_line(mut s, "{\"is\":\"ask\",\"id\":3,\"title\":\"Delete a/b?\",\"detail\":\"\",\"session\":false}")
     assert s.tabs[0].outbox == "" && s.tabs[0].ask is .Some(_)
     let t = ready()
-    let _ = act(mut t, .UseModel { id: "a/b" })
+    let _ = act(mut t, .UseModel { offer: Offer { provider: "openrouter", id: "a/b", name: "B" } })
     t.tabs[0].outbox = ""
     say_line(mut t, "{\"is\":\"ask\",\"id\":4,\"title\":\"Use a/b?\",\"detail\":\"\",\"session\":false}")
     assert t.tabs[0].outbox == reply_to(4, "yes") && t.tabs[0].ask is .None
@@ -113,8 +117,8 @@ test "the effort: only the levels of this model, and the list closes with anythi
     let s = ready()
     say_line(mut s, "{\"is\":\"status\",\"model\":\"a/b\"}")
     let _ = act(mut s, .Levels)
-    assert s.leveling && s.tabs[0].outbox.contains("models") && levels(s, s.tabs[0]) is .None
-    say_line(mut s, "{\"is\":\"models\",\"models\":[{\"id\":\"a/b\",\"priced\":true,\"efforts\":[\"none\",\"max\"],\"usual\":\"max\"},{\"id\":\"a/c\",\"priced\":true},{\"id\":\"q\",\"efforts\":[\"none\",\"low\",\"medium\",\"high\"]}]}")
+    assert s.leveling && s.queries.len() == 1 && s.queries[0].provider == "openrouter" && levels(s, s.tabs[0]) is .None
+    answer_models(mut s, "check valid\n{\"is\":\"models\",\"models\":[{\"id\":\"a/b\",\"priced\":true,\"efforts\":[\"none\",\"max\"],\"usual\":\"max\"},{\"id\":\"a/c\",\"priced\":true},{\"id\":\"q\",\"efforts\":[\"none\",\"low\",\"medium\",\"high\"]}]}\n")
     assert levels(s, s.tabs[0]) == .Some(["", "none", "max"]) && usual_effort(s, s.tabs[0]) == "max"
     s.tabs[0].outbox = ""
     // Esc only closes the list.
@@ -141,7 +145,7 @@ test "the effort: only the levels of this model, and the list closes with anythi
 
 test "a permission is for this session or for all of them, and waits for its turn" {
     let s = ready()
-    let _ = open_tab(mut s, [])
+    let _ = open_tab(mut s, "openrouter")
     let _ = act(mut s, .Permit { which: 0, level: 1 })
     // The one in front is still opening, and the other one does not change.
     assert permit_level(s, 0) == 1 && s.tabs[1].queue == ["/permissions files allow"] && s.tabs[0].outbox == "" && !s.prefs.always[0]
@@ -175,8 +179,8 @@ test "a permission is for this session or for all of them, and waits for its tur
 
 test "the services that the launcher knows, and the page of their keys" {
     let s = State {}
-    finished(mut s, Job { args: ["status"] }, true, "folder /a\naddress https://api.openai.com/v1\nprovider OpenAI\nkey missing\nkeys https://x.test/keys\nversion 0.4.0\nknown openrouter|OpenRouter|Hundreds|https://a.test\nknown openai|OpenAI|GPT|https://x.test/keys\nknown broken\n")
-    assert s.setup.providers.len() == 2 && s.setup.current() == .Some(1) && s.setup.keys == "https://x.test/keys" && s.page == .Setup
+    finished(mut s, Job { args: ["status"] }, true, "folder /a\naddress https://api.openai.com/v1\nprovider OpenAI\nkey missing\nkeys https://x.test/keys\nversion 0.4.0\n${KNOWN}known broken\n")
+    assert s.setup.providers.len() == 4 && s.setup.current() == .Some(1) && s.setup.keys == "https://x.test/keys" && s.page == .Setup
     // What was typed for one service is never saved for another.
     let _ = act(mut s, .Secret { text: "test-key" })
     let _ = act(mut s, .Provider { name: "openrouter" })
@@ -285,7 +289,7 @@ fn all_can_be_read(s: Seeds, more: bool) {
     let p = Prefs { seeds: s, diff: if more { 1 } else { 0 } }
     let k = Skin.of(p)
     for on in [k.ground, k.panel, k.raised, k.over, k.held] {
-        for text in [k.strong, k.bone, k.soft, k.dim, k.mark, k.rose, k.code_ink, k.bad, k.bad_soft] { assert contrast(text, on) >= 4.2 }
+        for text in [k.strong, k.bone, k.soft, k.dim, k.mark, k.rose, k.code_ink, k.good, k.bad, k.bad_soft] { assert contrast(text, on) >= 4.2 }
     }
     assert contrast(k.on_fill, k.fill) >= 4.4 && contrast(k.on_fill, k.bright) >= 4.2
     assert contrast(k.more_ink, k.more) >= 4.4 && contrast(k.less_ink, k.less) >= 4.4 && contrast(k.strong, k.quiet) >= 4.5
@@ -397,4 +401,192 @@ test "the conversation always has room for its buttons" {
         let (panel, wide) = share(total, true)
         assert none == 0.0 && alone <= 720.0 && panel >= 290.0 && panel <= 400.0 && wide >= 300.0 && wide <= alone
     }
+}
+
+const TWO: str = "key saved\ncheck valid\n{\"is\":\"models\",\"models\":[{\"id\":\"gpt-6\",\"name\":\"GPT 6\",\"efforts\":[\"low\",\"high\"],\"usual\":\"low\"},{\"id\":\"gpt-6-mini\"}],\"error\":\"\"}\n"
+const ONE: str = "key saved\ncheck valid\n{\"is\":\"models\",\"models\":[{\"id\":\"a/b\",\"name\":\"B\"}],\"error\":\"\"}\n"
+fn heads(s: State) -> Vec<str> { let out: Vec<str> = []; for r in rows(s, true) { if r is .Head { name, .. } { out.push(name.clone()) } }; out }
+
+test "the models come in groups, and each provider answers on its own" {
+    let s = ready()
+    assert s.queries.len() == 0
+    let _ = act(mut s, .Models { open: true })
+    // Only the ones with a key, and the local ones.
+    assert [q.provider.clone() for q in s.queries] == ["openrouter", "openai", "ollama"] && health(s, "openai") == .Checking && health(s, "groq") == .Missing
+    answer_models(mut s, ONE)
+    answer_models(mut s, "key saved\ncheck rejected\n")
+    answer_models(mut s, "key unneeded\n{\"is\":\"models\",\"models\":[],\"error\":\"Ollama does not answer.\"}\n")
+    assert heads(s) == ["OpenRouter", "OpenAI"] && health(s, "openrouter") == .Good && health(s, "openai") == .Refused && health(s, "ollama") == .Silent
+    assert health_word(s, "openrouter") == "Verified" && health_word(s, "openai") == "Key rejected" && health_word(s, "ollama") == "Not running"
+    // It is not asked again until some time has gone by, or its key changes.
+    let _ = act(mut s, .Models { open: true })
+    assert s.queries.len() == 0
+    s.now_ns += RETRY_NS
+    let _ = act(mut s, .Models { open: true })
+    assert [q.provider.clone() for q in s.queries] == ["openai", "ollama"]
+    finished(mut s, Job { args: ["key", "openai", "--stdin"], quiet: true }, true, "")
+    assert s.queries.len() == 3 && health(s, "openai") == .Checking
+    // The answer to the question before the new key does not count.
+    answer_models(mut s, "key saved\ncheck rejected\n")
+    assert health(s, "openai") == .Checking
+    answer_models(mut s, "key unneeded\n")
+    answer_models(mut s, TWO)
+    assert health(s, "openai") == .Good && offers(s).len() == 3
+    for (text, n) in [("gpt", 2u64), ("openai mini", 1u64), ("b openrouter", 1u64), ("nothing", 0u64)] { let _ = act(mut s, .ModelQuery { text: text.clone() }); assert offers(s).len() == n }
+    let _ = act(mut s, .Stop)
+    assert !s.picking
+}
+
+test "a model of another provider goes on with the same conversation" {
+    let s = ready()
+    let _ = act(mut s, .Models { open: true })
+    answer_models(mut s, ONE)
+    answer_models(mut s, TWO)
+    write(mut s, "make tips")
+    let _ = act(mut s, .Send)
+    assert !can_change(s.tabs[0])
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"20270101-101500-1\",\"title\":\"Tips\",\"model\":\"a/b\",\"runs_ok\":true}")
+    say_line(mut s, "{\"is\":\"text\",\"text\":\"Done\"}")
+    say_line(mut s, "{\"is\":\"add\",\"kind\":\"diff\",\"text\":\"a.blood\\n+1\"}")
+    let other = Offer { provider: "openai", id: "gpt-6", name: "GPT 6" }
+    // Not while it works.
+    let _ = act(mut s, .UseModel { offer: other.clone() })
+    assert s.tabs[0].provider == "openrouter"
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert can_undo(s.tabs[0]) && s.prefs.recent[0].id == "a/b" && s.prefs.places == [("20270101-101500-1", "openrouter")]
+    write(mut s, "half a thought")
+    let key = s.tabs[0].key
+    let _ = act(mut s, .Models { open: true })
+    let _ = act(mut s, .UseModel { offer: other.clone() })
+    let t = s.tabs[0]
+    assert !s.picking && t.key != key && t.provider == "openai" && t.status.model == "gpt-6" && t.shown.len() == 3 && t.busy && written(t) == "half a thought"
+    assert t.queue == ["/resume 20270101-101500-1", "/model gpt-6", "/permissions run allow"]
+    // New sessions open with it, without closing any.
+    assert s.jobs.len() == 1 && s.jobs[0].quiet && s.jobs[0].args == ["provider", "openai"] && default_of(s) == "openai" && !s.working
+    // What the new program says of its start is not of this conversation.
+    s.tabs[0].outbox = ""
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"new\",\"model\":\"other\"}")
+    say_line(mut s, "{\"is\":\"add\",\"kind\":\"problem\",\"text\":\"Choose a model first\"}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert s.tabs[0].outbox == order("/resume 20270101-101500-1") && s.tabs[0].status.model == "gpt-6"
+    say_line(mut s, "{\"is\":\"replace\",\"entries\":[{\"kind\":\"user\",\"text\":\"hi\"}]}")
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"20270101-101500-1\",\"title\":\"Tips\",\"model\":\"a/b\"}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    s.tabs[0].outbox = ""
+    say_line(mut s, "{\"is\":\"ask\",\"id\":4,\"title\":\"Use gpt-6?\",\"detail\":\"\",\"session\":false}")
+    assert s.tabs[0].ask is .None && s.tabs[0].outbox == reply_to(4, "yes") && s.tabs[0].status.model == "gpt-6"
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"20270101-101500-1\",\"title\":\"Tips\",\"model\":\"gpt-6\",\"runs_ok\":true}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert s.tabs[0].moving && s.tabs[0].outbox.ends_with(order("/permissions run allow"))
+    say_line(mut s, "{\"is\":\"done\"}")
+    let end = s.tabs[0]
+    assert !end.moving && !end.busy && end.shown.len() == 3 && end.status.model == "gpt-6" && end.status.runs_ok && s.prefs.places == [("20270101-101500-1", "openai")]
+    // The program that changed the files is gone, so it cannot bring them back.
+    assert !can_undo(end)
+}
+
+test "a conversation that could not be carried over is said" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"1\",\"model\":\"a/b\"}")
+    write(mut s, "hi")
+    let _ = act(mut s, .Send)
+    say_line(mut s, "{\"is\":\"text\",\"text\":\"Hello\"}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    let _ = act(mut s, .UseModel { offer: Offer { provider: "openai", id: "gpt-6", name: "GPT 6" } })
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"2\",\"model\":\"gpt-6\"}")
+    for _ in 0..3 { say_line(mut s, "{\"is\":\"done\"}") }
+    let t = s.tabs[0]
+    assert !t.moving && t.shown[t.shown.len() - 1].kind == .Problem && t.status.id == "2"
+}
+
+test "on the start screen another provider changes only the program, and the last choice counts" {
+    let s = ready()
+    let _ = act(mut s, .UseModel { offer: Offer { provider: "openai", id: "gpt-6", name: "GPT 6", effort: "high", recent: true } })
+    assert is_blank(s.tabs[0]) && s.tabs[0].queue == ["/model gpt-6", "/effort high"]
+    let _ = act(mut s, .UseModel { offer: Offer { provider: "openai", id: "gpt-6-mini", name: "" } })
+    assert s.tabs[0].queue == ["/model gpt-6-mini"] && s.prefs.recent.len() == 2 && s.prefs.recent[0].id == "gpt-6-mini"
+    // Without a key it cannot be used, whoever asks for it.
+    let _ = act(mut s, .UseModel { offer: Offer { provider: "groq", id: "x", name: "" } })
+    let _ = act(mut s, .UseModel { offer: Offer { provider: "https://evil.test/v1", id: "x", name: "" } })
+    assert s.tabs[0].provider == "openai"
+}
+
+test "a session goes back to its provider, if it can still be used" {
+    let s = ready()
+    s.lists.sessions = [Past { id: "1", title: "a", project: "" }, Past { id: "2", title: "b", project: "" }, Past { id: "3", title: "c", project: "" }]
+    s.prefs.places = [("1", "openai"), ("2", "groq")]
+    for (i, want) in [(0u64, "openai"), (1u64, "openrouter"), (2u64, "openrouter")] {
+        let _ = act(mut s, .Past { at: i })
+        assert s.tabs[s.front].provider == want
+    }
+}
+
+test "the key that is typed goes to the provider in view" {
+    let s = ready()
+    let _ = act(mut s, .Page { page: .Settings })
+    let _ = act(mut s, .Section { at: 3 })
+    let _ = act(mut s, .Secret { text: "sk-1" })
+    let _ = act(mut s, .Provider { name: "groq" })
+    // Looking at another one changes nothing else.
+    assert s.secret == "" && viewing(s) == "groq" && default_of(s) == "openrouter" && s.jobs.len() == 0
+    let _ = act(mut s, .Secret { text: "gsk-1" })
+    let _ = act(mut s, .SaveSecret)
+    assert s.jobs[0].args == ["key", "groq", "--stdin"] && s.jobs[0].input == "gsk-1\n" && s.jobs[0].quiet
+    let job = s.jobs.remove(0) ?? Job { args: [] }
+    let tabs = s.tabs.len()
+    finished(mut s, job, true, "The key was saved.")
+    assert key_of(s, "groq") == "saved" && s.queries[s.queries.len() - 1].provider == "groq" && s.told_ok && s.tabs.len() == tabs
+}
+
+test "a late answer does not change who gets the key that is being typed" {
+    let s = ready()
+    let _ = act(mut s, .Page { page: .Settings })
+    let _ = act(mut s, .Section { at: 3 })
+    let status = "folder /w\naddress https://openrouter.ai/api/v1\nprovider OpenRouter\nkey saved\n$KNOWN"
+    s.has_blood = true
+    for to in ["groq", ""] {
+        if to.len() > 0 { let _ = act(mut s, .Provider { name: to.clone() }) } else { let _ = act(mut s, .Elsewhere) }
+        let seen = viewing(s)
+        let _ = act(mut s, .Secret { text: "gsk-1" })
+        finished(mut s, Job { args: ["status"] }, true, status)
+        assert s.page == .Settings && (viewing(s) == seen || s.secret == "")
+    }
+    // One that failed says nothing of what is set up.
+    finished(mut s, Job { args: ["status"], quiet: true }, false, "")
+    assert s.setup.folder == "/w"
+}
+
+test "what was copied says so for a moment" {
+    let s = ready()
+    s.tabs[0].shown.push(Shown { kind: .Reply, text: "a", pieces: pieces("```\ncode\n```\nb") })
+    s.now_ns = 1_000
+    let _ = act(mut s, .Copy { at: 0, piece: 0 })
+    assert copied_in(s, s.tabs[0], 0) == .Some(0) && copied_in(s, s.tabs[0], 1) is .None
+    assert !tick(mut s)
+    s.now_ns += COPIED_NS - 1
+    assert !tick(mut s) && copied_in(s, s.tabs[0], 0) is .Some(_)
+    let _ = act(mut s, .CopyReply { at: 0 })
+    assert !tick(mut s) && copied_in(s, s.tabs[0], 0) == .Some(WHOLE)
+    s.now_ns += COPIED_NS
+    assert tick(mut s) && copied_in(s, s.tabs[0], 0) is .None && !tick(mut s)
+}
+
+test "the picked model is found by its place, and the file keeps what was used" {
+    let s = ready()
+    let _ = act(mut s, .Models { open: true })
+    answer_models(mut s, ONE)
+    answer_models(mut s, TWO)
+    assert picked_span(s) == (0.0, 62.0)
+    let _ = act(mut s, .PickModel { by: 1 })
+    assert picked_span(s) == (94.0, 124.0) && s.reveal
+    let _ = act(mut s, .PickModel { by: -1 })
+    let _ = act(mut s, .PickModel { by: -1 })
+    assert s.at_model == 2
+    let _ = act(mut s, .UsePicked)
+    assert s.tabs[0].status.model == "gpt-6-mini" && !s.picking
+    s.prefs.custom = "http://127.0.0.1:9/v1"
+    s.prefs.places = [("1", "a\"b")]
+    let back = read_prefs(write_prefs(s.prefs))
+    assert write_prefs(back) == write_prefs(s.prefs) && back.recent.len() == 1 && back.recent[0].id == "gpt-6-mini" && back.custom == s.prefs.custom && back.places == [("1", "a\"b")]
+    assert read_prefs("{\"last\":true,\"recent\":[[1]],\"places\":\"x\"}").last
 }

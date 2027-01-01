@@ -62,7 +62,7 @@ The <code>bloodthrall</code> command, for working entirely in the terminal.<br><
 <tr><td><b>Approval of changes</b></td><td>Shows a diff of each change and requests permission once or for the session. <code>/permissions</code> changes what is allowed without asking. <code>/undo</code> reverts the changes of the last request.</td></tr>
 <tr><td><b>Sandboxed execution</b></td><td>Runs in a sandbox, on macOS and on Linux, that restricts writing to the work folder, the application's own data and the lock files of Blood.</td></tr>
 <tr><td><b>Protected credentials</b></td><td>Stores API keys in the macOS Keychain or in the keyring of the Linux desktop, never in files or environment variables. Each key is sent only to the provider it belongs to.</td></tr>
-<tr><td><b>Model choice</b></td><td>Uses OpenRouter, a key of Anthropic, OpenAI, Google Gemini or nine other providers, a local model without a key or cost, or any OpenAI-compatible API. <code>/model</code> switches models. With OpenRouter, it displays the cost of the conversation and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
+<tr><td><b>Model choice</b></td><td>Uses OpenRouter, a key of Anthropic, OpenAI, Google Gemini or nine other providers, a local model without a key or cost, or any OpenAI-compatible API. <code>/model</code> switches models, and Desktop can change to a model of another provider in the same conversation. With OpenRouter, it displays the cost of the conversation and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
 <tr><td><b>Version migration</b></td><td><code>/migrate</code> moves a project to the installed version of Blood. Blood's own conversion tool makes the mechanical changes, and the model only corrects what still fails.</td></tr>
 <tr><td><b>Learning mode</b></td><td><code>/learn</code> explains each change, each compiler error and each language concept as it appears, for users who are learning Blood.</td></tr>
 <tr><td><b>Saved sessions</b></td><td>Stores conversations locally, to be resumed with <code>/resume</code> or <code>bloodthrall --continue</code>.</td></tr>
@@ -177,6 +177,8 @@ The first time it opens, Bloodthrall Desktop offers a theme and then asks for th
 
 Press `⌘N` for a session and describe the program you need, for example: `Create a tip calculator with tests`. The panel on the right shows what changes in each file.
 
+The name of the model, under the text field, opens the list of models: the recent ones, and then those of each provider that has a key and of the local servers that are running. Choosing a model of another provider continues the same conversation with it.
+
 ### CLI
 
 The first time it runs, `bloodthrall` requests the settings it needs:
@@ -230,6 +232,7 @@ Both run the same agent, in the same sandbox, with the same tools and limits.
 | Systems | macOS | macOS, and Linux as a beta |
 | How it opens | From the Applications folder | `bloodthrall` in a terminal |
 | Several sessions at once | In tabs | In several terminals |
+| Several providers | In the same conversation, or one in each tab | One at a time |
 | Changes | In a panel, next to the conversation | As diffs within the conversation |
 | Notifications | When a session needs approval or finishes | None |
 | Appearance | 11 themes or your own colors, with fonts, sizes, spacing and corners | The Bloodthrall colors |
@@ -251,7 +254,8 @@ Both run the same agent, in the same sandbox, with the same tools and limits.
 | `bloodthrall "prompt"` | Start with a request |
 | `bloodthrall --continue` | Resume the last conversation |
 | `bloodthrall provider [name]` | Show or change the [model provider](#model-providers), by name or address |
-| `bloodthrall key` | Store or replace the key of the current provider |
+| `bloodthrall key [provider]` | Store or replace the key of the current provider, or of another one |
+| `bloodthrall models <provider>` | Check the key of a provider and print its models, for other programs |
 | `bloodthrall folder [path]` | Show or change the work folder |
 | `bloodthrall --version` | Show the version |
 
@@ -295,7 +299,9 @@ The shortcuts of Desktop are in Settings › Shortcuts.
 
 ### Model providers
 
-In Desktop, choose one in Settings › Provider and key. In the CLI, run `bloodthrall provider`. Each provider keeps its own key and its own model.
+In Desktop, add the keys in Settings › Provider and key, where a green mark shows the ones that have been verified, and choose the model in the list under the text field. In the CLI, run `bloodthrall provider`. Each provider keeps its own key and its own model.
+
+When a conversation continues with a model of another provider, that provider receives the whole conversation. Opening the list of models, or those settings, contacts each provider that has a key, to verify it and to get its models.
 
 | Provider | Command | Key | Cost |
 |---|---|---|---|
@@ -436,7 +442,7 @@ On Linux, this one removes all of them:
 secret-tool clear service bloodthrall
 ```
 
-Then delete `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloodthrall` (provider, work folder and appearance of Desktop). The projects in the work folder are not affected.
+Then delete `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloodthrall` (provider, work folder, and the appearance and recent models of Desktop). The projects in the work folder are not affected.
 
 ## Development
 
@@ -483,4 +489,4 @@ Bloodthrall is created by [MitsuriKan255](https://github.com/MitsuriKan255) and 
 
 The license does not cover the name or the logo. Modified versions must use their own: see [Name and logo](TRADEMARKS.md).
 
-The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloodthrall is an independent project and is not affiliated with or endorsed by Anomaly or any of the model providers it works with. Prebuilt releases include the licenses of the components they contain in their `licenses` folder.
+The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloodthrall is an independent project and is not affiliated with or endorsed by Anomaly or any of the model providers it works with. The logos of the providers in Desktop belong to their owners and only identify each service; their drawings come from [Lobe Icons](https://github.com/lobehub/lobe-icons), under its [MIT License](desktop/logos/LICENSE). Prebuilt releases include the licenses of the components they contain in their `licenses` folder.

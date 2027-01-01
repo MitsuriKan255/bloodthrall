@@ -15,11 +15,13 @@ site=https://github.com/MitsuriKan255/bloodthrall
 system=$(uname -s)
 # The key typed in this session, when the system has nowhere to keep it.
 typed=
-# The desktop window runs this without a terminal. Its pipes are kept aside until the program
+# It could come exported, and then every program started here would get the key.
+unset key
+# The desktop window runs these without a terminal. Its pipes are kept aside until the program
 # starts, so that nothing here reads its orders or writes among its messages, and whatever stops
 # the start ends with code 3.
 app=
-if [[ ${1-} == --app ]]; then
+if [[ ${1-} == --app || ${1-} == models ]]; then
   app=1
   exec 4<&0 5>&1 </dev/null >&2
   trap 'exit 3' EXIT
@@ -161,21 +163,38 @@ else
   keep_key() { printf '%s' "$1" | /usr/bin/secret-tool store --label="Bloodthrall ($name)" service $service account "$account" 2>/dev/null; }
 fi
 
-# Validates and saves a key. Status 1 if it has to be typed again.
-save_key() {
-  local key=$1 code check=$api/models header="Authorization: Bearer $1"
+# Nothing else goes into the settings that curl reads.
+well_formed() { [[ -n $1 && $1 != *[^A-Za-z0-9._~+/=-]* && $1 != -* ]]; }
+
+# Asks the provider about a key. Sets `verdict`: valid, rejected, unreachable or unconfirmed, and
+# then `code` is what it answered.
+check_key() {
+  local check=$api/models header="Authorization: Bearer $1"
+  well_formed "$1" || { verdict=rejected; return; }
   # The list of OpenRouter is public, so it says nothing about a key.
   [[ $api != "$openrouter" ]] || check=$api/key
   [[ -z $version ]] || header="x-api-key: $1"
-  [[ $key != *[^A-Za-z0-9._~+/=-]* && $key != -* ]] || { say "   Invalid key format: unexpected characters."; return 1; }
-  printf '   Validating… '
   code=$(printf '%s\n' "header = \"$header\"" ${version:+"header = \"anthropic-version: $version\""} | /usr/bin/curl -q -s -m 15 -o /dev/null -w '%{http_code}' -K - "$check")
   # Google and xAI answer 400 to a wrong key. A 403 may be a key with few permissions, or a network
   # that the service does not accept.
   case $wants-$code in
-    *-200) say "valid." ;;
-    *-401|required-400|optional-403) say "$name rejected the key. Try again."; return 1 ;;
-    *-000|*-) say "$name could not be reached, so the key was not validated." ;;
+    *-200) verdict=valid ;;
+    *-401|required-400|optional-403) verdict=rejected ;;
+    *-000|*-) verdict=unreachable ;;
+    *) verdict=unconfirmed ;;
+  esac
+}
+
+# Validates and saves a key. Status 1 if it has to be typed again.
+save_key() {
+  local key=$1
+  well_formed "$key" || { say "   Invalid key format: unexpected characters."; return 1; }
+  printf '   Validating… '
+  check_key "$key"
+  case $verdict in
+    valid) say "valid." ;;
+    rejected) say "$name rejected the key. Try again."; return 1 ;;
+    unreachable) say "$name could not be reached, so the key was not validated." ;;
     *) say "$name did not confirm it (HTTP $code), so the key was not validated." ;;
   esac
   if ! can_keep; then typed=$key
@@ -212,18 +231,23 @@ ask_key() {
   done
 }
 
+# Whether the chosen provider has its key.
+key_state() {
+  if [[ $wants == never ]]; then say unneeded
+  elif has_key; then say saved
+  elif [[ $wants == optional ]]; then say optional
+  elif [[ $wants == no ]]; then say unneeded
+  else say missing
+  fi
+}
+
 # For the desktop window: what is set up, without the key. It works with anything missing or broken.
 show_status() {
-  local folder= address= called= key=missing saved= version= page=
+  local folder= address= called= key=missing saved= version= page= id about base state
   [[ ! -r $choice ]] || folder=$(<"$choice")
   [[ ! -r $provider ]] || saved=$(<"$provider")
   if use_server "${saved:-$openrouter}" 2>/dev/null; then
-    address=$api called=$name
-    if [[ $wants == never ]]; then key=unneeded
-    elif has_key; then key=saved
-    elif [[ $wants == optional ]]; then key=optional
-    elif [[ $wants == no ]]; then key=unneeded
-    fi
+    address=$api called=$name key=$(key_state)
   fi
   say "folder $folder"
   say "address $address"
@@ -231,13 +255,42 @@ show_status() {
   say "key $key"
   say "keys $page"
   say "version $("$program/bloodthrall" --version)"
-  "$program/bloodthrall" --providers | sed 's/^/known /'
+  # The program is not asked about each one: this has to be quick.
+  while IFS='|' read -r id called about page base; do
+    account=$base state=missing
+    [[ $id != openrouter ]] || account=openrouter
+    [[ -n $page ]] || state=unneeded
+    ! has_key || state=saved
+    say "known $id|$called|$about|$page|$state"
+  done < <("$program/bloodthrall" --providers)
 }
 
 [[ -x $program/bloodthrall ]] || die "the program is not installed correctly. Install it again: $site#installation"
 if [[ ${1-} == status ]]; then show_status; exit 0; fi
+# A provider for this run only: the saved one is neither used nor changed.
+given=
+case ${1-} in
+  --app)
+    if [[ ${2-} == --provider ]]; then
+      given=${3-}
+      [[ -n $given ]] || die "--provider needs a name or an address."
+      shift 3
+      set -- --app "$@"
+    fi ;;
+  models)
+    given=${2-}
+    [[ -n $given ]] || die "models needs the name or the address of a provider." ;;
+  key)
+    if [[ -n ${2-} && $2 != --stdin ]]; then
+      given=$2
+      shift 2
+      set -- key "$@"
+    fi ;;
+esac
 # Until another one is chosen, it is OpenRouter.
-if [[ -r $provider ]]; then
+if [[ -n $given ]]; then
+  use_server "$given" || exit 1
+elif [[ -r $provider ]]; then
   if ! use_server "$(<"$provider")" 2>/dev/null; then
     case ${1-} in
       provider|folder|--version|--help|-h) use_server $openrouter ;;
@@ -254,8 +307,7 @@ case ${1-} in
     [[ $wants != never ]] || die "$name has no encryption (http), so a key cannot be sent to it."
     can_keep || die "there is no keyring here to store a key. Run bloodthrall, and it requests the key each time."
     if [[ ${2-} == --stdin ]]; then
-      # From a pipe, never from an argument. Not a variable that could come exported.
-      unset key
+      # From a pipe, never from an argument.
       IFS= read -r key || [[ -n $key ]] || die "no key was received."
       key=${key//[[:space:]]/}
       [[ -n $key ]] || die "no key was received."
@@ -281,6 +333,19 @@ case ${1-} in
     if (( $# > 1 )); then save_folder "$2" || exit 1; fi
     if [[ -r $choice ]]; then cat -- "$choice"; else say "$HOME/Bloodthrall"; fi
     exit ;;
+  # For the desktop window: the key of a provider, whether it works, and the models there are.
+  models)
+    state=$(key_state) verdict=
+    say "key $state" >&5
+    if [[ $state == saved ]]; then
+      check_key "$(find_key)"
+      say "check $verdict" >&5
+    fi
+    if [[ $state == missing || $verdict == rejected || $verdict == unreachable || ! -r $choice ]]; then
+      trap - EXIT
+      exit 0
+    fi
+    set -- --models ;;
   --version|--help|-h) exec "$program/bloodthrall" "$1" ;;
 esac
 
@@ -296,7 +361,7 @@ fi
 # The first time, it asks for what is missing. The desktop window is only told.
 if [[ -n $app ]]; then
   [[ -r $choice ]] || die "no work folder has been chosen. Choose one with: bloodthrall folder <path>"
-  [[ $wants != required ]] || has_key || die "there is no $name key. Save it with: bloodthrall key"
+  [[ $wants != required ]] || has_key || die "there is no $name key. Save it with: bloodthrall key${given:+ $given}"
 elif [[ ! -r $choice ]] || { [[ $wants == required ]] && can_keep && ! has_key; }; then
   say $'\n'"${red}BLOODTHRALL${off} ${dim}· the coding agent for the Blood language${off}"$'\n'
   if [[ ! -r $choice ]]; then ask_folder; say; fi
@@ -318,34 +383,41 @@ work=$(real_path "$work")
 
 umask 077
 mkdir -p "$settings/sessions" "$settings/tmp" "$settings/skills"
-find "$settings/tmp" -mindepth 1 -mtime +2 -delete 2>/dev/null
-# Only what is missing: after the first time, they are the user's to change.
-for skill in "$program"/share/skills/*/; do
-  skill=${skill%/}
-  [[ -e $settings/skills/${skill##*/} ]] || cp -R "$skill" "$settings/skills/"
-done
-# The guide to the language has to match the compiler. The one it replaces is kept.
-guide=$HOME/.blood/default/share/skill
-if [[ -r $guide/SKILL.md && -r $guide/.version && -d $settings/skills/blood ]]; then
-  new=$(<"$guide/.version") old=0.0.30
-  [[ ! -r $settings/skills/blood/.version ]] || old=$(<"$settings/skills/blood/.version")
-  if [[ $new != "$old" && $new$old != *[^0-9.]* && $(printf '%s\n' "$old" "$new" | sort -V | tail -1) == "$new" ]]; then
-    mkdir -p "$settings/skills/.replaced"
-    mv "$settings/skills/blood" "$settings/skills/.replaced/blood-$old-$(date +%Y%m%d%H%M%S)" && cp -R "$guide" "$settings/skills/blood" \
-      && rm -f "$settings/skills/blood/std.sig" "$settings/skills/blood/pkg.sig"
+
+# What a session needs in its folders. Asking for the models does without it, because several may
+# run at once.
+prepare() {
+  local skill guide new old
+  find "$settings/tmp" -mindepth 1 -mtime +2 -delete 2>/dev/null
+  # Only what is missing: after the first time, they are the user's to change.
+  for skill in "$program"/share/skills/*/; do
+    skill=${skill%/}
+    [[ -e $settings/skills/${skill##*/} ]] || cp -R "$skill" "$settings/skills/"
+  done
+  # The guide to the language has to match the compiler. The one it replaces is kept.
+  guide=$HOME/.blood/default/share/skill
+  if [[ -r $guide/SKILL.md && -r $guide/.version && -d $settings/skills/blood ]]; then
+    new=$(<"$guide/.version") old=0.0.30
+    [[ ! -r $settings/skills/blood/.version ]] || old=$(<"$settings/skills/blood/.version")
+    if [[ $new != "$old" && $new$old != *[^0-9.]* && $(printf '%s\n' "$old" "$new" | sort -V | tail -1) == "$new" ]]; then
+      mkdir -p "$settings/skills/.replaced"
+      mv "$settings/skills/blood" "$settings/skills/.replaced/blood-$old-$(date +%Y%m%d%H%M%S)" && cp -R "$guide" "$settings/skills/blood" \
+        && rm -f "$settings/skills/blood/std.sig" "$settings/skills/blood/pkg.sig"
+    fi
   fi
-fi
-[[ -e $settings/memory.md ]] || cp "$program/share/memory.md" "$settings/memory.md"
-[[ -e $work/AGENTS.md ]] || cp "$program/share/AGENTS.md" "$work/AGENTS.md"
-# Its own compiler cache: a program written by the model must not touch the one you use outside.
-# Where the disk can, the copy shares its blocks: it takes no space and saves downloading again.
-if [[ ! -d $settings/cache/blood ]]; then
-  mkdir -p "$settings/cache/blood/v1"
-  if [[ -d $HOME/.cache/blood/v1/pkgs ]]; then
-    if [[ $system == Darwin ]]; then cp -Rc "$HOME/.cache/blood/v1/pkgs" "$settings/cache/blood/v1/"
-    else cp -R --reflink=auto "$HOME/.cache/blood/v1/pkgs" "$settings/cache/blood/v1/"; fi
+  [[ -e $settings/memory.md ]] || cp "$program/share/memory.md" "$settings/memory.md"
+  [[ -e $work/AGENTS.md ]] || cp "$program/share/AGENTS.md" "$work/AGENTS.md"
+  # Its own compiler cache: a program written by the model must not touch the one you use outside.
+  # Where the disk can, the copy shares its blocks: it takes no space and saves downloading again.
+  if [[ ! -d $settings/cache/blood ]]; then
+    mkdir -p "$settings/cache/blood/v1"
+    if [[ -d $HOME/.cache/blood/v1/pkgs ]]; then
+      if [[ $system == Darwin ]]; then cp -Rc "$HOME/.cache/blood/v1/pkgs" "$settings/cache/blood/v1/"
+      else cp -R --reflink=auto "$HOME/.cache/blood/v1/pkgs" "$settings/cache/blood/v1/"; fi
+    fi
   fi
-fi
+}
+[[ ${1-} == --models ]] || prepare
 
 key=$(find_key)
 # A clean environment: whatever keys your terminal holds stay out of its reach.

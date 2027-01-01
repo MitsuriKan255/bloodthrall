@@ -48,7 +48,6 @@ test "lines of the window, good and bad" {
     assert parsed("{\"do\":\"answer\",\"id\":3,\"answer\":\"always\"}") == .Some(.Answer { id: 3, answer: .Always })
     assert parsed("{\"do\":\"stop\"}\r") == .Some(.Stop)
     assert parsed("{\"do\":\"lists\"}") == .Some(.Lists)
-    assert parsed("{\"do\":\"models\"}") == .Some(.Models)
     for bad in [
         "", "stop", "[]", "{", "{\"do\":\"stop\"} more", "{\"do\":\"run\"}", "{\"do\":1}", "{\"do\":\"send\"}", "{\"do\":\"send\",\"text\":5}",
         "{\"do\":\"answer\",\"answer\":\"yes\"}", "{\"do\":\"answer\",\"id\":\"3\",\"answer\":\"yes\"}", "{\"do\":\"answer\",\"id\":-3,\"answer\":\"yes\"}",

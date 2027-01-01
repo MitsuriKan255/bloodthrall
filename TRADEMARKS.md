@@ -26,6 +26,10 @@ The official sources are:
 2. Keep the `LICENSE` file with its copyright notice. The MIT License requires it in every copy and in every substantial part of the code.
 3. State clearly that it is based on Bloodthrall, with a link to this repository.
 
+## Logos of the model providers
+
+Bloodthrall Desktop shows the logo of each model provider next to its name, only to identify the service. These names and logos belong to their owners, who have no relation with Bloodthrall and do not endorse it. Neither the MIT License of Bloodthrall nor this document gives any right to them.
+
 ## Report a copy
 
 If you find a copy that removes the copyright notice or uses the name or the logo, [open an issue](https://github.com/MitsuriKan255/bloodthrall/issues) with a link to it.

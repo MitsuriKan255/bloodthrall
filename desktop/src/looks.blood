@@ -127,9 +127,9 @@ const SAMPLE: str = "The rate goes in `cents`, so nothing is lost. **All 3 tests
 fn sample(mut v: ui.View<Msg>, skin: Skin) {
     let st = v.style(ui.Style { border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 10.0 * skin.corner, clip_children: true })
     v.col("sample", ui.Box { gap: 12.0 * skin.air, pad: space(16.0, 14.0, 16.0, 14.0), style: st }) { mut v =>
-        shown(mut v, skin, 0, Shown { kind: .User, text: "Round the tip to the nearest cent" }, false, 600.0)
-        shown(mut v, skin, 1, Shown { kind: .Step, text: "blood test tips: 3 passed" }, false, 600.0)
-        shown(mut v, skin, 2, Shown { kind: .Reply, text: "", pieces: pieces(SAMPLE) }, false, 600.0)
+        shown(mut v, skin, 0, Shown { kind: .User, text: "Round the tip to the nearest cent" }, false, 600.0, .None)
+        shown(mut v, skin, 1, Shown { kind: .Step, text: "blood test tips: 3 passed" }, false, 600.0, .None)
+        shown(mut v, skin, 2, Shown { kind: .Reply, text: "", pieces: pieces(SAMPLE) }, false, 600.0, .None)
         v.col("lines", ui.Box {}) { mut v => change(mut v, skin, 0, "-bill * pct / 100", .Nothing); change(mut v, skin, 1, "+(bill * pct + 50) / 100", .Nothing) }
     }
 }

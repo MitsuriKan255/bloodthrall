@@ -64,41 +64,68 @@ fn told(mut v: ui.View<Msg>, skin: Skin, s: State) {
 
 /// The services, four in a row, and the field for any other. What goes under them is of the chosen one.
 fn providers(mut v: ui.View<Msg>, skin: Skin, s: State) {
-    let now = s.setup.current()
     let all = s.setup.providers
-    let other = s.elsewhere || (now is .None && s.setup.address.len() > 0)
+    let seen = viewing(s)
+    let now = all.find_index { p => p.id == seen }
+    let other = s.elsewhere || (now is .None && seen.len() > 0)
     v.col("services", ui.Box { gap: 8.0, pad: space(0.0, 4.0, 0.0, 10.0) }) { mut v =>
         for r in 0..(all.len() + 4) / 4 { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
             for i in r * 4..r * 4 + 4 {
-                if i < all.len() { service(mut v, skin, i, all[i].name, !other && now == .Some(i), .Provider { name: all[i].id.clone() }) }
-                else if i == all.len() { service(mut v, skin, i, "Another address", other, .Elsewhere) }
+                if i < all.len() { service(mut v, skin, s, i, all[i].id, all[i].name, !other && now == .Some(i), .Provider { name: all[i].id.clone() }) }
+                else if i == all.len() { service(mut v, skin, s, i, s.prefs.custom, "Other address", other, .Elsewhere) }
                 else { v.spacer("none$i", .Fill, .Fixed { pt: 1.0 }) }
             }
         } }
     }
-    if !other { if now is .Some(i) { note(mut v, skin, "about", "${all[i].about}.") }; return }
-    note(mut v, skin, "about", if now is .None && s.setup.address.len() > 0 { "In use: ${s.setup.address}" } else { "Any service with an API like the one of OpenAI. Most addresses end in /v1." })
+    if !other { if now is .Some(i) { note(mut v, skin, "about", "${all[i].about}.${if s.page == .Settings && seen == default_of(s) { " New sessions use it." } else { "" }}") }; return }
+    note(mut v, skin, "about", if seen.len() > 0 { "${seen}${if seen == default_of(s) { ". New sessions use it." } else { "" }}" } else { "Any service with an API like the one of OpenAI. Most addresses end in /v1." })
     v.row("other", ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 10.0, 0.0, 4.0) }) { mut v =>
         field(mut v, skin, "address", "https://example.com/v1", s.address) { move t => Msg.Address { text: move t } }
         press(mut v, skin, "use", "Use", "", if s.address.trim().len() > 0 && !s.working { .Plain } else { .Off }, .UseAddress)
     }
 }
-fn service(mut v: ui.View<Msg>, skin: Skin, i: u64, name: str, on: bool, move msg: Msg) {
+fn service(mut v: ui.View<Msg>, skin: Skin, s: State, i: u64, id: str, name: str, on: bool, move msg: Msg) {
     let st = v.style(ui.Style { bg: .Some(rgb(skin.raised)), hover_bg: .Some(rgb(skin.held)), border: .Some(rgb(if on { skin.mark } else { skin.edge })), border_w: if on { 2.0 } else { 1.0 }, radius: 7.0 * skin.corner })
-    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 50.0 }, gap: 9.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: st }) { mut v =>
         v.on_click(move msg)
-        let t = ink(mut v, skin, if on { skin.strong } else { skin.soft }, skin.font(13.0)); v.text_box("t", name, .Fill, .Hug, t)
-        if on { symbol(mut v, skin, "i", "checkmark", 10.0, skin.mark) }
+        logo(mut v, skin, "l", id, 17.0, if on { skin.strong } else { skin.soft })
+        v.col("w", ui.Box { gap: 1.0 }) { mut v =>
+            let t = ink(mut v, skin, if on { skin.strong } else { skin.bone }, skin.font(13.0)); v.text_box("t", name, .Fill, .Fixed { pt: 17.0 }, t)
+            let how = health(s, id)
+            let word = if id.len() == 0 { "Compatible API" } else { health_word(s, id) }
+            // The green ones also have a mark, and words: the colour is not the only sign.
+            let c = match how { _ if id.len() == 0 => skin.dim, .Good => skin.good, .Refused => skin.bad, _ => skin.dim }
+            v.row("s", ui.Box { h: .Fixed { pt: 16.0 }, gap: 1.0, align: .Center }) { mut v =>
+                if id.len() > 0 && how == .Good { symbol(mut v, skin, "i", "checkmark.circle.fill", 10.0, c) }
+                if id.len() > 0 && how == .Refused { symbol(mut v, skin, "i", "xmark.circle.fill", 10.0, c) }
+                let d = ink(mut v, skin, c, skin.font(11.0)); v.text("t", word, d)
+            }
+        }
     }
 }
+/// The key of the provider in view.
 fn key_row(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let id = viewing(s)
     // Nothing to ask for until there is an address.
-    if s.elsewhere && s.setup.current() is .Some(_) { return }
-    let about = match s.setup.key { "saved" => "Saved in the macOS Keychain. It is never shown again", "unneeded" => "${s.setup.provider} does not need one", "optional" => "Only if this service asks for one", _ => "It is stored in the macOS Keychain and never written to a file" }
-    setting(mut v, skin, 10, if s.setup.current() is .Some(_) { "${s.setup.provider} key" } else { "Key" }, about, if s.setup.key == "missing" && s.setup.keys.len() > 0 { Side.Button { text: "Create one", msg: .Open { url: s.setup.keys.clone() } } } else { Side.Plain { text: if s.setup.key == "saved" { "Saved" } else { "" } } })
-    if s.setup.key == "unneeded" { return }
+    if id.len() == 0 { return }
+    let at = s.setup.providers.find_index { p => p.id == id }
+    let (name, page) = match at { .Some(i) => (s.setup.providers[i].name.clone(), s.setup.providers[i].keys.clone()), .None => (provider_name(s, id), "") }
+    let key = key_of(s, id)
+    let about = match key {
+        "saved" => match health(s, id) {
+            .Good => "Verified. Saved in the macOS Keychain, and never shown again",
+            .Refused => "$name rejected it. Paste another one",
+            .Unreached => "Saved in the macOS Keychain. $name could not be reached to verify it",
+            _ => "Saved in the macOS Keychain. It is never shown again",
+        },
+        "unneeded" => if health(s, id) == .Silent { "$name does not need one. Open it on this computer to use its models" } else { "$name does not need one" },
+        "optional" => "Only if this service asks for one",
+        _ => "It is stored in the macOS Keychain and never written to a file",
+    }
+    setting(mut v, skin, 10, "$name key", about, if key == "missing" && page.len() > 0 { Side.Button { text: "Create one", msg: .Open { url: move page } } } else { Side.Plain { text: if key == "saved" { "Saved" } else { "" } } })
+    if key == "unneeded" { return }
     v.row("secret", ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 0.0, 0.0, 12.0) }) { mut v =>
-        field(mut v, skin, "key", if s.setup.key == "saved" { "Paste another key to replace it" } else { "Paste the key" }, masked(s.secret)) { move t => Msg.Secret { text: move t } }
+        field(mut v, skin, "key", if key == "saved" { "Paste another key to replace it" } else { "Paste the key" }, masked(s.secret)) { move t => Msg.Secret { text: move t } }
         press(mut v, skin, "save", "Save", "", if s.secret.len() > 0 && !s.working { .Plain } else { .Off }, .SaveSecret)
     }
 }
@@ -110,32 +137,49 @@ fn heading(mut v: ui.View<Msg>, skin: Skin, key: str, text: str, first: bool) {
 fn note(mut v: ui.View<Msg>, skin: Skin, key: str, text: str) { let d = ink(mut v, skin, skin.dim, skin.font(12.5, 0, 18.0)); v.text_box(key, text, .Fill, .Hug, d) }
 
 fn models(mut v: ui.View<Msg>, skin: Skin, s: State) {
-    let now = if s.front < s.tabs.len() { s.tabs[s.front].status.model.clone() } else { "" }
-    let busy = s.front < s.tabs.len() && s.tabs[s.front].busy
-    if s.front < s.tabs.len() && (levels(s, s.tabs[s.front]) ?? []).len() > 0 {
+    let has = s.front < s.tabs.len()
+    let free = !has || can_change(s.tabs[s.front])
+    if has && (levels(s, s.tabs[s.front]) ?? []).len() > 0 {
         let t = s.tabs[s.front]
         let all = levels(s, t) ?? []
-        setting(mut v, skin, 0, "Effort of ${short_model(now)}", "How long it thinks before it acts. More takes longer and usually costs more", Side.Plain { text: "" })
+        setting(mut v, skin, 0, "Effort of ${model_name(s, t.provider, t.status.model)}", "How long it thinks before it acts. More takes longer and usually costs more", Side.Plain { text: "" })
         v.row("effort", ui.Box { pad: space(0.0, 0.0, 0.0, 18.0) }) { mut v =>
             choice(mut v, skin, "c", [effort_name(e) for e in all], all.find_index({ e => e == t.status.effort }) ?? 0) { n => Msg.Effort { level: all[n].clone() } }
         }
     }
     field(mut v, skin, "find", "Search models", s.model_query) { move t => Msg.ModelQuery { text: move t } }
     v.spacer("gap", .Fill, .Fixed { pt: 6.0 })
-    if s.models_error.len() > 0 { note(mut v, skin, "error", s.models_error) }
-    else if s.models.len() == 0 { note(mut v, skin, "wait", "Loading the models…") }
-    else if busy { note(mut v, skin, "busy", "The model can be changed when this session finishes its work.") }
-    let list = found_models(s)
-    if s.models.len() > 0 && list.len() == 0 { note(mut v, skin, "none", "No model matches “${s.model_query}”.") }
-    v.col("models", ui.Box {}) { mut v =>
-        for i in 0..list.len() {
-            let m = list[i]
-            let room = if m.context > 0 { ". Context: ${m.context / 1000}k tokens" } else { "" }
-            let price = if !m.priced { "Price not published" } else if m.input == 0.0 && m.output == 0.0 { "Free" } else { "${money(m.input)} in, ${money(m.output)} out per million tokens" }
-            setting(mut v, skin, if i == 0 { 0 } else { i * 10 + 1 }, if m.name.len() > 0 { m.name.clone() } else { m.id.clone() }, "$price$room", if m.id == now { .Chosen } else if busy { Side.Plain { text: "" } } else { Side.Button { text: "Use", msg: .UseModel { id: m.id.clone() } } })
+    if !free { note(mut v, skin, "busy", "The model can be changed when this session finishes its work.") }
+    let list = rows(s, false)
+    if list.len() == 0 { note(mut v, skin, "none", if s.model_query.trim().len() > 0 { "No model matches “${s.model_query}”." } else { "No provider is ready. Add a key in Provider and key." }) }
+    let i = 0u64
+    let group = 0u64
+    while i < list.len() {
+        // Each provider with what follows it.
+        v.col_ix(group, ui.Box {}) { mut v =>
+            if list[i] is .Head { provider, name } {
+                v.row("head", ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 20.0, 0.0, 4.0) }) { mut v =>
+                    logo(mut v, skin, "l", provider, 15.0, skin.soft)
+                    let h = ink(mut v, skin, skin.strong, skin.font(15.0)); v.text("t", name, h)
+                }
+                i += 1
+            }
+            let n = 0u64
+            while i < list.len() {
+                match list[i] {
+                    .Head { .. } => break,
+                    .Say { text } => note(mut v, skin, "say", text),
+                    .Pick { offer } => {
+                        let now = has && offer.provider == s.tabs[s.front].provider && offer.id == s.tabs[s.front].status.model
+                        setting(mut v, skin, if n == 0 { 0 } else { n * 10 + 1 }, offer.name, offer.about, if now { .Chosen } else if !free || !has { Side.Plain { text: "" } } else { Side.Button { text: "Use", msg: .UseModel { offer: offer.clone() } } })
+                        n += 1
+                    },
+                }
+                i += 1
+            }
         }
+        group += 1
     }
-    if list.len() == 40 { note(mut v, skin, "more", "Search to see more models.") }
 }
 
 fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
@@ -227,6 +271,8 @@ fn palette(mut v: ui.View<Msg>, skin: Skin, s: State) {
     let veil = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, if skin.dark { 0.6 } else { 0.35 })), overlay: true })
     v.col("palette", ui.Box { h: .Fill, align: .Center, pad: space(24.0, 110.0, 24.0, 0.0), style: veil }) { mut v =>
         v.on_click(.Find { open: false })
+        // What the window does with a key does not reach what is over it.
+        v.key(.Escape, ui.Mods {}, .Stop)
         let card = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 12.0 * skin.corner, clip_children: true })
         v.col("card", ui.Box { max_w: 580.0, style: card }) { mut v =>
             v.on_click(.Nothing)

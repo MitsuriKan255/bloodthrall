@@ -1,0 +1,335 @@
+/// The providers that can be used and the models of each one. Each list is asked apart, with
+/// `bloodthrall models <provider>`, and kept for a while.
+namespace desktop
+
+/// What one provider offers.
+pub struct Shelf {
+    /// A known one by its id, or an address.
+    pub provider: str,
+    pub models: Vec<Model> = [],
+    /// Why there are no models, or empty.
+    pub error: str = "",
+    /// What it said about its key: `valid`, `rejected`, `unreachable` or `unconfirmed`.
+    pub check: str = "",
+    /// It has answered, and when.
+    pub came: bool = false,
+    pub came_ns: u64 = 0,
+    pub waiting: bool = false,
+    /// Which question it waits for: an answer to an earlier one may be about another key.
+    pub turn: u64 = 0,
+}
+
+/// A question for the launcher about the models of a provider.
+pub struct Query { pub provider: str, pub turn: u64 }
+
+/// A model that was used, with the effort it had.
+pub struct Recent { pub provider: str, pub id: str, pub name: str, pub effort: str }
+const RECENTS: u64 = 5
+/// Sessions of which the provider is remembered.
+const PLACES: u64 = 200
+
+const FRESH_NS: u64 = 600_000_000_000
+/// What went wrong is asked again sooner: a local server may have been opened meanwhile.
+const RETRY_NS: u64 = 20_000_000_000
+
+/// The provider of new sessions.
+pub fn default_of(s: State) -> str { if s.setup.current() is .Some(i) { s.setup.providers[i].id.clone() } else { s.setup.address.clone() } }
+fn known_at(s: State, provider: str) -> Option<u64> { s.setup.providers.find_index { p => p.id == provider } }
+fn shelf_at(s: State, provider: str) -> Option<u64> { s.shelves.find_index { x => x.provider == provider } }
+
+pub fn provider_name(s: State, provider: str) -> str {
+    if known_at(s, provider) is .Some(i) { return s.setup.providers[i].name.clone() }
+    let parts = provider.split("/")
+    if parts.len() > 2 { parts[2].clone() } else { provider.clone() }
+}
+
+/// Whether the key of a provider is `saved`, `missing`, `unneeded` or `optional`.
+pub fn key_of(s: State, provider: str) -> str {
+    if known_at(s, provider) is .Some(i) { return s.setup.providers[i].key.clone() }
+    for (address, key) in s.other_keys { if address == provider { return key.clone() } }
+    if provider == s.setup.address { s.setup.key.clone() } else { "optional" }
+}
+
+/// Nothing is missing to use it. An address counts only if the user wrote it in this window or chose it.
+pub fn usable(s: State, provider: str) -> bool {
+    if provider.len() == 0 { return false }
+    if known_at(s, provider) is .Some(_) { return key_of(s, provider) != "missing" }
+    provider == s.prefs.custom || provider == s.setup.address
+}
+
+/// The ones to ask for their models.
+pub fn sources(s: State) -> Vec<str> {
+    let out = [p.id.clone() for p in s.setup.providers if p.key != "missing"]
+    if s.prefs.custom.len() > 0 && known_at(s, s.prefs.custom) is .None { out.push(s.prefs.custom.clone()) }
+    out
+}
+
+/// Asks a provider for its models, unless it did not long ago. `again` forgets what it said.
+pub fn ask_for(mut s: State, provider: str, again: bool = false) {
+    if !usable(s, provider) { return }
+    let at = match shelf_at(s, provider) { .Some(i) => i, .None => { s.shelves.push(Shelf { provider: provider.clone() }); s.shelves.len() - 1 } }
+    if again { s.shelves[at] = Shelf { provider: provider.clone() } }
+    let x = s.shelves[at]
+    let lasts = if x.models.len() > 0 { FRESH_NS } else { RETRY_NS }
+    if x.waiting || (x.came && s.now_ns < x.came_ns + lasts) { return }
+    s.next += 1
+    s.shelves[at].turn = s.next
+    s.shelves[at].waiting = true
+    s.queries.push(Query { provider: provider.clone(), turn: s.next })
+}
+pub fn ask_all(mut s: State) { for p in sources(s) { ask_for(mut s, p) } }
+
+/// What `bloodthrall models` answered.
+pub fn stocked(mut s: State, q: Query, ok: bool, text: str) {
+    let .Some(at) = shelf_at(s, q.provider) else { return }
+    if s.shelves[at].turn != q.turn { return }
+    let new = Shelf { provider: q.provider.clone(), came: true, came_ns: s.now_ns, turn: q.turn }
+    if !ok { new.error = text.trim() }
+    for line in text.split("\n") {
+        if !ok { break }
+        if line.starts_with("check ") { new.check = line[6..line.len()].clone() }
+        else if line.starts_with("key ") {
+            // It may have been deleted from the Keychain meanwhile.
+            let key = line[4..line.len()].clone()
+            if known_at(s, q.provider) is .Some(i) { s.setup.providers[i].key = move key }
+            else { s.other_keys.retain { k => let (address, _) = k; address != q.provider }; s.other_keys.push((q.provider.clone(), move key)) }
+        }
+        else if read_models(line) is .Some(found) { let (models, error) = found; new.models = move models; new.error = move error }
+    }
+    s.shelves[at] = move new
+    // The names are also wanted before the list is asked again.
+    for i in 0..s.prefs.recent.len() {
+        if s.prefs.recent[i].provider != q.provider { continue }
+        if model_of(s, q.provider, s.prefs.recent[i].id) is .Some(m) { s.prefs.recent[i].name = called(m) }
+    }
+}
+
+/// How a provider is doing, from the best to the worst.
+@derive(Copy, std.Eq)
+pub enum Health { Good, Checking, Kept, Free, Unreached, Silent, Missing, Refused }
+pub fn health(s: State, provider: str) -> Health {
+    let key = key_of(s, provider)
+    if key == "missing" { return .Missing }
+    let .Some(at) = shelf_at(s, provider) else { return if key == "saved" { .Kept } else { .Free } }
+    let x = s.shelves[at]
+    if !x.came { return .Checking }
+    if key != "saved" { return if x.error.len() > 0 { .Silent } else { .Good } }
+    match x.check { "valid" => .Good, "rejected" => .Refused, "unreachable" => .Unreached, _ => .Kept }
+}
+pub fn health_word(s: State, provider: str) -> str {
+    match health(s, provider) {
+        .Good => if key_of(s, provider) == "saved" { "Verified" } else { "Connected" },
+        .Checking => "Checking…", .Kept => "Key not verified", .Free => "No key needed", .Unreached => "Not reached",
+        .Silent => if known_at(s, provider) is .Some(_) { "Not running" } else { "Not reached" },
+        .Missing => "No key", .Refused => "Key rejected",
+    }
+}
+
+/// A model that can be chosen.
+pub struct Offer { pub provider: str, pub id: str, pub name: str, pub effort: str = "", pub about: str = "", pub recent: bool = false }
+/// A line of the list of models. The first group has no provider.
+pub enum Row { Head { provider: str, name: str }, Pick { offer: Offer }, Say { text: str } }
+/// How tall each one is, to find a line without asking the screen.
+pub fn Row.tall(r: Row) -> f32 { match r { .Head { .. } => 32.0, .Pick { .. } => 30.0, .Say { .. } => 26.0 } }
+
+fn called(m: Model) -> str { if m.name.len() > 0 { m.name.clone() } else { m.id.clone() } }
+/// Each word has to be somewhere: `openai mini`.
+fn matches(words: Vec<str>, text: str) -> bool {
+    let all = std.text.ascii_lower_str(text)
+    for w in words { if !all.contains(w) { return false } }
+    true
+}
+fn price_of(m: Model) -> str {
+    let room = if m.context > 0 { ". Context: ${m.context / 1000}k tokens" } else { "" }
+    let price = if !m.priced { "Price not published" } else if m.input == 0.0 && m.output == 0.0 { "Free" } else { "${money(m.input)} in, ${money(m.output)} out per million tokens" }
+    "$price$room"
+}
+
+/// The list of models: the recent ones, and then each provider with its own.
+pub fn rows(s: State, recents: bool) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let words = [w.clone() for w in std.text.ascii_lower_str(s.model_query).split(" ") if w.len() > 0]
+    let looking = words.len() > 0
+    if recents {
+        for r in s.prefs.recent {
+            if !usable(s, r.provider) || !matches(words, "${provider_name(s, r.provider)} ${r.name} ${r.id}") { continue }
+            if out.len() == 0 { out.push(.Head { provider: "", name: "Recent" }) }
+            out.push(.Pick { offer: Offer { provider: r.provider.clone(), id: r.id.clone(), name: model_name(s, r.provider, r.id), effort: r.effort.clone(), recent: true } })
+        }
+    }
+    for p in sources(s) {
+        let name = provider_name(s, p)
+        let how = health(s, p)
+        let said = ""
+        if shelf_at(s, p) is .Some(at) {
+            let x = s.shelves[at]
+            // A provider with hundreds must not hide the ones after it.
+            let most: u64 = if looking { 60 } else if recents { 10 } else { 25 }
+            let hits = 0u64
+            for m in x.models {
+                if !matches(words, "$name ${m.name} ${m.id}") { continue }
+                if hits == 0 { out.push(.Head { provider: p.clone(), name: name.clone() }) }
+                hits += 1
+                if hits <= most { out.push(.Pick { offer: Offer { provider: p.clone(), id: m.id.clone(), name: called(m), effort: m.usual.clone(), about: price_of(m) } }) }
+            }
+            if hits > most { out.push(.Say { text: "${hits - most} more. Search to find them." }) }
+            if x.models.len() > 0 { continue }
+            said = x.error.clone()
+        }
+        // A server that is not running is not news, and neither is one that may not be there.
+        if looking || how == .Silent || (how == .Checking && key_of(s, p) == "unneeded") { continue }
+        let text = match how {
+            .Checking => "Loading the models…",
+            .Refused => "$name rejected the key. Replace it in Settings.",
+            .Unreached => "$name could not be reached.",
+            _ => if said.len() > 0 { said } else { "It has no models that can be used here." },
+        }
+        out.push(.Head { provider: p.clone(), name })
+        out.push(.Say { text })
+    }
+    out
+}
+pub fn offers(s: State) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    for r in rows(s, true) { if r is .Pick { offer } { out.push(offer.clone()) } }
+    out
+}
+/// Where the picked line starts and ends. The first one also shows its heading.
+pub fn picked_span(s: State) -> (f32, f32) {
+    let y: f32 = 0.0
+    let n = 0u64
+    for r in rows(s, true) {
+        if r is .Pick { .. } { if n == s.at_model { return (if n == 0 { 0.0 } else { y }, y + r.tall()) }; n += 1 }
+        y += r.tall()
+    }
+    (0.0, 0.0)
+}
+
+fn model_of(s: State, provider: str, id: str) -> Option<Model> {
+    let at = shelf_at(s, provider)?
+    for m in s.shelves[at].models { if m.id == id { return .Some(m.clone()) } }
+    .None
+}
+pub fn model_name(s: State, provider: str, id: str) -> str {
+    if model_of(s, provider, id) is .Some(m) { if m.name.len() > 0 { return m.name.clone() } }
+    for r in s.prefs.recent { if r.provider == provider && r.id == id && r.name.len() > 0 { return r.name.clone() } }
+    short_model(id)
+}
+
+/// The efforts that the model of this tab takes, after its own choice, which is empty. `.None` until
+/// they are known.
+pub fn levels(s: State, t: Tab) -> Option<Vec<str>> {
+    let at = shelf_at(s, t.provider)?
+    if s.shelves[at].models.len() == 0 { return .None }
+    let .Some(m) = model_of(s, t.provider, t.status.model) else { return .Some([]) }
+    let takes = m.efforts.clone()
+    if takes.len() > 0 { let _ = takes.insert(0, "") ?? () }
+    .Some(move takes)
+}
+pub fn usual_of(s: State, provider: str, id: str) -> str { if model_of(s, provider, id) is .Some(m) { m.usual.clone() } else { "" } }
+pub fn usual_effort(s: State, t: Tab) -> str { usual_of(s, t.provider, t.status.model) }
+
+/// Puts a model first among the recent ones.
+fn used(mut s: State, provider: str, id: str, effort: str) {
+    if provider.len() == 0 || id.len() == 0 || id.len() > 200 { return }
+    let name = model_name(s, provider, id)
+    s.prefs.recent.retain { r => r.provider != provider || r.id != id }
+    let _ = s.prefs.recent.insert(0, Recent { provider: provider.clone(), id: id.clone(), name, effort: effort.clone() }) ?? ()
+    while s.prefs.recent.len() > RECENTS { let _ = try s.prefs.recent.pop() }
+}
+
+/// Remembers the provider of a session, to come back to it.
+fn settle(mut s: State, id: str, provider: str) {
+    if id.len() == 0 || id.len() > 40 || provider.len() == 0 { return }
+    for (session, where) in s.prefs.places { if session == id && where == provider { return } }
+    s.prefs.places.retain { p => let (session, _) = p; session != id }
+    s.prefs.places.push((id.clone(), provider.clone()))
+    while s.prefs.places.len() > PLACES { let _ = s.prefs.places.remove(0) ?? ("", "") }
+}
+/// Where a session goes on: with its provider, if it can still be used.
+fn place_for(s: State, id: str) -> str {
+    for (session, provider) in s.prefs.places { if session == id && usable(s, provider) { return provider.clone() } }
+    default_of(s)
+}
+
+/// It can change its model now. One that is still opening has not started to work.
+pub fn can_change(t: Tab) -> bool { t.dead.len() > 0 || (!t.coming && (!t.busy || !t.greeted)) }
+
+/// Changes the model of a tab, and its provider if it is another one.
+fn use_offer(mut s: State, at: u64, o: Offer) {
+    if at >= s.tabs.len() || !can_change(s.tabs[at]) || !usable(s, o.provider) { return }
+    let other = o.provider != s.tabs[at].provider
+    used(mut s, o.provider, o.id, if o.recent { o.effort.clone() } else { "" })
+    if other || s.tabs[at].dead.len() > 0 { move_tab(mut s, at, o.provider) }
+    s.tabs[at].queue.retain { q => !q.starts_with("/model ") && !q.starts_with("/effort ") }
+    // After what brings the conversation back, and before the permissions.
+    let place = if s.tabs[at].queue.len() > 0 && !s.tabs[at].queue[0].starts_with("/permissions ") { 1u64 } else { 0u64 }
+    let _ = s.tabs[at].queue.insert(place, "/model ${o.id}") ?? ()
+    if o.recent { let _ = s.tabs[at].queue.insert(place + 1, "/effort ${if o.effort.len() > 0 { o.effort.clone() } else { "default" }}") ?? () }
+    s.tabs[at].status.model = o.id.clone()
+    s.tabs[at].status.effort = if o.recent { o.effort.clone() } else { "" }
+    if other && o.provider != default_of(s) { prefer(mut s, o.provider) }
+    take_turn(mut s, at)
+}
+
+/// New sessions open with this provider from now on. Nothing that is open changes.
+fn prefer(mut s: State, provider: str) {
+    s.jobs.push(Job { args: ["provider", provider.clone()], quiet: true })
+    // What the launcher will say, so that a session opened right now has it too.
+    s.setup.key = key_of(s, provider)
+    if known_at(s, provider) is .Some(i) {
+        let p = s.setup.providers[i].clone()
+        s.setup.address = ""; s.setup.provider = p.name.clone(); s.setup.keys = p.keys.clone()
+    } else { s.setup.address = provider.clone(); s.setup.provider = provider_name(s, provider); s.setup.keys = "" }
+}
+
+/// Gives a tab a new program with another provider, and leaves in its queue what brings the
+/// conversation back. What is in view stays as it is.
+fn move_tab(mut s: State, at: u64, provider: str) {
+    let kept: Vec<str> = []
+    for i in 0..PERMITS.len() {
+        let start = "/permissions ${PERMITS[i]} "
+        let t = s.tabs[at]
+        let asked = t.queue.find_index { q => q.starts_with(start) }
+        let ok = match i { 0 => t.status.edits_ok, 1 => t.status.runs_ok, _ => t.status.deletes_ok }
+        if asked is .Some(q) { kept.push(t.queue[q].clone()) } else if ok && !s.prefs.always[i] { kept.push("${start}allow") }
+    }
+    s.next += 1
+    let t = s.tabs[at]
+    let id = t.status.id.clone()
+    // An order such as /cost is in view, but leaves nothing to come back to.
+    let said = id.len() > 0 && (t.shown.find_index({ e => e.kind == .Reply }) is .Some(_) || s.lists.sessions.find_index({ p => p.id == id }) is .Some(_))
+    s.tabs[at].queue.clear()
+    if said { s.tabs[at].queue.push("/resume $id") } else if s.tabs[at].status.project.len() > 0 { s.tabs[at].queue.push("/project ${s.tabs[at].status.project}") }
+    for k in kept { s.tabs[at].queue.push(k.clone()) }
+    s.tabs[at].from = if said { id } else { "" }
+    s.tabs[at].key = s.next
+    s.tabs[at].provider = provider.clone()
+    s.tabs[at].outbox = "{\"do\":\"lists\"}\n"
+    s.tabs[at].moving = true
+    s.tabs[at].later = .None
+    s.tabs[at].fixed = s.tabs[at].shown.len()
+    s.tabs[at].busy = true
+    s.tabs[at].streaming = false
+    s.tabs[at].greeted = false
+    s.tabs[at].early = false
+    s.tabs[at].hush = false
+    s.tabs[at].undoing = false
+    s.tabs[at].ask = .None
+    s.tabs[at].dead = ""
+}
+/// The new program has done everything that waited.
+fn arrive(mut s: State, at: u64) {
+    if !s.tabs[at].moving || s.tabs[at].busy { return }
+    s.tabs[at].moving = false
+    let was = s.tabs[at].from.clone()
+    let now = std.mem.take(mut s.tabs[at].later)
+    if move now is .Some(status) {
+        if was.len() > 0 && status.id != was { show(mut s.tabs[at], .Problem, "The new model could not open this conversation, so it starts without it.") }
+        s.tabs[at].status = move status
+    }
+    if was.len() > 0 { let (id, provider) = (s.tabs[at].status.id.clone(), s.tabs[at].provider.clone()); settle(mut s, id, provider) }
+}
+
+/// The conversation still has changes that its program can undo.
+pub fn can_undo(t: Tab) -> bool { for i in recent_changes(t) { if i >= t.fixed { return true } }; false }

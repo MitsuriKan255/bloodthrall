@@ -13,8 +13,8 @@ pub struct Tab {
     pub key: u64,
     /// Lines that wait to be sent to its program.
     pub outbox: str = "",
-    /// How its program is opened.
-    pub args: Vec<str> = [],
+    /// Who answers: a known provider by its id, or an address. Its program is opened with it.
+    pub provider: str = "",
     pub shown: Vec<Shown> = [],
     /// The last reply is still being written.
     pub streaming: bool = false,
@@ -42,19 +42,29 @@ pub struct Tab {
     pub news: bool = false,
     /// Why its program closed, or empty.
     pub dead: str = "",
+    /// Its provider has just changed: a new program is getting the conversation, which is already in view.
+    pub moving: bool = false,
+    /// The session that the new program has to open, or empty.
+    pub from: str = "",
+    /// What the new program says of itself meanwhile.
+    pub later: Option<Status> = .None,
+    /// Changes before this one were made by an earlier program, and cannot be undone.
+    pub fixed: u64 = 0,
 }
 
 @derive(Copy, std.Eq)
 pub enum Page { Session, Settings, Setup, Welcome, Looks }
 
-/// An order for the launcher, such as `bloodthrall folder <path>`.
-pub struct Job { pub args: Vec<str>, pub input: str = "" }
+/// An order for the launcher, such as `bloodthrall folder <path>`. A quiet one is not shown, and
+/// changes nothing that is open.
+pub struct Job { pub args: Vec<str>, pub input: str = "", pub quiet: bool = false }
 
 /// Something only the system can do.
 pub enum Wish { Copy { text: str }, Open { url: str }, Reveal { path: str }, Notify { title: str, body: str, key: u64 }, PickFolder }
 
-/// A service that the launcher knows by its name.
-pub struct Provider { pub id: str, pub name: str, pub about: str }
+/// A service that the launcher knows by its name. `keys` is the page where its keys are made, and
+/// `key` whether it is saved.
+pub struct Provider { pub id: str, pub name: str, pub about: str, pub keys: str = "", pub key: str = "" }
 
 /// What `bloodthrall status` says. `keys` is the page where the keys of this provider are made.
 pub struct Setup { pub known: bool = false, pub folder: str = "", pub address: str = "", pub provider: str = "", pub key: str = "", pub keys: str = "", pub version: str = "", pub blood: bool = true, pub providers: Vec<Provider> = [] }
@@ -78,6 +88,11 @@ pub struct Prefs {
     pub letters: str = "System", pub coding: str = "Menlo",
     /// Places in the lists of `Knob`.
     pub size: u64 = 1, pub text: u64 = 1, pub code: u64 = 1, pub width: u64 = 1, pub space: u64 = 1, pub corner: u64 = 1, pub diff: u64 = 0,
+    /// The last models that were used, and the last address that is not of a known provider.
+    pub recent: Vec<Recent> = [], pub custom: str = "",
+    /// The provider of each session. It is kept here because programs in the sandbox could change it
+    /// anywhere else, and with it who gets a conversation.
+    pub places: Vec<(str, str)> = [],
 }
 fn Prefs.knob(p: Prefs, k: Knob) -> u64 { match k { .Size => p.size, .Text => p.text, .Code => p.code, .Width => p.width, .Space => p.space, .Corner => p.corner, .Diff => p.diff } }
 fn Prefs.turn(mut p: Prefs, k: Knob, to: u64) {
@@ -93,9 +108,11 @@ pub struct State {
     pub page: Page = .Session,
     pub section: u64 = 0,
     pub lists: Lists = Lists {},
-    pub models: Vec<Model> = [],
-    /// Why there are no models, or empty.
-    pub models_error: str = "",
+    pub shelves: Vec<Shelf> = [],
+    /// Questions that wait to be asked.
+    pub queries: Vec<Query> = [],
+    /// Whether an address of the user's own has a key.
+    pub other_keys: Vec<(str, str)> = [],
     pub setup: Setup = Setup {},
     pub prefs: Prefs = Prefs {},
     /// The levels of effort are in view, over the field to write.
@@ -104,7 +121,19 @@ pub struct State {
     pub finding: bool = false,
     pub query: str = "",
     pub picked: u64 = 0,
+    /// The list of models is open, over the field to write, which starts there.
+    pub picking: bool = false,
+    pub at_model: u64 = 0,
+    /// The picked one has to come into view.
+    pub reveal: bool = false,
+    /// Where the field to write is.
+    pub spot_x: f32 = 0.0, pub spot_y: f32 = 0.0,
     pub model_query: str = "",
+    /// The provider in view in the settings, or empty for the one of new sessions.
+    pub viewed: str = "",
+    /// What was copied last, which says so for a moment: its tab, its place and its piece.
+    pub copied: Option<(u64, u64, u64)> = .None,
+    pub copied_ns: u64 = 0,
     pub address: str = "",
     /// The field for another address is in view.
     pub elsewhere: bool = false,
@@ -163,7 +192,10 @@ pub enum Msg {
     RunPicked,
     Command { name: str },
     ModelQuery { text: str },
-    UseModel { id: str },
+    Models { open: bool },
+    PickModel { by: i64 },
+    UsePicked,
+    UseModel { offer: Offer },
     Levels,
     Effort { level: str },
     Learn,
@@ -204,6 +236,9 @@ pub enum Answer { Yes, Always, No }
 
 /// The keys that answer a question do nothing for this long after it appears.
 pub const SETTLE_NS: u64 = 600_000_000
+pub const COPIED_NS: u64 = 1_800_000_000
+/// The piece of a whole reply.
+pub const WHOLE: u64 = 1_000_000
 
 pub const COMMANDS: [(str, str); 10] = [
     ("/undo", "Revert the file changes of the last request"),
@@ -245,11 +280,11 @@ pub fn written(t: Tab) -> str {
     match t.draft { .Some(d) => d.doc.text().to_owned(), .None => "" }
 }
 
-/// Opens a tab at the end and shows it.
-pub fn open_tab(mut s: State, move args: Vec<str>) -> u64 {
+/// Opens a tab at the end, with this provider, and shows it.
+pub fn open_tab(mut s: State, move provider: str) -> u64 {
     s.next += 1
     let key = s.next
-    s.tabs.push(Tab { key, args: move args, draft: new_draft(key, s.window, ""), outbox: "{\"do\":\"lists\"}\n" })
+    s.tabs.push(Tab { key, provider: move provider, draft: new_draft(key, s.window, ""), outbox: "{\"do\":\"lists\"}\n" })
     s.front = s.tabs.len() - 1
     s.page = .Session
     key
@@ -303,6 +338,8 @@ fn permit(mut s: State, at: u64, which: u64, how: str) {
 fn take_turn(mut s: State, at: u64) {
     if s.tabs[at].queue.len() == 0 || s.tabs[at].busy || !s.tabs[at].greeted || s.tabs[at].dead.len() > 0 { return }
     let next = s.tabs[at].queue.remove(0) ?? ""
+    // Its price was in view when it was picked.
+    if next.starts_with("/model ") { s.tabs[at].choosing = next[7..next.len()].clone() }
     send_quietly(mut s, at, next, true)
 }
 /// 0 if it asks, 1 if it is allowed in the session in front and 2 if it always is.
@@ -317,7 +354,7 @@ pub fn permit_level(s: State, which: u64) -> u64 {
 
 /// The tab whose program is free to take an order, or a new one.
 fn front_or_new(mut s: State) -> u64 {
-    if s.front >= s.tabs.len() { let _ = open_tab(mut s, []) }
+    if s.front >= s.tabs.len() { let provider = default_of(s); let _ = open_tab(mut s, provider) }
     s.front
 }
 
@@ -328,6 +365,7 @@ pub fn hear(mut s: State, key: u64, move said: Said) -> bool {
     let grew = true
     match move said {
         .Text { text } => {
+            if s.tabs[at].moving { return false }
             let n = s.tabs[at].shown.len()
             if s.tabs[at].streaming {
                 s.tabs[at].shown[n - 1].text.push(text)
@@ -343,6 +381,8 @@ pub fn hear(mut s: State, key: u64, move said: Said) -> bool {
         .Add { kind, text } => {
             if kind == .Problem { s.tabs[at].undoing = false }
             if s.tabs[at].hush && kind == .Note { return false }
+            // What a program says when it opens is for a new conversation, and this one is not.
+            if s.tabs[at].moving && (!s.tabs[at].greeted || kind != .Problem) { return false }
             show(mut s.tabs[at], kind, text)
         },
         .Ask { ask } => {
@@ -355,8 +395,14 @@ pub fn hear(mut s: State, key: u64, move said: Said) -> bool {
             s.tabs[at].streaming = false
             if !front { s.tabs[at].news = true }
         },
-        .Status { status } => { s.tabs[at].status = move status; s.tabs[at].streaming = false; grew = false },
+        .Status { status } => {
+            if s.tabs[at].moving { s.tabs[at].later = .Some(move status); return false }
+            s.tabs[at].status = move status; s.tabs[at].streaming = false
+            grew = false
+        },
         .Replace { entries } => {
+            if s.tabs[at].moving { return false }
+            s.tabs[at].fixed = 0
             s.tabs[at].shown.clear()
             for e in entries { let (kind, text) = e; show(mut s.tabs[at], kind, text) }
         },
@@ -369,6 +415,7 @@ pub fn hear(mut s: State, key: u64, move said: Said) -> bool {
                     // The start screen offers to choose one; the list for a terminal would only hide it.
                     if !has_model(s.tabs[at]) && s.tabs[at].shown.find_index({ e => e.kind == .Problem && e.text.starts_with("Choose a model first") }) is .Some(_) { s.tabs[at].shown.clear() }
                     take_turn(mut s, at)
+                    arrive(mut s, at)
                 }
                 return false
             }
@@ -382,19 +429,24 @@ pub fn hear(mut s: State, key: u64, move said: Said) -> bool {
             s.tabs[at].choosing = ""
             if s.tabs[at].undoing {
                 s.tabs[at].undoing = false
-                for i in recent_changes(s.tabs[at]) { s.tabs[at].shown[i].gone = true }
+                for i in recent_changes(s.tabs[at]) { if i >= s.tabs[at].fixed { s.tabs[at].shown[i].gone = true } }
             }
             if worked && !front { s.tabs[at].news = true }
             if worked && s.prefs.notify && !(s.focused && front) { s.wishes.push(.Notify { title: name_of(s.tabs[at]), body: "Finished", key }) }
+            if worked && has_model(s.tabs[at]) {
+                let (provider, now) = (s.tabs[at].provider.clone(), s.tabs[at].status.clone())
+                used(mut s, provider, now.model, now.effort)
+                settle(mut s, now.id, provider)
+            }
             tell(mut s, at, "{\"do\":\"lists\"}\n")
             take_turn(mut s, at)
+            arrive(mut s, at)
         },
         .Lists { lists } => {
             s.lists = move lists
             grew = false
             if s.reopen { s.reopen = false; if s.lists.sessions.len() > 0 { let _ = act(mut s, .Past { at: 0 }) } }
         },
-        .Models { models, error } => { s.models = move models; s.models_error = move error; grew = false },
     }
     grew && front
 }
@@ -406,6 +458,7 @@ pub fn closed(mut s: State, key: u64, why: str) {
     s.tabs[at].busy = false
     s.tabs[at].streaming = false
     s.tabs[at].ask = .None
+    s.tabs[at].moving = false
 }
 
 /// A line of a change without its `+`, `-` or space.
@@ -442,7 +495,7 @@ pub fn read_setup(text: str) -> Setup {
             "key" => out.key = value,
             "keys" => out.keys = value,
             "version" => out.version = value,
-            "known" => { let p = value.split("|"); if p.len() >= 3 { out.providers.push(Provider { id: p[0].clone(), name: p[1].clone(), about: p[2].clone() }) } },
+            "known" => { let p = value.split("|"); if p.len() == 5 { out.providers.push(Provider { id: p[0].clone(), name: p[1].clone(), about: p[2].clone(), keys: p[3].clone(), key: p[4].clone() }) } },
             _ => {},
         }
     }
@@ -467,14 +520,36 @@ pub fn read_prefs(text: str) -> Prefs {
         p.letters = c.str_or("letters", "System")?
         p.coding = c.str_or("coding", "Menlo")?
         for (k, name) in KNOBS { p.turn(k, c.u64_or(name, p.knob(k))?) }
+        p.custom = c.str_or("custom", "")?
+        for r in read_table(c, "recent", 4) { if p.recent.len() < RECENTS { p.recent.push(Recent { provider: r[0].clone(), id: r[1].clone(), name: r[2].clone(), effort: r[3].clone() }) } }
+        for r in read_table(c, "places", 2) { if p.places.len() < PLACES { p.places.push((r[0].clone(), r[1].clone())) } }
         p
     }
     got ?? Prefs {}
 }
+/// Rows of texts. Without them, or with broken ones, the rest of the settings still counts.
+fn read_table(c: std.json.Cursor, name: str, wide: u64) -> Vec<Vec<str>> {
+    let got: Option<Vec<Vec<str>>> = try {
+        let out: Vec<Vec<str>> = []
+        if c.opt_field(name)? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(e) {
+                let row: Vec<str> = []
+                let cells = e
+                while cells.next_elem()? is .Some(x) { row.push(x.as_str()?) }
+                if row.len() == wide { out.push(move row) }
+            }
+        }
+        out
+    }
+    got ?? []
+}
+fn write_table(rows: Vec<Vec<str>>) -> str { "[${std.text.join(["[${std.text.join([std.json.encode(x) for x in r], ",")}]" for r in rows], ",")}]" }
 const KNOBS: [(Knob, str); 7] = [(.Size, "size"), (.Text, "text"), (.Code, "code"), (.Width, "width"), (.Space, "space"), (.Corner, "corner"), (.Diff, "diff")]
 pub fn write_prefs(p: Prefs) -> str {
     let out = "{\"last\":${p.last},\"cost\":${p.cost},\"notify\":${p.notify},\"met\":${p.met},\"always\":\"${always_named(p)}\",\"colors\":\"${seeds_out(p.seeds)}\",\"mine\":\"${match p.mine { .Some(m) => seeds_out(m), .None => "" }}\",\"letters\":${std.json.encode(p.letters)},\"coding\":${std.json.encode(p.coding)}"
     for (k, name) in KNOBS { out.push(",\"$name\":${p.knob(k)}") }
+    out.push(",\"custom\":${std.json.encode(p.custom)},\"recent\":${write_table([[r.provider.clone(), r.id.clone(), r.name.clone(), r.effort.clone()] for r in p.recent])},\"places\":${write_table([[a.clone(), b.clone()] for (a, b) in p.places])}")
     "$out}\n"
 }
 
@@ -514,38 +589,12 @@ pub fn completions(s: State, t: Tab) -> Vec<(str, str)> {
     out
 }
 
-pub fn found_models(s: State) -> Vec<Model> {
-    let q = std.text.ascii_lower_str(s.model_query.trim())
-    let out: Vec<Model> = []
-    for m in s.models {
-        if out.len() == 40 { break }
-        if q.len() == 0 || std.text.ascii_lower_str(m.id).contains(q) || std.text.ascii_lower_str(m.name).contains(q) { out.push(m.clone()) }
-    }
-    out
-}
-
-/// The efforts that the model of this tab takes, after its own choice, which is empty. `.None` until
-/// they are known.
-pub fn levels(s: State, t: Tab) -> Option<Vec<str>> {
-    if s.models.len() == 0 { return .None }
-    for m in s.models {
-        if m.id != t.status.model { continue }
-        let takes = m.efforts.clone()
-        if takes.len() > 0 { let _ = takes.insert(0, "") ?? () }
-        return .Some(move takes)
-    }
-    .Some([])
-}
-pub fn usual_effort(s: State, t: Tab) -> str {
-    for m in s.models { if m.id == t.status.model { return m.usual.clone() } }
-    ""
-}
-
 /// Tabs that were never used follow the new folder, provider or key.
 fn refresh(mut s: State) {
     s.tabs.retain { t => !is_blank(t) }
     let page = s.page
-    let _ = open_tab(mut s, [])
+    let provider = default_of(s)
+    let _ = open_tab(mut s, provider)
     s.page = page
 }
 
@@ -574,32 +623,68 @@ pub fn masked(key: str) -> str { "•".repeat(key.len()) }
 
 /// The launcher carried out a job.
 pub fn finished(mut s: State, job: Job, ok: bool, text: str) {
-    s.working = false
     let what = if job.args.len() > 0 { job.args[0].clone() } else { "" }
+    // Whatever happened, what is set up is looked at again.
+    if what == "provider" && job.quiet { s.jobs.push(Job { args: ["status"], quiet: true }); return }
+    if what == "status" && job.quiet && !ok { return }
+    // A quiet look at what is set up says nothing of the order that is in view.
+    if what != "status" || !job.quiet { s.working = false }
     if what == "status" {
         let first = !s.setup.known
+        let seen = viewing(s)
         s.setup = read_setup(text)
         s.setup.blood = s.has_blood
+        if s.setup.current() is .None && s.setup.address.len() > 0 { s.prefs.custom = s.setup.address.clone() }
+        if job.quiet { return }
+        s.elsewhere = false
+        // What was being typed was for the provider that was in view.
+        if viewing(s) != seen { s.secret = "" }
         // The welcome goes first, and then comes here by itself.
         if s.page == .Welcome || s.page == .Looks { return }
         // In the settings the field for the key is already in view.
-        if needs_setup(s.setup) { if s.page != .Settings { s.page = .Setup } } else if first { s.reopen = s.prefs.last; let _ = open_tab(mut s, []) } else { refresh(mut s) }
+        if needs_setup(s.setup) { if s.page != .Settings { s.page = .Setup } } else if first { s.reopen = s.prefs.last; let provider = default_of(s); let _ = open_tab(mut s, provider) } else { refresh(mut s) }
         return
     }
     s.told = text.trim().replace("Validating… ", "")
     s.told_ok = ok
     if ok {
-        // They belong to the server it had.
-        if what == "provider" { s.models = []; s.models_error = "" }
-        if what == "key" { s.told = "The key was saved." } else { s.told = "" }
-        s.jobs.push(Job { args: ["status"] })
+        s.told = if what == "key" { "The key was saved." } else { "" }
+        s.jobs.push(Job { args: ["status"], quiet: job.quiet })
+        if what == "key" && job.args.len() > 1 {
+            let provider = job.args[1].clone()
+            if known_at(s, provider) is .Some(i) { s.setup.providers[i].key = "saved" }
+            else { s.other_keys.retain { k => let (address, _) = k; address != provider }; s.other_keys.push((provider.clone(), "saved")) }
+            ask_for(mut s, provider, true)
+        }
     }
 }
 
-fn run_job(mut s: State, move args: Vec<str>, move input: str) {
+fn run_job(mut s: State, move args: Vec<str>, move input: str, quiet: bool = false) {
     s.told = ""
     s.working = true
-    s.jobs.push(Job { args: move args, input: move input })
+    s.jobs.push(Job { args: move args, input: move input, quiet })
+}
+
+/// The provider that the settings show, and that gets the key which is typed there. Empty while
+/// there is only a field for its address.
+pub fn viewing(s: State) -> str {
+    if s.page == .Setup { return if s.elsewhere && s.setup.current() is .Some(_) { "" } else { default_of(s) } }
+    if s.elsewhere { return s.prefs.custom.clone() }
+    if s.viewed.len() > 0 { s.viewed.clone() } else { default_of(s) }
+}
+
+/// What ends by itself. Returns whether something did.
+pub fn tick(mut s: State) -> bool {
+    if s.copied is .None { return false }
+    if s.copied_ns == 0 { s.copied_ns = s.now_ns; return false }
+    if s.now_ns < s.copied_ns + COPIED_NS { return false }
+    s.copied = .None
+    true
+}
+fn copy(mut s: State, at: u64, e: u64, piece: u64, move text: str) {
+    s.copied = .Some((s.tabs[at].key, e, piece))
+    s.copied_ns = 0
+    s.wishes.push(.Copy { text: move text })
 }
 
 /// Sends what is written. Returns whether there was something.
@@ -608,7 +693,7 @@ fn send_draft(mut s: State) -> bool {
     if at >= s.tabs.len() || s.tabs[at].busy || s.tabs[at].dead.len() > 0 { return false }
     let text = written(s.tabs[at]).trim()
     if text.len() == 0 { return false }
-    if text == "/new" || text == "/clear" { write_draft(mut s, at, ""); let _ = open_tab(mut s, []); return true }
+    if text == "/new" || text == "/clear" { write_draft(mut s, at, ""); let provider = default_of(s); let _ = open_tab(mut s, provider); return true }
     send(mut s, at, text)
     write_draft(mut s, at, "")
     true
@@ -618,7 +703,7 @@ fn close_tab(mut s: State, at: u64) {
     if at >= s.tabs.len() { return }
     let _ = try s.tabs.remove(at)
     if s.front > at || (s.front == at && s.front > 0 && s.front >= s.tabs.len()) { s.front -= 1 }
-    if s.tabs.len() == 0 { let _ = open_tab(mut s, []) }
+    if s.tabs.len() == 0 { let provider = default_of(s); let _ = open_tab(mut s, provider) }
     s.tabs[s.front].news = false
 }
 
@@ -636,16 +721,18 @@ pub fn act(mut s: State, move msg: Msg) -> bool {
 fn carry(mut s: State, move msg: Msg) -> bool {
     let at = s.front
     let leveling = s.leveling
-    // Anything else that is done closes the levels.
+    let picking = s.picking
+    // Anything else that is done closes the levels, and the list of models.
     match msg { .Edit { .. } | .Info { .. } | .Nothing | .Levels => {}, _ => s.leveling = false }
+    match msg { .Info { .. } | .Nothing | .Models { .. } | .ModelQuery { .. } | .PickModel { .. } | .UsePicked | .Effort { .. } => {}, _ => s.picking = false }
     match move msg {
         .Edit { change } => { if at < s.tabs.len() { edit(mut s.tabs[at], change) } },
         .Send => return send_draft(mut s),
         .Stop => {
-            if leveling { return false }
+            if leveling || picking { return false }
             if s.finding { s.finding = false; return false }
             if s.page == .Settings { s.page = .Session; return false }
-            if s.page == .Session && at < s.tabs.len() && s.tabs[at].busy { if s.tabs[at].ask is .Some(_) { s.tabs[at].ask = .None; refuse(mut s.tabs[at]) }; tell(mut s, at, "{\"do\":\"stop\"}\n") }
+            if s.page == .Session && at < s.tabs.len() && s.tabs[at].busy && !s.tabs[at].moving { if s.tabs[at].ask is .Some(_) { s.tabs[at].ask = .None; refuse(mut s.tabs[at]) }; tell(mut s, at, "{\"do\":\"stop\"}\n") }
         },
         .Answer { answer } => {
             if s.page != .Session || at >= s.tabs.len() { return false }
@@ -660,7 +747,7 @@ fn carry(mut s: State, move msg: Msg) -> bool {
         .New => {
             s.finding = false
             // One blank tab is enough.
-            if s.tabs.find_index({ t => is_blank(t) && t.dead.len() == 0 }) is .Some(blank) { s.front = blank; s.page = .Session } else { let _ = open_tab(mut s, []) }
+            if s.tabs.find_index({ t => is_blank(t) && t.dead.len() == 0 }) is .Some(blank) { s.front = blank; s.page = .Session } else { let provider = default_of(s); let _ = open_tab(mut s, provider) }
         },
         .Show { key } => { if place_of(s, key) is .Some(to) { s.front = to; s.tabs[to].news = false; s.page = .Session; return true } },
         .Past { at: which } => {
@@ -670,7 +757,8 @@ fn carry(mut s: State, move msg: Msg) -> bool {
             s.page = .Session
             if s.tabs.find_index({ t => t.status.id == id && !is_blank(t) }) is .Some(there) { s.front = there; s.tabs[there].news = false; return true }
             let old: Option<u64> = if at < s.tabs.len() && is_blank(s.tabs[at]) { .Some(s.tabs[at].key) } else { .None }
-            let _ = open_tab(mut s, [])
+            let provider = place_for(s, id)
+            let _ = open_tab(mut s, provider)
             let new = s.front
             s.tabs[new].coming = true
             send_quietly(mut s, new, "/resume ${id}")
@@ -691,10 +779,13 @@ fn carry(mut s: State, move msg: Msg) -> bool {
             s.page = .Settings
             s.told = ""
             s.secret = ""
-            if to == 4 && at < s.tabs.len() { tell(mut s, at, "{\"do\":\"models\"}\n") }
+            s.viewed = ""
+            s.model_query = ""
+            s.elsewhere = s.setup.current() is .None && s.setup.address.len() > 0
+            if to == 3 || to == 4 { ask_all(mut s) }
         },
-        .Copy { at: e, piece } => { if at < s.tabs.len() && e < s.tabs[at].shown.len() && piece < s.tabs[at].shown[e].pieces.len() { s.wishes.push(.Copy { text: s.tabs[at].shown[e].pieces[piece].text.clone() }) } },
-        .CopyReply { at: e } => { if at < s.tabs.len() && e < s.tabs[at].shown.len() { s.wishes.push(.Copy { text: s.tabs[at].shown[e].text.clone() }) } },
+        .Copy { at: e, piece } => { if at < s.tabs.len() && e < s.tabs[at].shown.len() && piece < s.tabs[at].shown[e].pieces.len() { let text = s.tabs[at].shown[e].pieces[piece].text.clone(); copy(mut s, at, e, piece, move text) } },
+        .CopyReply { at: e } => { if at < s.tabs.len() && e < s.tabs[at].shown.len() { let text = s.tabs[at].shown[e].text.clone(); copy(mut s, at, e, WHOLE, move text) } },
         .Comment { at: e, line } => {
             if at >= s.tabs.len() || e >= s.tabs[at].shown.len() { return false }
             let lines = s.tabs[at].shown[e].text.split("\n")
@@ -704,7 +795,7 @@ fn carry(mut s: State, move msg: Msg) -> bool {
             let draft = written(s.tabs[at]).trim_end()
             write_draft(mut s, at, "${if draft.len() > 0 { "${draft}\n\n" } else { "" }}In ${lines[0]}, about `${code}`: ")
         },
-        .Undo => { if at < s.tabs.len() && !s.tabs[at].busy { send_quietly(mut s, at, "/undo") } },
+        .Undo => { if at < s.tabs.len() && !s.tabs[at].busy && can_undo(s.tabs[at]) { send_quietly(mut s, at, "/undo") } },
         .Changes => s.changes = !s.changes,
         .Find { open } => { s.finding = open; s.query = ""; s.picked = 0 },
         .Query { text } => { s.query = move text; s.picked = 0 },
@@ -715,11 +806,23 @@ fn carry(mut s: State, move msg: Msg) -> bool {
         .Run { at: which } => { let all = found(s); s.finding = false; if which < all.len() { return act(mut s, all[which].msg.clone()) } },
         .RunPicked => { let all = found(s); s.finding = false; if s.picked < all.len() { return act(mut s, all[s.picked].msg.clone()) } },
         .Command { name } => { s.page = .Session; let to = front_or_new(mut s); write_draft(mut s, to, "${name} ") },
-        .ModelQuery { text } => s.model_query = move text,
-        .UseModel { id } => { if at < s.tabs.len() && !s.tabs[at].busy { s.tabs[at].choosing = id.clone(); send_quietly(mut s, at, "/model ${id}", true) } },
+        .ModelQuery { text } => { s.model_query = move text; s.at_model = 0; s.reveal = true },
+        .Models { open } => {
+            s.picking = open && s.page == .Session && at < s.tabs.len() && can_change(s.tabs[at])
+            s.model_query = ""
+            s.at_model = 0
+            s.finding = false
+            if s.picking { ask_all(mut s) }
+        },
+        .PickModel { by } => {
+            let n = offers(s).len()
+            if n > 0 { s.at_model = if by < 0 { (s.at_model + n - 1) % n } else { (s.at_model + 1) % n }; s.reveal = true }
+        },
+        .UsePicked => { let all = offers(s); if s.at_model < all.len() { s.picking = false; use_offer(mut s, at, all[s.at_model]) } },
+        .UseModel { offer } => use_offer(mut s, at, offer),
         .Levels => {
             s.leveling = !s.leveling && at < s.tabs.len() && !s.tabs[at].busy
-            if s.leveling { tell(mut s, at, "{\"do\":\"models\"}\n") }
+            if s.leveling { let provider = s.tabs[at].provider.clone(); ask_for(mut s, provider) }
         },
         .Effort { level } => { if at < s.tabs.len() && !s.tabs[at].busy { send_quietly(mut s, at, "/effort ${if level.len() > 0 { level } else { "default" }}", true) } },
         .Learn => { if at < s.tabs.len() && !s.tabs[at].busy { let on = s.tabs[at].status.learn; send_quietly(mut s, at, if on { "/learn off" } else { "/learn on" }, true) } },
@@ -734,15 +837,22 @@ fn carry(mut s: State, move msg: Msg) -> bool {
                 else if was { permit(mut s, i, which, "ask") }
             }
         },
-        .Provider { name } => { s.elsewhere = false; s.secret = ""; run_job(mut s, ["provider", move name], "") },
+        // In the first steps it is chosen. Afterwards it is only looked at: using one of its models chooses it.
+        .Provider { name } => {
+            s.elsewhere = false
+            s.secret = ""
+            if s.page == .Setup { run_job(mut s, ["provider", move name], "") } else { s.told = ""; ask_for(mut s, name); s.viewed = move name }
+        },
         .Elsewhere => { s.elsewhere = true; s.secret = ""; s.told = "" },
         .Address { text } => s.address = move text,
-        .UseAddress => { let to = s.address.trim(); if to.len() > 0 { s.secret = ""; run_job(mut s, ["provider", to], "") } },
+        .UseAddress => { let to = s.address.trim(); if to.len() > 0 { s.secret = ""; s.viewed = ""; run_job(mut s, ["provider", to], "") } },
         .Secret { text } => s.secret = unmasked(s.secret, text),
         .SaveSecret => {
             let key = s.secret.trim()
+            let to = viewing(s)
             s.secret = ""
-            if key.len() > 0 { run_job(mut s, ["key", "--stdin"], "${key}\n") }
+            // The open sessions only change when it is the one of new sessions.
+            if key.len() > 0 && to.len() > 0 { let quiet = to != default_of(s); run_job(mut s, ["key", to, "--stdin"], "${key}\n", quiet) }
         },
         .Folder { path } => run_job(mut s, ["folder", move path], ""),
         .PickFolder => s.wishes.push(.PickFolder),
@@ -761,14 +871,14 @@ fn carry(mut s: State, move msg: Msg) -> bool {
         .Code { name } => { if name.trim().len() > 0 { s.prefs.coding = name.trim(); s.no_code = false } },
         .OtherLetters { text } => { s.other_letters = move text; s.no_letters = false },
         .OtherCode { text } => { s.other_code = move text; s.no_code = false },
-        .Original => { s.prefs = Prefs { last: s.prefs.last, cost: s.prefs.cost, notify: s.prefs.notify, met: s.prefs.met, always: s.prefs.always, mine: s.prefs.mine }; s.hex = ""; s.other_letters = ""; s.other_code = ""; s.no_letters = false; s.no_code = false },
+        .Original => { s.prefs = Prefs { last: s.prefs.last, cost: s.prefs.cost, notify: s.prefs.notify, met: s.prefs.met, always: s.prefs.always, mine: s.prefs.mine, recent: s.prefs.recent.clone(), custom: s.prefs.custom.clone(), places: s.prefs.places.clone() }; s.hex = ""; s.other_letters = ""; s.other_code = ""; s.no_letters = false; s.no_code = false },
         .Onward => {
             if s.page == .Welcome { s.page = .Looks; return false }
             if s.page != .Looks { return false }
             s.prefs.met = true
             s.page = .Session
             // Without an answer yet, it will decide when it comes.
-            if s.setup.known { if needs_setup(s.setup) { s.page = .Setup } else { let _ = open_tab(mut s, []) } }
+            if s.setup.known { if needs_setup(s.setup) { s.page = .Setup } else { let provider = default_of(s); let _ = open_tab(mut s, provider) } }
         },
         .Info { focused } => {
             // It may have been installed meanwhile.
@@ -781,7 +891,8 @@ fn carry(mut s: State, move msg: Msg) -> bool {
             let id = s.tabs[at].status.id.clone()
             let had = !is_blank(s.tabs[at])
             let key = s.tabs[at].key
-            let _ = open_tab(mut s, [])
+            let provider = s.tabs[at].provider.clone()
+            let _ = open_tab(mut s, provider)
             if had && id.len() > 0 { let new = s.front; s.tabs[new].coming = true; send_quietly(mut s, new, "/resume ${id}") }
             if place_of(s, key) is .Some(gone) { close_tab(mut s, gone) }
             s.front = s.tabs.len() - 1

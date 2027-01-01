@@ -15,7 +15,6 @@ pub enum Request {
     Answer { id: u64, answer: Answer },
     Stop,
     Lists,
-    Models,
 }
 
 /// `.None` for a line that is not understood.
@@ -29,7 +28,6 @@ pub fn parse_line(line: [u8]) -> Option<Request> {
         let what = c.str_or("do", "")?
         if what == "stop" { Option.Some(Request.Stop) }
         else if what == "lists" { Option.Some(Request.Lists) }
-        else if what == "models" { Option.Some(Request.Models) }
         else if what == "send" {
             if c.opt_str("text")? is .Some(said) { Option.Some(Request.Send { text: said }) } else { Option.None }
         } else if what == "answer" {
@@ -102,6 +100,7 @@ pub fn lists_line(desk: Desk) -> str needs { std.sys.Fs } {
     "{\"is\":\"lists\",\"folder\":${quote(one_line(desk.root))},\"sessions\":[${std.text.join(sessions, ",")}],\"projects\":[${std.text.join(folders, ",")}],\"skills\":[${std.text.join(skills, ",")}]}"
 }
 
+/// What `--models` prints: the models there are, or why there are none.
 pub fn models_line(all: Vec<ModelInfo>, error: str) -> str {
     let list = ["{\"id\":${quote(one_line(m.id))},\"name\":${quote(one_line(m.name))},\"input\":${std.json.encode(m.input)},\"output\":${std.json.encode(m.output)},\"context\":${m.context},\"priced\":${m.priced},\"efforts\":[${std.text.join([quote(e) for e in m.efforts], ",")}],\"usual\":${quote(m.usual)}}" for m in all]
     "{\"is\":\"models\",\"models\":[${std.text.join(list, ",")}],\"error\":${quote(one_line(error))}}"
@@ -214,8 +213,6 @@ pub fn open_app(desk: Desk, opening: str, secret: str, server: Server) -> u8 nee
     defer std.sync.Channel.release(stops)
     let answers = std.sync.Shared.new(std.sync.Channel.new<(u64, Answer)>(4))
     defer release_replies(move answers)
-    let wanted = std.sync.Channel.new<()>(1)
-    defer std.sync.Channel.release(wanted)
     // Closed to end: the worker cancels what is under way and says when it has.
     let quit = std.sync.Channel.new<()>(1)
     defer std.sync.Channel.release(quit)
@@ -244,23 +241,6 @@ pub fn open_app(desk: Desk, opening: str, secret: str, server: Server) -> u8 nee
             }
             let _ = ended.try_send(())
         }
-        // Apart, so that a slow server never delays `stop` or `answer`.
-        let models = fork {
-            provide { Front.App(out.sink(), turn.share(), answers.share()), Brain.Live(secret.clone(), server.clone()) } {
-                while true {
-                    let next: Option<()> = try wanted.recv()
-                    if next is .None { break }
-                    try {
-                        let all = Brain.models()?
-                        let _ = out.send(models_line(all, ""))
-                    } catch {
-                        ApiError { text } => { let _ = out.send(models_line([], text)) },
-                        Stopped {} => (),
-                    }
-                }
-            }
-        }
-
         // The order it was started with goes in as if the window had sent it.
         let first = opening.trim()
         let leaving = first.len() > 0 && said(mut app, turn, out, orders, first, true)
@@ -277,7 +257,6 @@ pub fn open_app(desk: Desk, opening: str, secret: str, server: Server) -> u8 nee
                     .Answer { id, answer } => if turn.with({ t => t.take(id) }) { answers.with { ch => { let _ = ch.try_send((id, answer)) } } },
                     .Stop => { let _ = stops.try_send(()) },
                     .Lists => { let _ = out.send(lists_line(desk)) },
-                    .Models => { let _ = wanted.try_send(()) },
                 }
                 if leaving { break }
             }
@@ -287,14 +266,12 @@ pub fn open_app(desk: Desk, opening: str, secret: str, server: Server) -> u8 nee
         std.sync.Channel.close(quit)
         std.sync.Channel.close(orders)
         answers.with { ch => std.sync.Channel.close(ch) }
-        std.sync.Channel.close(wanted)
         let _ = ended.recv_timeout(STOP_NS)
         std.sync.Channel.close(out)
         let _ = written.recv_timeout(FLUSH_NS)
         std.sys.Process.exit(0)
         std.tasks.Task.cancel(move writer)
         std.tasks.Task.cancel(move worker)
-        std.tasks.Task.cancel(move models)
     }
     0
 }

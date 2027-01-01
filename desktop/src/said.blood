@@ -36,7 +36,6 @@ pub enum Said {
     Replace { entries: Vec<(Kind, str)> },
     Done,
     Lists { lists: Lists },
-    Models { models: Vec<Model>, error: str },
 }
 
 priv fn kind_of(name: str) -> Option<Kind> {
@@ -93,22 +92,28 @@ priv fn read_line(line: str) -> Option<Said> fails { std.json.Bad } {
             }
             .Some(.Lists { lists: move l })
         },
-        "models" => {
-            let out: Vec<Model> = []
-            if c.opt_field("models")? is .Some(found) {
-                let list = found
-                while list.next_elem()? is .Some(e) {
-                    let efforts: Vec<str> = []
-                    if e.opt_field("efforts")? is .Some(levels) {
-                        let each = levels
-                        while each.next_elem()? is .Some(l) { efforts.push(l.as_str()?) }
-                    }
-                    out.push(Model { efforts: move efforts, usual: e.str_or("usual", "")?, id: e.str_or("id", "")?, name: e.str_or("name", "")?, input: e.f64_or("input", 0.0)?, output: e.f64_or("output", 0.0)?, context: e.u64_or("context", 0)?, priced: e.bool_or("priced", false)? })
-                }
-            }
-            .Some(.Models { models: move out, error: c.str_or("error", "")? })
-        },
         _ => .None,
+    }
+}
+
+/// The line of `bloodthrall models` with the models, and why there are none.
+pub fn read_models(line: str) -> Option<(Vec<Model>, str)> {
+    try {
+        let c = std.json.Cursor.new(line)
+        if c.str_or("is", "")? != "models" { return .None }
+        let out: Vec<Model> = []
+        if c.opt_field("models")? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(e) {
+                let efforts: Vec<str> = []
+                if e.opt_field("efforts")? is .Some(levels) {
+                    let each = levels
+                    while each.next_elem()? is .Some(l) { efforts.push(l.as_str()?) }
+                }
+                out.push(Model { efforts: move efforts, usual: e.str_or("usual", "")?, id: e.str_or("id", "")?, name: e.str_or("name", "")?, input: e.f64_or("input", 0.0)?, output: e.f64_or("output", 0.0)?, context: e.u64_or("context", 0)?, priced: e.bool_or("priced", false)? })
+            }
+        }
+        (move out, c.str_or("error", "")?)
     }
 }
 

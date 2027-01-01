@@ -38,14 +38,42 @@ def window(c, launcher, orders, home=None, prefs=None, wait=True):
     return out
 
 
-def engine(c):
-    """What `bin/bloodthrall` does, with the folders and the server of the case."""
-    cmd, env = term.Term.command(c.work, c.settings, c.api, ["--app"])
-    cmd = ["/usr/bin/env", "-i"] + ["%s=%s" % kv for kv in env.items()] + cmd
+LAUNCHER = """#!%s
+import json, os, sys
+WORK, DEFAULT, KNOWN, ENGINES = json.loads(%r)
+args = sys.argv[1:]
+id = args[args.index("--provider") + 1] if "--provider" in args else args[1] if len(args) > 1 else ""
+if args[0] == "status":
+    now = open(DEFAULT).read()
+    one = [k for k in KNOWN if k[0] == now][0]
+    print("folder %%s\\naddress %%s\\nprovider %%s\\nkey saved\\nversion 0.0.0" %% (WORK, one[4], one[1]))
+    for k in KNOWN:
+        print("known " + "|".join(k[:4] + ["saved" if k[0] in ENGINES else "missing" if k[3] else "unneeded"]))
+elif args[0] == "provider":
+    open(DEFAULT, "w").write(id)
+elif args[0] == "models" and id not in ENGINES:
+    print('key unneeded\\n{"is":"models","models":[],"error":"It does not answer."}')
+else:
+    cmd, env = ENGINES[id]
+    os.chdir(WORK)
+    if args[0] == "models":
+        print("key saved\\ncheck valid", flush=True)
+        os.execve(cmd[0], cmd + ["--models"], env)
+    os.execve(cmd[0], cmd + [a for a in args if a not in ("--provider", id)], env)
+"""
+
+
+def engine(c, other=None):
+    """What `bin/bloodthrall` does, with the folders and the server of the case. `other` is a case whose server is OpenAI."""
+    known = subprocess.run([term.PROGRAM + "/bloodthrall", "--providers"], capture_output=True, text=True).stdout.splitlines()
+    engines = {"openrouter": term.Term.command(c.work, c.settings, c.api, [])}
+    if other:
+        engines["openai"] = term.Term.command(c.work, c.settings, other.api, [], plain="openai")
+    with open(c.dir + "/default", "w") as f:
+        f.write("openrouter")
     path = c.dir + "/launcher"
     with open(path, "w") as f:
-        f.write("#!/bin/bash\nif [[ $1 == status ]]; then printf 'folder %s\\naddress x\\nprovider OpenRouter\\nkey saved\\nversion 0.0.0\\n' " + shlex.quote(c.work) + "; exit; fi\n")
-        f.write("cd " + shlex.quote(c.work) + "\nexec " + " ".join(shlex.quote(a) for a in cmd) + ' "${@:2}"\n')
+        f.write(LAUNCHER % (sys.executable, json.dumps([c.work, c.dir + "/default", [k.split("|") for k in known], engines])))
     os.chmod(path, 0o755)
     return path
 
@@ -96,14 +124,44 @@ def permissions(c):
 permissions.script = run.build_a_program.script
 
 
+def two_providers(c):
+    """One conversation with a model of each provider, and later it opens with the last one."""
+    other = run.Case(script=[{"text": "Second answer."}, {"text": "Third answer."}], plain="openai")
+    try:
+        def asked(case):
+            with open(case.log) as f:
+                return [json.loads(l) for l in f]
+        launcher, kept = engine(c, other), c.dir + "/home/.config/bloodthrall/desktop.json"
+        window(c, launcher, ["idle", "type my first question", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/two-1.png", "click 480 777", "wait 2000", "shot SHOT/two-2.png",
+                             "type gpt", "wait 300", "key enter", "wait 300", "idle", "wait 300", "type my second question", "key enter", "wait 300", "idle", "wait 400", "shot SHOT/two-3.png", "quit"])
+        # Each server only got its own question, and the second one the whole conversation.
+        first, second = asked(c), asked(other)
+        assert len(first) == len(second) == 1 and "second question" not in json.dumps(first)
+        assert all(t in json.dumps(second) for t in ("my first question", "First answer", "my second question")) and second[0]["model"] == "gpt-5.4", second
+        with open(kept) as f:
+            prefs = json.load(f)
+        assert [p[1] for p in prefs["places"]] == ["openai"] and [r[0] for r in prefs["recent"]] == ["openai", "openrouter"], prefs
+        assert open(c.dir + "/default").read() == "openai" and len([n for n in os.listdir(c.settings + "/sessions") if n.endswith(".jsonl")]) == 1, os.listdir(c.settings + "/sessions")
+        with open(c.dir + "/default", "w") as f:
+            f.write("openrouter")
+        window(c, launcher, ["idle", "wait 300", "click 80 163", "wait 300", "idle", "wait 300", "type my third question", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/two-4.png", "quit"], prefs=prefs)
+        assert len(asked(c)) == 1 and len(asked(other)) == 2 and "my third question" in json.dumps(asked(other)[1])
+        assert not alive(c), alive(c)
+    finally:
+        other.close()
+
+
+two_providers.script = [{"text": "First answer.\n\n```blood\nlet a = 1\n```\n"}]
+
+
 def first_steps(c):
     """The real launcher: the welcome, a theme, and without a key it asks for it, saves it in the Keychain and starts."""
     app, home, cmd = run.made_up_launcher(c)
     os.makedirs(c.dir + "/projects")
     done = subprocess.run(cmd + ["folder", c.dir + "/projects"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    window(c, cmd[0], ["wait 1500", "shot SHOT/welcome-1.png", "key enter", "wait 300", "click 870 130", "wait 300", "shot SHOT/welcome-2.png", "key enter", "wait 400", "shot SHOT/first-1.png", "click 500 603", "wait 200", "type sk-or-good-made-up", "wait 200", "shot SHOT/first-2.png", "click 934 603", "wait 1500", "shot SHOT/first-3.png",
-                       "click 934 663", "idle", "wait 500", "shot SHOT/first-4.png", "quit"], home=home, prefs="none")
+    window(c, cmd[0], ["wait 1500", "shot SHOT/welcome-1.png", "key enter", "wait 300", "click 870 130", "wait 300", "shot SHOT/welcome-2.png", "key enter", "wait 400", "shot SHOT/first-1.png", "click 500 659", "wait 200", "type sk-or-good-made-up", "wait 200", "shot SHOT/first-2.png", "click 934 659", "wait 1500", "shot SHOT/first-3.png",
+                       "click 934 719", "idle", "wait 500", "shot SHOT/first-4.png", "quit"], home=home, prefs="none")
     with open(home + "/.config/bloodthrall/desktop.json") as f:
         kept = json.load(f)
     assert kept["met"] and kept["colors"].startswith("#0B120D"), kept
@@ -130,8 +188,7 @@ def packaged(c):
     for args in (["folder", c.dir + "/projects"], ["provider", c.api]):
         done = subprocess.run([launcher] + args, env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
-    p = window(c, "", ["idle", "wait 500", "shot SHOT/app-1.png", "wait 9000", "click 512 458", "wait 900", "shot SHOT/app-3.png", "click 1061 205", "wait 300", "idle", "wait 500", "shot SHOT/app-4.png",
-                       "click 80 62", "idle", "wait 300", "type hello", "key enter", "wait 400", "idle", "wait 400", "shot SHOT/app-2.png", "quit"], home=home, wait=False)
+    p = window(c, "", ["idle", "wait 500", "shot SHOT/app-1.png", "wait 9000", "click 512 458", "wait 1500", "shot SHOT/app-3.png", "type gemma", "wait 300", "key enter", "wait 300", "idle", "wait 500", "shot SHOT/app-4.png", "type hello", "key enter", "wait 400", "idle", "wait 400", "shot SHOT/app-2.png", "quit"], home=home, wait=False)
     time.sleep(4)
     def used():
         h, m = subprocess.run(["ps", "-o", "time=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip().rsplit(":", 1)
@@ -152,7 +209,7 @@ def packaged(c):
 
 packaged.plain = True
 
-CASES = [builds_a_program, denies, permissions, first_steps, packaged]
+CASES = [builds_a_program, denies, permissions, two_providers, first_steps, packaged]
 if __name__ == "__main__":
     wanted = sys.argv[2:]
     bad = 0

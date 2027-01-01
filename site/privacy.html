@@ -73,12 +73,14 @@
   <ul class="plain">
     <li>Your projects, in the work folder you choose.</li>
     <li>Sessions, settings, skills and instructions, in <code>~/.bloodthrall</code>. Sessions are saved as plain text and include your requests and the files the model read.</li>
-    <li>The chosen provider, the work folder and the appearance of Desktop, in <code>~/.config/bloodthrall</code>.</li>
+    <li>The chosen provider and the work folder, in <code>~/.config/bloodthrall</code>. Desktop also keeps there its appearance, the last models you used and which provider each session used.</li>
     <li>API keys, in the macOS Keychain or in the keyring of your Linux desktop.</li>
   </ul>
   <h3>What is sent, and to whom</h3>
   <ul class="plain">
     <li>To the model provider you choose: your requests, the conversation, the instructions, the files and results the model reads, and your API key for that provider. Each key is sent only to the provider it belongs to. What it does with the data depends on its own policy.</li>
+    <li>In Desktop, if you continue a conversation with a model of another provider, that provider receives the whole conversation.</li>
+    <li>Opening the list of models or the provider settings of Desktop contacts each provider whose key you have saved, to verify the key and get its list of models. It sends the key of that provider and nothing of your conversations. It also looks for Ollama and LM Studio on your computer.</li>
     <li>With OpenRouter, the request also reaches the company that runs the selected model. Bloodthrall asks OpenRouter to use only providers that do not collect data. Read the <a href="https://openrouter.ai/privacy">privacy policy of OpenRouter</a> and the terms of the model.</li>
     <li>With Ollama, LM Studio or another server on your computer, requests do not leave it.</li>
   </ul>

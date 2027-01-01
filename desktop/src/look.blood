@@ -41,6 +41,24 @@ fn symbol(mut v: ui.View<Msg>, skin: Skin, key: str, name: str, size: f32, c: u3
     v.icon_styled(key, name, ui.Size { w: side, h: side }, ui.IconSpec { pt_size: size, weight: 1 }, s)
 }
 
+/// The logos of `icons.ttf`, in the order of its letters.
+const LOGO_IDS: [str; 15] = ["openrouter", "anthropic", "openai", "gemini", "deepseek", "xai", "mistral", "groq", "moonshot", "zai", "cerebras", "together", "fireworks", "ollama", "lmstudio"]
+/// The logo of a provider, or a neutral symbol for one without it.
+fn logo(mut v: ui.View<Msg>, skin: Skin, key: str, provider: str, size: f32, c: u32) {
+    let side = (size + 4.0).round()
+    v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+        match LOGO_IDS[..].find_index({ x => x == provider }) {
+            .Some(i) => {
+                let letter = ""
+                letter.push_char(std.text.Char.check(0xE000 + i.to_u32()) ?? ' ')
+                let s = ink(mut v, skin, c, ui.Font { size_pt: size, face: LOGOS, explicit_face: true, line_height: size })
+                v.text_box("t", letter, .Fixed { pt: size }, .Fixed { pt: size }, s)
+            },
+            .None => symbol(mut v, skin, "i", "network", size - 3.0, c),
+        }
+    }
+}
+
 /// A row of the sidebar or of a menu.
 fn entry(mut v: ui.View<Msg>, skin: Skin, key: str, icon: str, label: str, hint: str, on: bool, move msg: Msg) {
     let st = v.style(ui.Style { bg: if on { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(if on { skin.held } else { skin.over })), radius: 6.0 * skin.corner })
@@ -68,6 +86,18 @@ fn word(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, size: f32, c: u32
     v.row(key, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 4.0), style: st }) { mut v =>
         v.on_click(move msg)
         let t = ink(mut v, skin, c, skin.font(size)); v.text("t", label, t)
+    }
+}
+
+/// A word that copies something, and says for a moment that it did.
+fn copy_word(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, done: bool, move msg: Msg) {
+    if !done { word(mut v, skin, key, label, 11.5, skin.dim, move msg); return }
+    // The mark comes up into its place.
+    let st = v.style(ui.Style { fade_enter: true, enter_dy: 4.0 })
+    v.row("$key-done", ui.Box { w: .Hug, gap: 1.0, align: .Center, pad: ui.Insets.xy(6.0, 3.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        symbol(mut v, skin, "i", "checkmark", 10.0, skin.good)
+        let t = ink(mut v, skin, skin.bone, skin.font(11.5)); v.text("t", "Copied", t)
     }
 }
 

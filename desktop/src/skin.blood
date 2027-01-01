@@ -12,7 +12,8 @@ pub const THEMES: [(str, u32, u32, u32, bool); 11] = [
 ]
 pub fn theme(at: u64) -> Seeds { let (_, ground, ink, accent, tinted) = THEMES[at]; Seeds { ground, ink, accent, tinted } }
 
-/// Faces of the window besides `MONO`: the one for reading, its bold, and one for each name in the lists.
+/// Faces of the window besides `MONO`: the logos of the providers, the one for reading, its bold, and one for each name in the lists.
+const LOGOS: u8 = 19
 const READ: u8 = 17
 const READ_BOLD: u8 = 18
 const FIRST_LETTER: u8 = 20
@@ -93,6 +94,8 @@ pub struct Skin {
     pub fill: u32, pub bright: u32, pub on_fill: u32, pub on_fill_soft: u32,
     /// What failed is red in any theme.
     pub bad: u32, pub bad_soft: u32,
+    /// What works is green in any theme.
+    pub good: u32,
     pub more: u32, pub more_ink: u32, pub less: u32, pub less_ink: u32, pub line_over: u32,
     pub logo: [u32; 5],
     /// The background is not light.
@@ -107,7 +110,7 @@ fn original() -> Skin {
     Skin {
         ground: 0x000000, panel: 0x0b0304, raised: 0x160608, over: 0x1c0508, quiet: 0x260509, quiet_over: 0x3a080f, held: 0x2a060c, hair: 0x2c060b, edge: 0x4a0a13, alert: 0x8a0f1e, off: 0x3a1116,
         strong: 0xffffff, bone: 0xe8e0e0, soft: 0xc9b6b8, dim: 0xbd7a81, mark: 0xff2a3c, rose: 0xff8d96, code_ink: 0xffb9bf,
-        fill: 0xc60818, bright: 0xe50e22, on_fill: 0xffffff, on_fill_soft: 0xffd0d3, bad: 0xff2a3c, bad_soft: 0xff8d96,
+        fill: 0xc60818, bright: 0xe50e22, on_fill: 0xffffff, on_fill_soft: 0xffd0d3, bad: 0xff2a3c, bad_soft: 0xff8d96, good: 0x3fd07a,
         more: 0x33070e, more_ink: 0xffffff, less: 0x150306, less_ink: 0xff8d96, line_over: 0x3f0a13,
         logo: [0xff4450, 0xff1a2c, 0xe50e22, 0xc60818, 0xa80412], dark: true,
     }
@@ -150,6 +153,7 @@ pub fn dye(s: Seeds) -> Skin {
         mark: legible(accent, s.ground, held, 4.5), rose: legible(mix(accent, ink, 0.45), s.ground, held, 4.5), code_ink: legible(mix(accent, ink, 0.45), s.ground, held, 4.5),
         fill, bright: mix(fill, if pale { 0xffffff } else { 0x000000 }, 0.14), on_fill, on_fill_soft: mix(on_fill, fill, 0.12),
         bad: legible(red, s.ground, held, 4.5), bad_soft: legible(mix(red, ink, 0.4), s.ground, held, 4.5),
+        good: legible(if dark { 0x3fd07a } else { 0x14783a }, s.ground, held, 4.5),
         more: mix(s.ground, accent, 0.2), more_ink: readable(mix(ink, far, 0.7), mix(s.ground, accent, 0.2), 4.5), less: mix(s.ground, accent, 0.07), less_ink: readable(mix(accent, ink, 0.45), mix(s.ground, accent, 0.07), 4.5), line_over: mix(s.ground, accent, 0.26),
         logo: [mix(accent, 0xffffff, 0.16), accent, mix(accent, 0x000000, 0.1), mix(accent, 0x000000, 0.22), mix(accent, 0x000000, 0.34)], dark,
     }

@@ -56,7 +56,7 @@ fn efforts(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, wide: f32) {
         let all = levels(s, t) ?? []
         if all.len() == 0 {
             let d = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(12.5, 0, 18.0), pad: ui.Insets.xy(10.0, 6.0) })
-            v.text_box("none", if s.models_error.len() > 0 { s.models_error.clone() } else if s.models.len() == 0 { "Loading the levels…" } else { "This model does not let you choose its effort." }, .Fill, .Hug, d)
+            v.text_box("none", efforts_missing(s, t), .Fill, .Hug, d)
         }
         for i in 0..all.len() {
             let on = all[i] == t.status.effort
@@ -68,6 +68,119 @@ fn efforts(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, wide: f32) {
                 if on { symbol(mut v, skin, "on", "checkmark", 10.5, skin.mark) }
             }
         }
+    }
+}
+
+/// Who answers, and its model. It opens the list of models.
+fn model_word(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, room: f32) {
+    let chosen = has_model(t)
+    let name = if !chosen { "Choose a model" } else if t.status.model.len() == 0 { "Starting…" } else { model_name(s, t.provider, t.status.model) }
+    let f = skin.font(12.5)
+    // The logo, the arrow and the spaces.
+    let left = room - 58.0
+    let who = "${provider_name(s, t.provider)} /"
+    let wide = v.measure_text(who, f) + 5.0
+    let both = t.provider.len() > 0 && wide + std.num.min<f32>(v.measure_text(name, f), 110.0) <= left
+    let st = v.style(ui.Style { bg: if s.picking { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(skin.over)), radius: 5.0 * skin.corner })
+    v.row("model", ui.Box { w: .Hug, gap: 5.0, align: .Center, pad: ui.Insets.xy(5.0, 2.0), style: st }) { mut v =>
+        v.on_click(.Models { open: !s.picking })
+        if t.provider.len() > 0 { logo(mut v, skin, "l", t.provider, 14.0, skin.soft) }
+        if both { let d = ink(mut v, skin, skin.dim, f); v.text("p", who, d) }
+        let n = ink(mut v, skin, if chosen { skin.bone } else { skin.mark }, f); v.text("n", skin.fit(name, if both { left - wide } else { left }, 12.5), n)
+        symbol(mut v, skin, "c", "chevron.down", 8.0, skin.dim)
+    }
+}
+fn efforts_missing(s: State, t: Tab) -> str {
+    for x in s.shelves { if x.provider == t.provider && x.came && x.models.len() == 0 { return if x.error.len() > 0 { x.error.clone() } else { "The levels could not be loaded." } } }
+    if levels(s, t) is .None { "Loading the levels…" } else { "This model does not let you choose its effort." }
+}
+
+const PICKER_WIDE: f32 = 500.0
+/// The list of models, over the field to write. What is under it waits.
+fn picker(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab) {
+    let (x, y) = (s.spot_x, s.spot_y)
+    let list = rows(s, true)
+    let all: f32 = 12.0
+    for r in list { all += r.tall() }
+    // The heading and the foot, with their lines.
+    let rest: f32 = 88.0
+    let tall = std.num.max<f32>(180.0, std.num.min<f32>(std.num.min<f32>(all + rest, 520.0), y - 8.0 - 12.0))
+    let wide = std.num.min<f32>(PICKER_WIDE, v.width() - x - 24.0)
+    let whole = v.style(ui.Style { overlay: true })
+    v.col("picker", ui.Box { h: .Fill, pad: space(x, std.num.max<f32>(12.0, y - 8.0 - tall), 0.0, 0.0), style: whole }) { mut v =>
+        v.on_click(.Models { open: false })
+        v.key(.Escape, ui.Mods {}, .Stop)
+        let card = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 12.0 * skin.corner, clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if skin.dark { 0.5 } else { 0.18 } })
+        v.col("card", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: tall }, style: card }) { mut v =>
+            v.on_click(.Nothing)
+            v.row("q", ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: space(14.0, 0.0, 10.0, 0.0) }) { mut v =>
+                symbol(mut v, skin, "i", "magnifyingglass", 12.5, skin.dim)
+                v.row("f", ui.Box { align: .Center }) { mut v =>
+                    let f = v.style(ui.Style { color: .Some(rgb(if s.model_query.len() > 0 { skin.strong } else { skin.dim })), bg: .Some(rgb(skin.raised)), caret_ink: .Some(rgb(skin.mark)), font: skin.font(13.5) })
+                    v.field("query", "Search models", s.model_query, ui.FieldSpec { h: .Fixed { pt: 28.0 }, font: .Some(skin.font(13.5)), style: f }) { move t => Msg.ModelQuery { text: move t } }
+                    v.on_key(.Enter, ui.Mods {}, .UsePicked)
+                    v.on_key(.Down, ui.Mods {}, .PickModel { by: 1 })
+                    v.on_key(.Up, ui.Mods {}, .PickModel { by: -1 })
+                }
+                word(mut v, skin, "more", "Providers…", 12.0, skin.dim, .Section { at: 3 })
+            }
+            line(mut v, skin, "l", false)
+            v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets.all(6.0) }) { mut v =>
+                let n = 0u64
+                for i in 0..list.len() {
+                    match list[i] {
+                        .Head { provider, name } => v.row_ix(i, ui.Box { h: .Fixed { pt: list[i].tall() }, gap: 7.0, align: .End, pad: space(10.0, 0.0, 10.0, 6.0) }) { mut v =>
+                            if provider.len() > 0 { logo(mut v, skin, "l", provider, 13.0, skin.soft) }
+                            let h = ink(mut v, skin, skin.soft, skin.font(12.0)); v.text_box("t", name, .Fill, .Fixed { pt: 16.0 }, h)
+                        },
+                        .Say { text } => v.row_ix(i, ui.Box { h: .Fixed { pt: list[i].tall() }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                            let d = ink(mut v, skin, skin.dim, skin.font(12.0)); v.text("t", skin.fit(text, wide - 40.0, 12.0), d)
+                        },
+                        .Pick { offer } => { offered(mut v, skin, s, t, i, offer, n == s.at_model, wide); n += 1 },
+                    }
+                }
+                if list.len() == 0 { let d = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(12.5), pad: ui.Insets.xy(10.0, 8.0) }); v.text("none", if s.model_query.trim().len() > 0 { "No model matches “${skin.fit(s.model_query, 200.0, 12.5)}”." } else { "No provider is ready. Add a key in Providers." }, d) }
+            }
+            line(mut v, skin, "m", false)
+            v.row("foot", ui.Box { h: .Fixed { pt: 42.0 }, gap: 1.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                let all = levels(s, t) ?? []
+                let d = ink(mut v, skin, skin.dim, skin.font(11.5))
+                if all.len() == 0 { v.text("none", if has_model(t) && t.status.model.len() > 0 { skin.fit(efforts_missing(s, t), wide - 40.0, 11.5) } else { "Choose a model to start" }, d) }
+                else {
+                    v.text("e", "Effort", d)
+                    v.spacer("g", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+                    for i in 0..all.len() {
+                        let on = all[i] == t.status.effort
+                        let st = v.style(ui.Style { bg: if on { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(if on { skin.held } else { skin.quiet })), radius: 5.0 * skin.corner })
+                        v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 4.0), style: st }) { mut v =>
+                            v.on_click(.Effort { level: all[i].clone() })
+                            let c = ink(mut v, skin, if on { skin.strong } else { skin.soft }, skin.font(11.5)); v.text("t", effort_name(all[i]), c)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn offered(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, i: u64, o: Offer, on: bool, wide: f32) {
+    let now = o.provider == t.provider && o.id == t.status.model
+    let st = v.style(ui.Style { bg: if on { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(if on { skin.held } else { skin.quiet })), radius: 6.0 * skin.corner })
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+        v.on_click(.UseModel { offer: o.clone() })
+        let f = skin.font(13.0)
+        let small = skin.font(11.5)
+        let who = if o.recent { skin.fit(provider_name(s, o.provider), 120.0, 11.5) } else { "" }
+        // A recent one without its own effort works with the usual one.
+        let level = if o.effort.len() > 0 { o.effort.clone() } else if o.recent { usual_of(s, o.provider, o.id) } else { "" }
+        let effort = if level.len() > 0 { effort_name(level) } else { "" }
+        let taken: f32 = 12.0 + 20.0 + 16.0 + 24.0
+        for w in [who.clone(), effort.clone()] { if w.len() > 0 { taken += v.measure_text(w, small) + 8.0 } }
+        let n = ink(mut v, skin, if on || now { skin.strong } else { skin.bone }, f); v.text("n", skin.fit(o.name, wide - taken, 13.0), n)
+        let d = ink(mut v, skin, skin.dim, small)
+        if who.len() > 0 { v.text("p", who, d) }
+        v.spacer("f", .Fill, .Fixed { pt: 1.0 })
+        if effort.len() > 0 { v.text("e", effort, d) }
+        if now { symbol(mut v, skin, "on", "checkmark", 10.0, skin.mark) }
     }
 }
 
@@ -100,11 +213,15 @@ fn composer(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, hint: str, wide: 
             }
         }
         v.row("tools", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            if !has_model(t) { word(mut v, skin, "choose", "Choose a model", 12.5, skin.mark, .Section { at: 4 }) }
-            else { word(mut v, skin, "model", if t.status.model.len() > 0 { skin.fit(short_model(t.status.model), wide - if wide < 420.0 { 190.0 } else { 295.0 }, 12.5) } else { "Starting…" }, 12.5, skin.bone, .Section { at: 4 }) }
-            if has_model(t) && t.status.model.len() > 0 { word(mut v, skin, "effort", "Effort: ${std.text.ascii_lower_str(effort_name(t.status.effort))}", 12.5, if s.leveling { skin.strong } else if t.status.effort.len() > 0 { skin.rose } else { skin.dim }, .Levels) }
-            // In a narrow window the name of the model matters more; this one is also in the settings.
-            if wide >= 420.0 { word(mut v, skin, "learn", if t.status.learn { "Learning on" } else { "Learning off" }, 12.5, if t.status.learn { skin.rose } else { skin.dim }, .Learn) }
+            // In a narrow window the name of the model matters more.
+            let narrow = wide < 420.0
+            let effort = if !has_model(t) || t.status.model.len() == 0 { "" } else if !narrow { "Effort: ${std.text.ascii_lower_str(effort_name(t.status.effort))}" } else if t.status.effort.len() > 0 { effort_name(t.status.effort) } else { "Effort" }
+            let learn = if narrow { "" } else if t.status.learn { "Learning on" } else { "Learning off" }
+            let taken: f32 = 24.0 + 30.0 + 18.0
+            for w in [effort.clone(), learn.clone()] { if w.len() > 0 { taken += v.measure_text(w, skin.font(12.5)) + 18.0 } }
+            model_word(mut v, skin, s, t, wide - taken)
+            if effort.len() > 0 { word(mut v, skin, "effort", effort, 12.5, if s.leveling { skin.strong } else if t.status.effort.len() > 0 { skin.rose } else { skin.dim }, .Levels) }
+            if learn.len() > 0 { word(mut v, skin, "learn", learn, 12.5, if t.status.learn { skin.rose } else { skin.dim }, .Learn) }
             v.spacer("f", .Fill, .Fixed { pt: 1.0 })
             let ready = written(t).trim().len() > 0
             let b = v.style(ui.Style { bg: .Some(rgb(if t.busy || !ready { skin.quiet } else { skin.fill })), hover_bg: .Some(rgb(if t.busy { skin.quiet_over } else if ready { skin.bright } else { skin.quiet })), radius: 7.0 * skin.corner })
@@ -139,7 +256,7 @@ fn broken(mut v: ui.View<Msg>, skin: Skin, t: Tab) {
 
 fn is_step(k: Kind) -> bool { k == .Step || k == .Failed || k == .Diff }
 /// `last` is the reply that ends a finished request.
-fn shown(mut v: ui.View<Msg>, skin: Skin, at: u64, e: Shown, last: bool, wide: f32) {
+fn shown(mut v: ui.View<Msg>, skin: Skin, at: u64, e: Shown, last: bool, wide: f32, copied: Option<u64>) {
     match e.kind {
         .User => {
             let you = v.style(ui.Style { bg: .Some(rgb(skin.held)), radius: 10.0 * skin.corner })
@@ -148,8 +265,8 @@ fn shown(mut v: ui.View<Msg>, skin: Skin, at: u64, e: Shown, last: bool, wide: f
             }
         },
         .Reply => v.col_ix(at, ui.Box { gap: 9.0 * skin.air }) { mut v =>
-            for i in 0..e.pieces.len() { piece(mut v, skin, at, i, e.pieces[i], wide) }
-            if last { v.row("copy", ui.Box { pad: space(0.0, 0.0, 0.0, 0.0) }) { mut v => word(mut v, skin, "b", "Copy reply", 11.5, skin.dim, .CopyReply { at }) } }
+            for i in 0..e.pieces.len() { piece(mut v, skin, at, i, e.pieces[i], wide, copied == .Some(i)) }
+            if last { v.row("copy", ui.Box { pad: space(0.0, 0.0, 0.0, 0.0) }) { mut v => copy_word(mut v, skin, "b", "Copy reply", copied == .Some(WHOLE), .CopyReply { at }) } }
         },
         .Step => step(mut v, skin, at, "checkmark", e.text, skin.dim, skin.dim),
         .Failed => step(mut v, skin, at, "xmark", e.text, skin.bad, skin.bad_soft),
@@ -198,7 +315,7 @@ fn prose(mut v: ui.View<Msg>, skin: Skin, p: Piece, c: u32, f: ui.Font, wide: f3
         }
     }
 }
-fn piece(mut v: ui.View<Msg>, skin: Skin, at: u64, i: u64, p: Piece, wide: f32) {
+fn piece(mut v: ui.View<Msg>, skin: Skin, at: u64, i: u64, p: Piece, wide: f32, copied: bool) {
     match p.shape {
         .Text => v.row_ix(i, ui.Box {}) { mut v => prose(mut v, skin, p, skin.bone, skin.font(14.0 * skin.text, 0, 21.0 * skin.text), wide) },
         .Head => v.row_ix(i, ui.Box { pad: space(0.0, 6.0, 0.0, 0.0) }) { mut v => prose(mut v, skin, p, skin.strong, skin.font(15.5 * skin.text, 0, 22.0 * skin.text), wide) },
@@ -210,7 +327,8 @@ fn piece(mut v: ui.View<Msg>, skin: Skin, at: u64, i: u64, p: Piece, wide: f32) 
             let st = v.style(ui.Style { bg: .Some(rgb(skin.panel)), border: .Some(rgb(skin.hair)), border_w: 1.0, radius: 8.0 * skin.corner })
             v.row_ix(i, ui.Box { gap: 10.0, pad: space(12.0, 6.0, 8.0, 7.0), style: st }) { mut v =>
                 let s = v.style(ui.Style { color: .Some(rgb(skin.soft)), font: skin.font(12.5 * skin.code, MONO, 18.5 * skin.code), pad: space(0.0, 3.0, 0.0, 0.0) }); v.text_box("t", p.text, .Fill, .Hug, s)
-                word(mut v, skin, "copy", "Copy", 11.5, skin.dim, .Copy { at, piece: i })
+                // Always the same room, so that the code does not move.
+                v.row("end", ui.Box { w: .Fixed { pt: 70.0 }, justify: .End }) { mut v => copy_word(mut v, skin, "copy", "Copy", copied, .Copy { at, piece: i }) }
             }
         },
     }
@@ -234,6 +352,8 @@ fn question(mut v: ui.View<Msg>, skin: Skin, a: Ask, wide: f32) {
     v.key(.Backspace, ui.Mods { cmd: true }, .Answer { answer: .No })
 }
 
+/// What was just copied of an entry.
+fn copied_in(s: State, t: Tab, at: u64) -> Option<u64> { let (key, e, piece) = s.copied?; if key == t.key && e == at { .Some(piece) } else { .None } }
 fn talk(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, wide: f32) {
     v.col("talk", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: space(24.0, 0.0, 24.0, 18.0) }) { mut v =>
         v.scroll("thread", ui.Box { h: .Fill }) { mut v => v.col("middle", ui.Box { align: .Center }) { mut v =>
@@ -244,9 +364,9 @@ fn talk(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, wide: f32) {
                     if t.shown[i].kind == .Diff { continue }
                     // Steps in a row go together.
                     let close = i > 0 && is_step(t.shown[i].kind) && is_step(t.shown[i - 1].kind)
-                    v.row_ix(i, ui.Box { pad: space(0.0, if close { 5.0 } else { 14.0 * skin.air }, 0.0, 0.0) }) { mut v => shown(mut v, skin, i, t.shown[i], !t.busy && i + 1 == t.shown.len(), wide) }
+                    v.row_ix(i, ui.Box { pad: space(0.0, if close { 5.0 } else { 14.0 * skin.air }, 0.0, 0.0) }) { mut v => shown(mut v, skin, i, t.shown[i], !t.busy && i + 1 == t.shown.len(), wide, copied_in(s, t, i)) }
                 }
-                if t.busy && !t.streaming && t.ask is .None && t.dead.len() == 0 { let d = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(12.5), pad: space(0.0, 14.0, 0.0, 0.0) }); v.text("wait", if t.shown.len() == 0 { "Opening…" } else { "Thinking…" }, d) }
+                if t.busy && !t.streaming && t.ask is .None && t.dead.len() == 0 { let d = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(12.5), pad: space(0.0, 14.0, 0.0, 0.0) }); v.text("wait", if t.shown.len() == 0 || t.moving { "Opening…" } else { "Thinking…" }, d) }
             }
         } }
         if t.dead.len() > 0 { broken(mut v, skin, t) }
@@ -261,7 +381,7 @@ fn changes(mut v: ui.View<Msg>, skin: Skin, t: Tab, wide: f32) {
     v.col("changes", ui.Box { w: .Fixed { pt: wide }, h: .Fill, style: st }) { mut v =>
         v.row("top", ui.Box { h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             let h = ink(mut v, skin, skin.strong, skin.font(13.0)); v.text_box("t", "Changes", .Fill, .Hug, h)
-            if !t.busy { word(mut v, skin, "undo", "Undo all", 12.5, skin.dim, .Undo) }
+            if !t.busy && can_undo(t) { word(mut v, skin, "undo", "Undo all", 12.5, skin.dim, .Undo) }
         }
         line(mut v, skin, "l", false)
         v.scroll("files", ui.Box { h: .Fill }) { mut v => for i in list { diff(mut v, skin, i, t.shown[i].text, wide) } }

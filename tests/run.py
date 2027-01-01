@@ -62,6 +62,13 @@ class Case:
         self.terms.append(t)
         return t
 
+    def models(self):
+        """What `--models` prints: one line, without a terminal."""
+        cmd, env = Term.command(self.work, self.settings, self.api, ("--models",), plain=self.plain)
+        r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0 and r.stdout.count("\n") == 1, r
+        return json.loads(r.stdout)
+
     def project(self, code):
         os.makedirs(self.work + "/greeter")
         for name, text in (("package.blood", 'Package {\n    name: "greeter"\n    version: "0.1.0"\n    entry: "greeter.main"\n}\n'), ("main.blood", code)):
@@ -812,8 +819,7 @@ def app_builds_a_program(c):
     assert [s["title"] for s in lists["sessions"]] == ["make a program that greets"] and lists["skills"], lists
     chat = lists["sessions"][0]["id"]
     assert chat == last["id"]
-    t.send("models")
-    models = t.wait("models")
+    models = c.models()
     assert models["error"] == "" and "deepseek/deepseek-v4.1-flash-1214" in [m["id"] for m in models["models"]], models
     assert [(m["efforts"], m["usual"]) for m in models["models"] if m["id"].startswith("deepseek")] == [(["none", "low", "max"], "")], models
     for level, shown, kept in (("low", "Effort: low", "low"), ('"},"tools":[]', "There is no", "low"), ("default", "the usual one", "")):
@@ -989,8 +995,7 @@ def app_goes_away(c):
     t = c.open_app()
     t.send("send", text="hang")
     t.pump(1.5)
-    t.send("models")  # does not wait for the request under way
-    t.wait("models", 5)
+    assert c.models()["models"]  # another program, so it does not wait for the request under way
     assert t.close() == 0
 
     t = c.open_app()
@@ -1035,7 +1040,7 @@ def app_launcher(c):
     run("folder", home + "/projects")
     assert status()["folder"] == home + "/projects"
     refused("no OpenRouter key")
-    assert len(known) == 30 and known[1] == ["anthropic", "Anthropic", "Claude models, paid by use and apart from a Claude subscription", "https://platform.claude.com/settings/keys"], known
+    assert len(known) == 30 and known[1] == ["anthropic", "Anthropic", "Claude models, paid by use and apart from a Claude subscription", "https://platform.claude.com/settings/keys", "missing"], known
     run("provider", "openrouter")
     for bad in ("sk-wrong\n", "bad key;\n", "\n", "", "-sk-good\n"):
         run("key", "--stdin", given=bad, code=1)
@@ -1099,7 +1104,7 @@ def a_key_for_each_provider(c):
     services = [line[6:].split("|") for line in run("status").splitlines() if line.startswith("known ")]
     paid = [s for s in services if s[3]]
     assert len(paid) == 13 and all(s[3].startswith("https://") for s in paid)
-    for id, name, _, _ in paid:
+    for id, name, *_ in paid:
         assert name in run("provider", id)
         assert key() == "missing", id
         assert "rejected the key" in run("key", "--stdin", given="sk-refused\n", code=1) if id != "openrouter" else True
@@ -1131,6 +1136,116 @@ def a_key_for_each_provider(c):
                 assert b"sk-" not in f.read(), name
     with open(c.dir + "/security-args") as f:
         assert "sk-" not in f.read()
+
+
+ONLY_LISTS = """#!/bin/sh
+case "$1" in --models|--app) ;; *) exec "$0.real" "$@" ;; esac
+key=$(cat <&3)
+echo "$BLOODTHRALL_API|$*|$key" >> "$TMPDIR/got"
+env | grep -q "$key" && [ -n "$key" ] && echo leaked >> "$TMPDIR/got"
+echo '{"is":"models","models":[],"error":""}'
+"""
+
+
+def several_providers(c):
+    """Each run has one provider and only its key, whatever the saved one is, and nothing prints a key."""
+    app, home, cmd = made_up_launcher(c)
+    # In the place of the program, one that says what it was given: no request leaves this computer.
+    os.rename(app + "/bloodthrall", app + "/bloodthrall.real")
+    with open(app + "/bloodthrall", "w") as f:
+        f.write(ONLY_LISTS)
+    os.chmod(app + "/bloodthrall", 0o755)
+    with open(c.dir + "/curl", "w") as f:
+        f.write("#!/bin/sh\ncase \"$*\" in *\" -K - \"*) said=$(cat) ;; esac\necho \"$* | $said\" | tr '\\n' ' ' >> \"%s/sent\"; echo >> \"%s/sent\"\n[ -z \"$(env | grep sk-)\" ] || echo LEAKED >> \"%s/sent\"\n"
+                "case $said in *lost*) printf 401 ;; *odd*) printf 500 ;; *nobody*) printf 000 ;; *) printf 200 ;; esac\n" % ((c.dir,) * 3))
+    # `key` exported by whoever opens it must not become a way out for the real one.
+    env = {"HOME": home, "PATH": "/usr/bin:/bin", "key": "x", "given": "anthropic", "verdict": "valid", "api": "https://evil.test"}
+    if LINUX:
+        env.update(DBUS_SESSION_BUS_ADDRESS="unix:path=/nowhere", DISPLAY=":0")
+    choice, got = home + "/.config/bloodthrall/provider", home + "/.bloodthrall/tmp/got"
+
+    def run(*args, given="", code=0):
+        r = subprocess.run(cmd + list(args), input=given, cwd=c.dir, env=env, capture_output=True, text=True, timeout=30)
+        assert r.returncode == code and "sk-" not in r.stdout + r.stderr, (args, r)
+        return r.stdout
+
+    def lines(path):
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            new = f.read().splitlines()
+        os.remove(path)
+        return new
+
+    def states():
+        return {l[6:].split("|")[0]: l.split("|")[-1] for l in run("status").splitlines() if l.startswith("known ")}
+
+    # Without a folder it still says how the key is, and opens nothing.
+    assert run("models", "openai") == "key missing\n" and run("models", "ollama") == "key unneeded\n" and not lines(got)
+    run("folder", home + "/projects")
+    run("key", "anthropic", "--stdin", given="sk-of-anthropic\n")
+    run("key", "openai", "--stdin", given="sk-of-openai\n")
+    run("key", "https://other.test/v1", "--stdin", given="sk-of-other\n")
+    assert not os.path.exists(choice), "saving a key must not choose its provider"
+    assert states() == {**{i: "missing" for i in states()}, "anthropic": "saved", "openai": "saved", "ollama": "unneeded", "lmstudio": "unneeded"}
+    lines(c.dir + "/sent")
+
+    bases = {"anthropic": "https://api.anthropic.com/v1", "openai": "https://api.openai.com/v1", "https://other.test/v1": "https://other.test/v1", "HTTPS": None}
+    empty = '{"is":"models","models":[],"error":""}\n'
+    for id, name in (("anthropic", "anthropic"), ("openai", "openai"), ("https://other.test/v1", "other")):
+        assert run("models", id) == "key saved\ncheck valid\n" + empty, id
+        sent, opened = lines(c.dir + "/sent"), lines(got)
+        assert len(sent) == 1 and bases[id] + "/models" in sent[0].split(" | ")[0] and "sk-of-" + name in sent[0].split(" | ")[1] and sent[0].count("sk-") == 1, sent
+        assert opened == ["%s|--models|sk-of-%s" % (bases[id], name)], opened
+        assert empty in run("--app", "--provider", id, "--allow=run")
+        assert lines(got) == ["%s|--app --allow=run|sk-of-%s" % (bases[id], name)] and not lines(c.dir + "/sent")
+        assert not os.path.exists(choice)
+    # It neither prepares the folders of a session nor needs them.
+    shutil.rmtree(home + "/.bloodthrall/skills")
+    run("models", "openai")
+    assert os.listdir(home + "/.bloodthrall/skills") == []
+    lines(got)
+    lines(c.dir + "/sent")
+
+    # The saved provider can be another one, or broken: it changes nothing.
+    for saved in ("https://api.openai.com/v1", "http://evil.test/v1"):
+        with open(choice, "w") as f:
+            f.write(saved + "\n")
+        run("--app", "--provider", "anthropic")
+        assert lines(got) == [bases["anthropic"] + "|--app|sk-of-anthropic"]
+        with open(choice) as f:
+            assert f.read() == saved + "\n"
+    # A look-alike, an address without encryption, an option or nothing: no key and no program.
+    for bad in ("http://evil.test/v1", "--stdin", "$(id)", "anthropic\nopenai", "", "http://192.168.1.1@evil.test/v1"):
+        assert run("--app", "--provider", bad, code=3) == "" and run("models", bad, code=3) == "", bad
+    run("--app", "--provider", code=3)
+    run("models", code=3)
+    for other in ("https://api.anthropic.com.evil.test/v1", "https://api.openai.com/v2"):
+        assert run("models", other) == "key optional\n" + empty and run("--app", "--provider", other) == empty
+        assert all(l.endswith("|") for l in lines(got)), other
+    # One without its key does not take the key of another.
+    assert run("models", "xai") == "key missing\n" and run("--app", "--provider", "xai", code=3) == ""
+    run("key", "http://192.168.255.254/v1", "--stdin", given="sk-plain\n", code=1)
+    assert not lines(got) and not any("sk-" in l for l in lines(c.dir + "/sent"))
+
+    # What the provider says about the key. Without a good one there is nothing to open.
+    def keep(key):
+        with open(c.dir + "/keychain", "a") as f:
+            f.write(("https://api.groq.com/openai/v1 %s\n" if LINUX else "add-generic-password -U -s bloodthrall -a https://api.groq.com/openai/v1 -l x -w %s\n") % key)
+    for key, said, opens in (("sk-lost", "rejected", 0), ("sk-nobody", "unreachable", 0), ("sk-odd", "unconfirmed", 1), ("sk-fine", "valid", 1)):
+        keep(key)
+        assert run("models", "groq") == "key saved\ncheck %s\n" % said + empty * opens, key
+        assert len(lines(got)) == opens
+    lines(c.dir + "/sent")
+    # Somebody changed it by hand: it cannot add settings to curl.
+    keep('sk-x"url=https://evil.test')
+    assert run("models", "groq") == "key saved\ncheck rejected\n" and not lines(c.dir + "/sent")
+    with open(c.dir + "/security-args") as f:
+        assert "sk-" not in f.read()
+    for folder, _, names in os.walk(home):
+        for name in names:
+            with open(folder + "/" + name, "rb") as f:
+                assert b"sk-" not in f.read(), name
 
 
 def known_service(c):
@@ -1192,7 +1307,7 @@ anthropic.plain, openai.plain = "anthropic", "openai"
 anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "Second answer."}, {"text": "Third answer."}, {"text": "Fourth answer."}]
 
 
-CASES = [first_run, install, install_desktop, a_key_for_each_provider, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
+CASES = [first_run, install, install_desktop, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
          app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_stops_everything, app_goes_away, app_launcher]
 
 
