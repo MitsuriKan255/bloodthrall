@@ -776,3 +776,85 @@ test "a project that was stopped halfway can be undone" {
         assert !std.sys.Fs.exists("$root/half")?
     }
 }
+
+/// Stands for the compiler: a catalog with three packages, and what Blood answers when it adds them.
+priv const FAKE_BLOOD: str = r#"#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$*" in
+"pkg show ui") echo "ui  [ffi]  native windows" ;;
+"pkg show ui.app") echo "ui.app  [ffi (via dep)]  runs a desktop app" ;;
+"pkg show odd") echo "odd  [ffi (trust me)]  something else" ;;
+"pkg show bad") echo "bad  [Env, ffi]  asks for strange names" ;;
+"pkg add ui --allow-ffi --allow-callback ui_cb --allow-callback other_cb")
+    echo "Package { deps: [Dep { name: \"ui\" }] }" > package.blood; echo lock > package.lock; echo "pkg: added ui" ;;
+"pkg add ui --allow-ffi")
+    echo "pkg: authority approval required (no files modified)"
+    echo "    manifest: Dep { name: \"ui\" }"
+    echo "    flags:    --allow-ffi --allow-callback ui_cb --allow-callback other_cb"; exit 3 ;;
+"pkg add ui.app")
+    if grep -q Grant package.blood; then echo "pkg: added ui.app"; exit 0; fi
+    echo "pkg: authority approval required (no files modified)"
+    echo "    grants:   Grant { via: [\"ui.app\", \"ui\"], allow_ffi: true }"; exit 3 ;;
+"pkg add bad"*)
+    echo "pkg: authority approval required (no files modified)"
+    echo "    flags:    --allow-ffi --allow-callback --path --allow-callback ../x --allow-callback 1a --allow-callback a;id"; exit 3 ;;
+"check") echo "error: package.lock: external dependency 'ui' needs blood pkg lock"; exit 1 ;;
+*) exit 9 ;;
+esac
+"#
+
+test "a package that needs more than the catalog says" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let desk = test_desk(t.path())?
+        let program = "${desk.home}/.blood/bin/blood"
+        std.sys.Fs.make_dir_all("${desk.home}/.blood/bin")?
+        std.sys.Fs.write_atomic(program, FAKE_BLOOD)?
+        let _ = std.sys.run_argvs([["/bin/chmod", "755", program.clone()]], 1)?
+        let manifest = "${desk.root}/demo/package.blood"
+        std.sys.Fs.write_atomic(manifest, "Package { }\n")?
+        let script = new_script([.Yes, .No, .Yes, .Yes, .Yes, .Yes, .Yes])
+        defer close_script(move script)
+        provide { Front.Test(script) } {
+            // The functions that native code calls are a second question, and a no adds nothing.
+            assert !(run_tool(mut desk, "add_package", args_of(["project", "demo", "name", "ui"]))?).ok
+            let asked = take_seen(script)
+            assert questions(asked) == 2
+            assert asked[1].contains("ui_cb, other_cb")
+            assert std.sys.Fs.read_text(manifest)? == "Package { }\n"
+            assert desk.undo.is_empty()
+
+            let added = run_tool(mut desk, "add_package", args_of(["project", "demo", "name", "ui"]))?
+            assert added.ok
+            assert questions(take_seen(script)) == 2
+            assert std.sys.Fs.read_text(manifest)?.contains("\"ui\"")
+            let _ = undo(mut desk)
+            assert std.sys.Fs.read_text(manifest)? == "Package { }\n"
+            assert !std.sys.Fs.exists("${desk.root}/demo/package.lock")?
+
+            // Native code below it: no --allow-ffi for the package itself, and the model is told what to do.
+            let _ = take_seen(script)
+            let below = run_tool(mut desk, "add_package", args_of(["project", "demo", "name", "ui.app"]))?
+            assert !below.ok
+            assert below.text.contains("Grant { via:") && below.text.contains("call add_package again")
+            let question = take_seen(script)
+            assert questions(question) == 1
+            assert question[0].contains("Another package that it needs uses native code")
+            std.sys.Fs.write_atomic(manifest, "Package { grants: [Grant { }] }\n")?
+            assert (run_tool(mut desk, "add_package", args_of(["project", "demo", "name", "ui.app"]))?).ok
+
+            // Only plain names become arguments, and only the known mark is understood.
+            let _ = take_seen(script)
+            assert !(run_tool(mut desk, "add_package", args_of(["project", "demo", "name", "bad"]))?).ok
+            assert questions(take_seen(script)) == 1
+            assert (run_tool(mut desk, "add_package", args_of(["project", "demo", "name", "odd"]))?).text.contains("does not say")
+            assert questions(take_seen(script)) == 0
+            let calls = std.sys.Fs.read_text("${desk.home}/calls")?
+            assert !calls.contains("--path") && !calls.contains("../x") && !calls.contains(";id")
+
+            // The way out when the model wrote the line itself.
+            assert run_blood(desk, "demo", ["check"], 20)?.text.contains("Call add_package")
+        }
+    }
+}

@@ -32,7 +32,7 @@ pub fn tool_specs() -> str {
 {"type":"function","function":{"name":"delete_file","description":"Delete one file or one empty folder. The user may refuse it.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
 {"type":"function","function":{"name":"new_project","description":"Create a Blood project in its own folder, with main.blood and package.blood.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"Lowercase letters, digits and `-`, starting with a letter"}},"required":["name"]}}},
 {"type":"function","function":{"name":"blood","description":"Use the Blood compiler on a project. `run` and `test` have no keyboard input and no screen control, so programs must finish by themselves; `run` is stopped after 60 seconds.","parameters":{"type":"object","properties":{"command":{"type":"string","enum":["check","lint","test","build","run"]},"project":{"type":"string","description":"Folder name of the project"},"args":{"type":"array","items":{"type":"string"},"description":"Arguments for the program, only with `run`"}},"required":["command","project"]}}},
-{"type":"function","function":{"name":"add_package","description":"Add one of Blood's own packages to a project. The user is always asked. Look for it first with blood_docs.","parameters":{"type":"object","properties":{"project":{"type":"string"},"name":{"type":"string","description":"Like regex or http"}},"required":["project","name"]}}},
+{"type":"function","function":{"name":"add_package","description":"Add one of Blood's own packages to a project, with its line in package.blood and package.lock. The user is always asked. Look for it first with blood_docs. If Blood asks for a `Grant`, the answer says where to put it.","parameters":{"type":"object","properties":{"project":{"type":"string"},"name":{"type":"string","description":"Like regex or http"}},"required":["project","name"]}}},
 {"type":"function","function":{"name":"blood_docs","description":"Look up the Blood language, its standard library and its packages. Blood is new: check here instead of guessing. guide: a topic of the official guide (`list` shows them). find: signatures matching a pattern such as std.*read_text*. show: the source and docs of one name. packages: search the packages. package: one package with its signatures. upgrade: what changed between versions of Blood; give a version such as 0.0.29 for its summary, or a name to see what became of it.","parameters":{"type":"object","properties":{"kind":{"type":"string","enum":["guide","find","show","packages","package","upgrade"]},"query":{"type":"string"}},"required":["kind","query"]}}},
 {"type":"function","function":{"name":"skill","description":"Read the instructions of a skill before doing the kind of work it covers.","parameters":{"type":"object","properties":{"name":{"type":"string"},"file":{"type":"string","description":"Another file of the skill that its instructions mention, like references/language.md"}},"required":["name"]}}},
 {"type":"function","function":{"name":"privacy_scan","description":"Look for keys and personal data in a project. The values found are never shown.","parameters":{"type":"object","properties":{"project":{"type":"string"}},"required":["project"]}}}
@@ -729,6 +729,9 @@ pub fn run_blood(desk: Desk, project: str, args: Vec<str>, seconds: u64) -> Tool
             result.text.push("\nThis project was written for an older Blood. Do not change its `toolchain`: tell the user to type /migrate, which converts it.")
             about = ": written for an older Blood, type /migrate"
         }
+        if !result.ok && ran.out.contains("package.lock: ") {
+            result.text.push("\npackage.lock does not match package.blood. Call add_package with a package that package.blood has: it brings the lock up to date. After taking a package out, take out its `Grant`s too; if no package is left, delete package.lock.")
+        }
         if !result.ok && about.is_empty() { about = ": ${ran.ending(seconds)}" }
         step(result.ok, "blood ${safe_line(verb)} ${p.name()}$about")
         result
@@ -765,10 +768,16 @@ priv fn add_package(mut desk: Desk, project: str, name: str) -> ToolResult
     let access = package_access(info.out, name)?
     let native = access.contains("ffi")
     let caps: Vec<str> = []
-    for a in access { if a != "ffi" && a != "pure" { caps.push(a.clone()) } }
+    for a in access { if a != "ffi" && a != FFI_BELOW && a != "pure" { caps.push(a.clone()) } }
 
     let detail = if caps.is_empty() { "It cannot reach the system by itself." } else { "It can use: ${std.text.join(caps, ", ")}." }
-    if native { detail.push("\nIt uses native code, which Blood cannot check (--allow-ffi).") } else { detail.push("\nNo native code.") }
+    detail.push(if native {
+        "\nIt uses native code, which Blood cannot check (--allow-ffi)."
+    } else if access.contains(FFI_BELOW) {
+        "\nAnother package that it needs uses native code, which Blood cannot check."
+    } else {
+        "\nNo native code."
+    })
     permit(mut desk, .EveryTime, "Add the package $name to ${p.name()}?", detail, "add the package $name")?
 
     let line: Vec<str> = ["pkg", "add", name.clone()]
@@ -783,10 +792,20 @@ priv fn add_package(mut desk: Desk, project: str, name: str) -> ToolResult
         let text = current_text(f)?
         before.push((f, text))
     }
-    // Stopping it halfway may leave changes too.
-    let ended: Option<Ran> = try { Option.Some(launch(desk, compiler(desk), line, p.full, TOOL_SECONDS)?) } catch {
-        Stopped {} => .None,
-        _ => ?,
+    let ended = pkg_add(desk, line, p)?
+    // The catalog does not list the callbacks: Blood names them when it refuses, before changing any file.
+    let names = if ended is .Some(first) { callbacks_asked(first.out) } else { [] }
+    if !names.is_empty() {
+        permit(
+            mut desk, .EveryTime, "Let native code call back into $name?",
+            "Blood asks to approve these functions, which the native code of the package calls: ${std.text.join(names, ", ")} (--allow-callback).",
+            "add the package $name",
+        )?
+        for c in names {
+            line.push("--allow-callback")
+            line.push(c.clone())
+        }
+        ended = pkg_add(desk, line, p)?
     }
     for (f, old) in before {
         let now = current_text(locate(desk.root, f.rel)?)?
@@ -799,11 +818,40 @@ priv fn add_package(mut desk: Desk, project: str, name: str) -> ToolResult
     desk.project = p.rel.clone()
     step(ran.passed(), "${if ran.passed() { "added" } else { "could not add" }} the package $name")
     let result = ran.result()
-    if ran.out.contains("authority approval required") {
-        result.text.push("\nAdd the `grants` lines above to package.blood with edit_file, then call add_package again.")
+    if ran.out.contains("authority approval required") && ran.out.contains(" grants: ") {
+        result.text.push("\nNothing was added yet. Put each `Grant { … }` above, as it is, in the list `grants: [ ]` of package.blood with edit_file (of workspace.blood, if the project belongs to one), then call add_package again. Leave `deps` and package.lock to add_package.")
     }
     result
 }
+
+/// Runs `blood pkg add`. Nothing when it was stopped, which may leave changes halfway.
+priv fn pkg_add(desk: Desk, line: Vec<str>, p: Place) -> Option<Ran>
+    needs { std.sys.Process, std.sys.Clock } fails { Refused } {
+    try { Option.Some(launch(desk, compiler(desk), line, p.full, TOOL_SECONDS)?) } catch {
+        Stopped {} => .None,
+        _ => ?,
+    }
+}
+
+/// The functions in the line `flags: … --allow-callback name` of a refusal. Only plain names.
+priv fn callbacks_asked(out: str) -> Vec<str> {
+    let names: Vec<str> = []
+    if !out.contains("authority approval required") { return names }
+    for row in out.split("\n") {
+        if !row.trim().starts_with("flags:") { continue }
+        let words = row.split(" ")
+        for i in 1..words.len() {
+            let w = words[i].trim()
+            let plain = !w.is_empty() && w.len <= 100 && !std.text.is_ascii_digit(w.byte(0))
+                && w.skip_bytes(0, { b => std.text.is_ascii_alnum(b) || b == '_' }) == w.len
+            if words[i - 1] == "--allow-callback" && plain && !names.contains(w) { names.push(w.clone()) }
+        }
+    }
+    names
+}
+
+/// How the catalog marks a package whose native code is in another one that it needs.
+priv const FFI_BELOW: str = "ffi (via dep)"
 
 /// What the catalog says a package reaches: the words in `name  [Env, ffi]  description`.
 priv fn package_access(shown: str, name: str) -> Vec<str> fails { Refused } {
@@ -813,6 +861,7 @@ priv fn package_access(shown: str, name: str) -> Vec<str> fails { Refused } {
     let words: Vec<str> = if shut < first.len { first[(open + 1)..shut].clone().split(", ") } else { [] }
     let clear = first.starts_with("$name ") && !words.is_empty()
     for w in words {
+        if w == FFI_BELOW { continue }
         if w.is_empty() || w.skip_bytes(0, { b => std.text.is_ascii_alpha(b) }) < w.len { clear = false }
     }
     if !clear { fail Refused { why: "the catalog does not say what $name can reach, so it is not added" } }

@@ -216,6 +216,11 @@ attacks.script = [{"calls": [
     call("new_project", name="--lib"),
     call("blood", command="toolchain", project="greeter"),
     call("blood", command="check", project="../"),
+    call("blood", command="pkg", project="greeter"),
+    call("add_package", project="../", name="csv"),
+    call("add_package", project="greeter", name="ui --allow-callback x"),
+    call("add_package", project="greeter", name="--path"),
+    call("add_package", project="greeter", name="github:a/b@v1"),
     call("blood_docs", kind="find", query="--db=/tmp/x"),
     call("skill", name="../../../etc"),
     call("run_shell", command="id"),
@@ -955,6 +960,29 @@ app_always_allowed.script = [{"calls": [
 ]}, {"text": "/permissions files always"}, {"text": "Done."}, {"text": "Done."}]
 
 
+def app_asks_for_packages(c):
+    """With everything allowed, each package is still a question that says what it brings. A yes would use the network."""
+    c.project("namespace greeter\n")
+    before = c.read("greeter/package.blood")
+    t = c.open_app("--allow=files,run,delete")
+    t.send("send", text="add them")
+    for number in (1, 2):
+        assert t.wait("ask")["id"] == number
+        t.send("answer", id=number, answer="no")
+    t.wait("done", 60)
+    asked = [m for m in t.messages if m["is"] == "ask"]
+    assert len(asked) == 2 and "package ui to" in asked[0]["title"] and "package ui.app to" in asked[1]["title"], asked
+    assert "--allow-ffi" in asked[0]["detail"] and "Another package that it needs uses native code" in asked[1]["detail"], asked
+    assert c.read("greeter/package.blood") == before and not c.exists("greeter/package.lock")
+    assert t.close() == 0
+
+
+app_asks_for_packages.script = [{"calls": [
+    call("add_package", project="greeter", name="ui"),
+    call("add_package", project="greeter", name="ui.app"),
+]}, {"text": "Done."}, {"text": "Done."}]
+
+
 def app_stops_everything(c):
     c.project(LOOP)
     t = c.open_app()
@@ -1308,7 +1336,7 @@ anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "S
 
 
 CASES = [first_run, install, install_desktop, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
-         app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_stops_everything, app_goes_away, app_launcher]
+         app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, app_stops_everything, app_goes_away, app_launcher]
 
 
 def run(case):
