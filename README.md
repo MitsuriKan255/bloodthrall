@@ -51,7 +51,7 @@ The <code>bloodthrall</code> command, for working entirely in the terminal.<br><
 </p>
 
 > [!WARNING]
-> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.5.0 targets **Blood 0.0.30**.
+> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.5.1 targets **Blood 0.0.30**.
 
 ## Features
 
@@ -468,14 +468,14 @@ The model has no shell access. It is limited to twelve tools that cover files, t
 
 - **Writing** is limited to the work folder, `~/.bloodthrall` and the folder in `/tmp` where Blood keeps its lock files. Instruction files and skills in those locations are read-only.
 - **Reading** within the home folder is limited to those locations, the Blood installation and Bloodthrall itself. `.env` files cannot be read.
-- **Access** to the Keychain or the keyring, the clipboard, SSH and other applications is denied. Linux has an exception, described below.
+- **Access** to the Keychain or the keyring, the clipboard, SSH, other applications and the services that listen on a file, such as Docker, is denied. Linux has an exception, described below.
 
 ### Limitations
 
 - Network access is not blocked. A generated program can connect to the internet once its execution is approved, so its code should be reviewed first.
 - Requests, and the files read by the model, are sent to the chosen provider and, with OpenRouter, to the provider of the selected model. With a local server, they do not leave the computer. The setting against data collection applies to OpenRouter only.
 - On Linux, `.env` files are protected if they existed when Bloodthrall started. Ones created later, by you or by a generated program, can be read until the next start. `AGENTS.md` and `memory.md` lose their protection until then if an editor replaces the file instead of writing to it.
-- On Linux, a generated program can reach services of the same computer that listen on the network or on an abstract socket, which includes the X11 display of most desktops.
+- A generated program can reach services of the same computer that listen on the network. On Linux, it can also reach the ones on an abstract socket, which includes the X11 display of most desktops.
 - The project has not undergone an independent security review.
 
 See [SECURITY.md](SECURITY.md) for the security policy and instructions for reporting vulnerabilities. To look for weaknesses yourself, follow the [security review guide](docs/security-review.md): it needs no API key.

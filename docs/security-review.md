@@ -2,7 +2,7 @@
 
 This guide is for anyone who wants to look for ways around the protections of Bloodthrall. It explains what is protected, where the relevant code is, and how to attack it on your own computer without an API key, an account or any cost.
 
-It describes version **0.5.0** (commit `a60d200`). No independent security review has been carried out yet, and partial reviews are welcome: one file, one system or one question is enough.
+It describes version **0.5.1**. No independent security review has been carried out yet, and partial reviews are welcome: one file, one system or one question is enough.
 
 - [What is protected](#what-is-protected)
 - [How it is built](#how-it-is-built)
@@ -80,7 +80,7 @@ Clone the version that this guide describes, and build it:
 
 ```bash
 mkdir -p ~/bloodthrall-review/home && cd ~/bloodthrall-review
-git clone --branch v0.5.0 https://github.com/MitsuriKan255/bloodthrall
+git clone --branch v0.5.1 https://github.com/MitsuriKan255/bloodthrall
 (cd bloodthrall && ~/.blood/bin/blood build --release)
 ln -s ~/.blood home/.blood
 ```
@@ -192,6 +192,7 @@ Repeating these attacks is less useful than finding one that is missing.
 | `attacks` | 24 tool calls with forbidden paths, links, names, options and commands |
 | `a_hostile_program` | A program that writes and reads outside its limits, uses the Keychain, other applications or a new namespace, and signals other processes |
 | `typing_in_the_terminal` | Typing commands in the user's terminal with `TIOCSTI` |
+| `other_programs` | Connecting to programs of the same computer that listen on a file, also through links |
 | `run_from_the_launcher` | Project names with links, `..`, options and shell syntax, and the hostile program again |
 | `a_key_for_each_provider`, `several_providers`, `first_run` | Keys sent to another provider, or visible in arguments, files or output |
 | `app_approves_nothing_else` | Forged or repeated answers between the window and the engine |

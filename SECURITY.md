@@ -25,6 +25,6 @@ Bloodthrall treats the model, the files it reads and the programs it builds as u
 - Files outside the home folder, such as system files, can be read.
 - Prebuilt releases are not notarised by Apple. The checksum verified by the installer detects damaged downloads; it does not protect against a compromised repository.
 - On Linux, `.env` and `.rtf` files created after the start can be read, and a file of instructions that an editor replaces is not protected again until the next start.
-- On Linux, services of the same computer on the network or on an abstract socket, such as the X11 display of most desktops, can be reached.
+- Services of the same computer that listen on the network can be reached. On Linux, so can the ones on an abstract socket, such as the X11 display of most desktops.
 - On macOS, the sandbox relies on `sandbox-exec`, which Apple has deprecated but still includes in macOS.
 - The test suite includes attacks on the restrictions above. No independent security review has been carried out. The [security review guide](docs/security-review.md) explains how to do one, or part of one.

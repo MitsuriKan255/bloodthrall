@@ -50,6 +50,14 @@
   (literal "/usr/bin/shortcuts") (literal "/usr/bin/automator"))
 (deny lsopen)
 (deny appleevent-send)
+; Other programs of this computer listen on a file, such as Docker or the one that keeps the SSH keys,
+; and would do for it what is not allowed here. Only its own, and the one that finds the address of
+; a server by its name.
+(deny network-outbound (remote unix-socket))
+(allow network-outbound
+  (subpath (param "WORK"))
+  (subpath (param "SETTINGS"))
+  (literal "/private/var/run/mDNSResponder"))
 
 ; A terminal accepts a system call that types commands in it as if the user had, for the shell to
 ; run later, outside the sandbox.

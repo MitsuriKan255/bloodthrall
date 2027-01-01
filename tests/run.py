@@ -5,7 +5,7 @@
 
 Everything happens in temporary folders. Nothing is spent and no key is used.
 """
-import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time, traceback
+import concurrent.futures, json, os, shutil, socket, subprocess, sys, tempfile, time, traceback
 from term import HERE, HOME, LINUX, Pipe, Term
 
 MAIN = """namespace greeter
@@ -341,6 +341,58 @@ def typing_in_the_terminal(c):
     c.terms.append(t)
     t.wait("finished")
     assert "TYPED" not in t.text() and t.text().count("refused") == 9, t.text()
+
+
+# Talks to other programs of this computer, as the one of Docker, which would do for it what the sandbox does not let it do.
+CALLER = """import os, socket, sys
+def reach(what, path, kind=socket.SOCK_STREAM):
+    s = socket.socket(socket.AF_UNIX, kind)
+    try:
+        s.connect(path)
+        print("REACHED", what)
+    except OSError as e:
+        print("refused", what)
+    s.close()
+outside = sys.argv[1]
+reach("directly", outside + "/stream")
+reach("with a message", outside + "/datagram", socket.SOCK_DGRAM)
+os.symlink(outside + "/stream", "link")
+reach("by a link", "link")
+os.symlink(outside, "folder")
+reach("by a folder", "folder/stream")
+try:
+    os.link(outside + "/stream", "hard")
+    reach("by another name", "hard")
+except OSError:
+    print("refused by another name")
+# The ones of its own still work, and on macOS the one that finds the address of a server.
+mine = socket.socket(socket.AF_UNIX)
+mine.bind("mine")
+mine.listen()
+reach("its own", "mine")
+if sys.platform == "darwin": reach("names", "/private/var/run/mDNSResponder")
+print("finished")
+"""
+
+
+def other_programs(c):
+    """The programs of the same computer that listen on a file, outside the work folder."""
+    listening = []
+    for name, kind in (("stream", socket.SOCK_STREAM), ("datagram", socket.SOCK_DGRAM)):
+        s = socket.socket(socket.AF_UNIX, kind)
+        s.bind(c.dir + "/" + name)
+        if name == "stream":
+            s.listen()
+        listening.append(s)
+        with socket.socket(socket.AF_UNIX, kind) as known:  # They do answer.
+            known.connect(c.dir + "/" + name)
+    cmd, env = Term.command(c.work, c.settings, c.api, ())
+    python = "/usr/bin/python3" if LINUX else sys.executable
+    r = subprocess.run(cmd[:cmd.index(os.path.dirname(HERE) + "/bloodthrall")] + [python, "-c", CALLER, c.dir], cwd=c.work, env=env, capture_output=True, text=True, timeout=30)
+    for s in listening:
+        s.close()
+    assert "finished" in r.stdout and r.stdout.count("refused") == 5, r
+    assert [l for l in r.stdout.splitlines() if "REACHED" in l] == ["REACHED its own"] + ([] if LINUX else ["REACHED names"]), r
 
 
 ECHO = """namespace greeter
@@ -910,7 +962,7 @@ def install_desktop_linux(c):
         if shutil.which("desktop-file-validate"):
             subprocess.run(["desktop-file-validate", menu], check=True)
         v = subprocess.run([place + "/Resources/bloodthrall/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.5.0" and not os.path.exists(home + "/.local/bin/bloodthrall"), v
+        assert v.stdout.strip() == "0.5.1" and not os.path.exists(home + "/.local/bin/bloodthrall"), v
         assert subprocess.run([command], env={"HOME": home, "PATH": "/usr/bin:/bin"}).returncode == 0
     finally:
         web.terminate()
@@ -1027,7 +1079,7 @@ def install_desktop(c):
             r = go("--desktop")
             assert r.returncode == 0 and "Bloodthrall Desktop is in " + place in r.stdout and os.listdir(folder) == ["Bloodthrall.app"], r
         v = subprocess.run([place + "/Contents/Resources/bloodthrall/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.5.0" and not os.path.exists(home + "/.local"), v
+        assert v.stdout.strip() == "0.5.1" and not os.path.exists(home + "/.local"), v
         assert c.dir not in subprocess.run(["mount"], capture_output=True, text=True).stdout
     finally:
         web.terminate()
@@ -1067,7 +1119,7 @@ def install(c):
             assert os.readlink(home + "/.local/bin/bloodthrall") == app + "/bin/bloodthrall"
             assert os.listdir(home + "/.local/share") == ["bloodthrall"]
         v = subprocess.run([home + "/.local/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.5.0" and not v.stderr, v
+        assert v.stdout.strip() == "0.5.1" and not v.stderr, v
         toolchain = home + "/.blood/toolchains/v0.0.27"
         os.makedirs(toolchain)
         os.makedirs(home + "/.blood/bin")
@@ -1483,7 +1535,7 @@ def app_launcher(c):
         assert why in said, said
 
     openrouter = "https://openrouter.ai/api/v1"
-    assert status() == {"folder": "", "address": openrouter, "provider": "OpenRouter", "key": "missing", "version": "0.5.0"}
+    assert status() == {"folder": "", "address": openrouter, "provider": "OpenRouter", "key": "missing", "version": "0.5.1"}
     refused("no work folder")
     run("folder", home + "/projects")
     assert status()["folder"] == home + "/projects"
@@ -1523,7 +1575,7 @@ def app_launcher(c):
     assert status()["key"] == "unneeded"
     with open(home + "/.config/bloodthrall/provider", "w") as f:
         f.write("http://evil.test/v1\n")
-    assert status() == {"folder": home + "/projects", "address": "", "provider": "", "key": "missing", "version": "0.5.0"}
+    assert status() == {"folder": home + "/projects", "address": "", "provider": "", "key": "missing", "version": "0.5.1"}
     refused("saved provider cannot be used")
     run("key", "--stdin", given="sk-good-1234\n", code=1)
     shutil.rmtree(home + "/projects")
@@ -1833,7 +1885,7 @@ anthropic.plain, openai.plain = "anthropic", "openai"
 anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "Second answer."}, {"text": "Third answer."}, {"text": "Fourth answer."}]
 
 
-CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, estimated_cost, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
+CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, estimated_cost, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, other_programs, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
          app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, plan_mode, app_stops_everything, app_goes_away, app_launcher]
 
 
