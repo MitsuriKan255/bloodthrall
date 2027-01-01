@@ -1,6 +1,6 @@
 /// The tools the model can use. It may have been tricked by something it read, so every argument
 /// is checked here, and the user sees what will happen before it does.
-namespace bloody_code
+namespace bloodthrall
 
 /// The user said no.
 priv struct Declined { what: str }

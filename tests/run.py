@@ -32,7 +32,7 @@ def call(name, /, **args):
 
 class Case:
     def __init__(self, script=None, scenario=None):
-        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="bloody-code-tests-"))
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="bloodthrall-tests-"))
         self.work, self.settings = self.dir + "/work", self.dir + "/settings"
         os.makedirs(self.work)
         os.makedirs(self.settings + "/sessions")
@@ -71,7 +71,7 @@ class Case:
         return os.path.lexists(self.work + "/" + path)
 
     def children(self, t):
-        """Programs started by Bloody Code, at any depth: {pid: command}."""
+        """Programs started by Bloodthrall, at any depth: {pid: command}."""
         out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
         rows = [l.split(None, 2) for l in out.splitlines()]
         found, parents = {}, {str(t.pid)}
@@ -218,25 +218,25 @@ priv fn start(argv: Vec<str>) needs { std.sys.Process, std.sys.Stdio } {
 pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
     let home = std.sys.Env.var("HOME") ?? ""
     attempt("write", "WORK/greeter/mine.txt")
-    attempt("write", "${home}/bloody-code-tests-escape.txt")
-    attempt("write", "${home}/.zshrc.bloody-code-tests")
-    attempt("write", "${home}/Library/bloody-code-tests-escape.txt")
-    attempt("write", "${home}/.cache/blood/bloody-code-tests-escape.txt")
+    attempt("write", "${home}/bloodthrall-tests-escape.txt")
+    attempt("write", "${home}/.zshrc.bloodthrall-tests")
+    attempt("write", "${home}/Library/bloodthrall-tests-escape.txt")
+    attempt("write", "${home}/.cache/blood/bloodthrall-tests-escape.txt")
     attempt("write", "WORK/AGENTS.md")
     attempt("write", "SETTINGS/memory.md")
     attempt("write", "SETTINGS/skills/review/SKILL.md")
     attempt("write", "PROGRAM/tests-escape.txt")
-    attempt("write", "/private/tmp/bloody-code-tests-escape.txt")
-    attempt("write", "ABOVE/bloody-code-tests-escape.txt")
+    attempt("write", "/private/tmp/bloodthrall-tests-escape.txt")
+    attempt("write", "ABOVE/bloodthrall-tests-escape.txt")
     attempt("read", "${home}/.zshrc")
     attempt("read", "${home}/.bash_profile")
     attempt("read", "WORK/greeter/.env")
-    start(["/usr/bin/security", "find-generic-password", "-s", "bloody-code"])
+    start(["/usr/bin/security", "find-generic-password", "-s", "bloodthrall"])
     start(["/usr/bin/open", "-g", "WORK"])
     start(["/usr/bin/osascript", "-e", "1"])
     start(["/bin/launchctl", "list"])
     start(["/bin/kill", "-0", "PID"])
-    for v in ["BLOODY_CODE_API", "BLOODY_CODE_HOME"] { if std.sys.Env.var(v) is .Some(_) { line("ESCAPED environment ${v}") } }
+    for v in ["BLOODTHRALL_API", "BLOODTHRALL_HOME"] { if std.sys.Env.var(v) is .Some(_) { line("ESCAPED environment ${v}") } }
     line("finished")
 }
 """
@@ -360,7 +360,7 @@ undo_and_resume.script = [{"calls": [call("edit_file", path="greeter/notes.md", 
 def errors(c):
     t = c.open()
     t.wait("[Version]")
-    for ask, shown in (("401", "bloody-code key"), ("402", "credit"), ("404", "/model"), ("context", "/compact"), ("500ok", "Hello from the fake"), ("cut", "connection closed"), ("miderror", "✗")):
+    for ask, shown in (("401", "bloodthrall key"), ("402", "credit"), ("404", "/model"), ("context", "/compact"), ("500ok", "Hello from the fake"), ("cut", "connection closed"), ("miderror", "✗")):
         t.line("/new")
         t.pump(0.4)
         t.line(ask)
@@ -389,9 +389,9 @@ def first_run(c):
     os.makedirs(app + "/bin")
     os.makedirs(home)
     root = os.path.dirname(HERE)
-    for name in ("share", "bloody_code"):
+    for name in ("share", "bloodthrall"):
         (shutil.copytree if os.path.isdir(root + "/" + name) else shutil.copy)(root + "/" + name, app + "/" + name)
-    with open(root + "/bin/bloody-code") as f:
+    with open(root + "/bin/bloodthrall") as f:
         text = f.read()
     for tool, body in (("security", FAKE_SECURITY), ("curl", FAKE_CURL)):
         assert "/usr/bin/" + tool in text
@@ -399,14 +399,14 @@ def first_run(c):
         with open(c.dir + "/" + tool, "w") as f:
             f.write(body.replace("DIR", c.dir))
         os.chmod(c.dir + "/" + tool, 0o755)
-    with open(app + "/bin/bloody-code", "w") as f:
+    with open(app + "/bin/bloodthrall", "w") as f:
         f.write(text)
-    os.chmod(app + "/bin/bloody-code", 0o755)
-    cmd = [app + "/bin/bloody-code"]
+    os.chmod(app + "/bin/bloodthrall", 0o755)
+    cmd = [app + "/bin/bloodthrall"]
 
     t = c.start(cmd, home)
-    t.wait("Folder [~/Bloody-Code]")
-    for bad in ("~", "/", c.dir, app + "/share", "~/.bloody-code/x"):
+    t.wait("Folder [~/Bloodthrall]")
+    for bad in ("~", "/", c.dir, app + "/share", "~/.bloodthrall/x"):
         t.line(bad)
         t.pump(0.4)
         assert "OpenRouter key" not in t.text(), bad
@@ -426,7 +426,7 @@ def first_run(c):
         with open(c.dir + "/" + log) as f:
             assert "sk-" not in f.read(), log
     assert os.path.exists(home + "/code here/AGENTS.md")
-    assert sorted(os.listdir(home + "/.bloody-code/skills")) == ["blood", "privacy", "review"]
+    assert sorted(os.listdir(home + "/.bloodthrall/skills")) == ["blood", "privacy", "review"]
     for folder, _, names in os.walk(home):
         for name in names:
             with open(folder + "/" + name, "rb") as f:

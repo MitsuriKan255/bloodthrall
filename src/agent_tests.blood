@@ -1,4 +1,4 @@
-namespace bloody_code
+namespace bloodthrall
 
 /// A model and a user that follow a script, and remember what they were told.
 priv struct Script {

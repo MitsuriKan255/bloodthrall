@@ -1,4 +1,4 @@
-namespace bloody_code
+namespace bloodthrall
 
 priv fn app() -> App { App.new([("review", "look for mistakes"), ("two words", "not a command"), ("help", "taken")]) }
 
@@ -47,14 +47,14 @@ priv fn row_with(t: tui.TestApp<Msg>, needle: str) -> Option<u64> {
 
 // Start screen
 
-const BLOODY_TOP: str = "██████╗ ██╗      ██████╗  ██████╗ ██████╗ ██╗   ██╗"
-const CODE_TOP: str = " ██████╗ ██████╗ ██████╗ ███████╗"
+const BLOOD_TOP: str = "██████╗ ██╗      ██████╗  ██████╗ ██████╗"
+const THRALL_TOP: str = "████████╗██╗  ██╗██████╗  █████╗ ██╗     ██╗"
 
 /// Which of the three titles is drawn: in a line, stacked or as text. Exactly one.
 priv fn title(t: tui.TestApp<Msg>) -> str {
-    let line = t.contains("${BLOODY_TOP}  ${CODE_TOP}")
-    let stacked = !line && t.contains(BLOODY_TOP) && t.contains(CODE_TOP)
-    let text = t.contains("BLOODY CODE")
+    let line = t.contains("${BLOOD_TOP} ${THRALL_TOP}")
+    let stacked = !line && t.contains(BLOOD_TOP) && t.contains(THRALL_TOP)
+    let text = t.contains("BLOODTHRALL")
     assert text == !t.contains("█")
     if line { "line" } else if stacked { "stacked" } else if text { "text" } else { "cut" }
 }
@@ -64,9 +64,9 @@ test "80x24 shows the whole start screen" {
     a.ms = 60000
     let t = look(mut a, 80, 24)
     assert title(t) == "stacked"
-    assert t.row(0).starts_with("   ${BLOODY_TOP}") && t.row(6).starts_with("   ${CODE_TOP}")
+    assert t.row(0).starts_with("   ${BLOOD_TOP}") && t.row(6).starts_with("   ${THRALL_TOP}")
     // The last row of letters, which the blood comes out over.
-    assert t.row(10).starts_with("   ╚██████╗╚██████╔╝██████╔╝███████╗") && t.row(11).contains("═")
+    assert t.row(10).starts_with("      ██║   ██║  ██║██║  ██║██║  ██║███████╗███████╗") && t.row(11).contains("═")
     assert t.contains("[Version] 0.1.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
     assert t.contains("[Project] none yet") && t.contains("[Keys]    Enter sends · Esc stops · Ctrl+C exits")
     assert t.row(21).contains("❯ describe what to build in Blood…")
@@ -77,7 +77,7 @@ test "a wide window places the art as designed" {
     let a = app()
     a.ms = 60000
     let t = look(mut a, 120, 40)
-    assert title(t) == "line" && t.row(2).starts_with("   ${BLOODY_TOP}  ${CODE_TOP}")
+    assert title(t) == "line" && t.row(2).starts_with("   ${BLOOD_TOP} ${THRALL_TOP}")
     assert row_with(t, "[Version]") == .Some(17)
 }
 
@@ -86,8 +86,8 @@ test "the title follows the window: in a line, stacked or as text" {
     a.ms = 60000
     let t = tui.TestApp.new<Msg>(120, 40)
     let sizes: Vec<(u16, u16, str)> = [
-        (120, 40, "line"), (86, 17, "line"), (85, 24, "stacked"), (80, 24, "stacked"), (86, 40, "line"), (51, 21, "stacked"),
-        (50, 40, "text"), (80, 20, "text"), (80, 21, "stacked"), (120, 16, "text"), (120, 17, "line"), (60, 20, "text"), (100, 30, "line"),
+        (120, 40, "line"), (91, 17, "line"), (90, 24, "stacked"), (80, 24, "stacked"), (91, 40, "line"), (49, 21, "stacked"),
+        (48, 40, "text"), (80, 20, "text"), (80, 21, "stacked"), (120, 16, "text"), (120, 17, "line"), (60, 20, "text"), (100, 30, "line"),
     ]
     for (w, h, want) in sizes {
         t.resize(w, h)
@@ -131,7 +131,7 @@ test "no size traps, in any state" {
         if state == 4 { let _ = receive(mut a, .Ask { ask: Ask { title: long.clone(), detail: long.repeat(9), session: true } }) }
         if state == 5 { a.up = 1000 }
         if state == 6 { let _ = paste(mut a, long.repeat(9)) }
-        for w in [1u16, 2, 3, 4, 5, 7, 8, 9, 12, 30, 50, 51, 52, 56, 57, 80, 85, 86, 87, 91, 92, 250] {
+        for w in [1u16, 2, 3, 4, 5, 7, 8, 9, 12, 30, 48, 49, 50, 54, 55, 80, 86, 90, 91, 92, 96, 97, 250] {
             for h in [1u16, 2, 3, 4, 5, 6, 7, 11, 12, 16, 17, 20, 21, 24, 25, 32, 40, 80] {
                 let t = look(mut a, w, h)
                 assert w < 12 || h < 6 || state == 4 || t.contains("❯")
@@ -252,7 +252,7 @@ test "the menu filters, moves, completes and runs" {
     write(mut a, "/")
     let t = look(mut a, 80, 24)
     assert t.contains("❯ /help") && t.contains("/skills") && !t.contains("/permissions") && t.contains("1/13")
-    assert t.row(0).contains(BLOODY_TOP) && row_with(t, "❯ /") is .Some(_)
+    assert t.row(0).contains(BLOOD_TOP) && row_with(t, "❯ /") is .Some(_)
     for _ in 0..8 { let _ = press_key(mut a, terminal.KEY_DOWN) }
     assert look(mut a, 80, 24).contains("❯ /permissions")
     for _ in 0..9 { let _ = press_key(mut a, terminal.KEY_UP) }

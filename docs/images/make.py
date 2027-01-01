@@ -128,9 +128,9 @@ def banner():
         q = math.sin(a * 127.1 + b * 311.7) * 43758.5453
         return q - math.floor(q)
 
-    left, top, cols, rows = 30, 40, 86, 15
+    left, top, cols, rows = 30, 40, 91, 15
     solid, lines, blocks = [], [], []
-    for word, x0 in zip(words, (0, 53)):
+    for word, x0 in zip(words, (0, 42)):
         for y, line in enumerate(word):
             for m in re.finditer("█+", line):
                 px, py, w = left + (x0 + m.start()) * W, top + y * H, len(m[0]) * W
@@ -156,7 +156,7 @@ def banner():
     defs = ('<defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#ffbec0" stop-opacity="0"/><stop offset=".5" stop-color="#ffbec0" stop-opacity=".85"/>'
             '<stop offset="1" stop-color="#ffbec0" stop-opacity="0"/></linearGradient><clipPath id="c"><path d="%s"/></clipPath></defs>') % "".join(blocks)
     shine = '<g clip-path="url(#c)"><g id="shine"><path fill="url(#g)" d="M0 %dh160l-60 130h-160z"/></g></g>' % (top - 5)
-    return page(w, h, defs + "".join(lines + solid) + shine + "".join(blood), "Bloody Code", style)
+    return page(w, h, defs + "".join(lines + solid) + shine + "".join(blood), "Bloodthrall", style)
 
 
 def save(name, text):
@@ -176,11 +176,11 @@ if __name__ == "__main__":
         t.line("make a program that greets")
         t.wait("3 No"); run.allow(t)
         t.wait("2 Yes"); t.pump(.6)
-        save("permission.svg", screen(t, "Bloody Code shows a new file and asks before writing it"))
+        save("permission.svg", screen(t, "Bloodthrall shows a new file and asks before writing it"))
         t.send("2")
         t.wait("Run the tests", 60); run.allow(t, "2")
         t.wait("All done.", 60); t.pump(1)
-        save("session.svg", screen(t, "Bloody Code checks and tests the program it wrote"))
+        save("session.svg", screen(t, "Bloodthrall checks and tests the program it wrote"))
         print(t.text())
         t.send("\x03")
         t.finish()

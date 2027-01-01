@@ -1,18 +1,18 @@
 #!/bin/zsh -f
-# Opens Bloody Code inside its sandbox. The OpenRouter key goes from the Keychain to the program
+# Opens Bloodthrall inside its sandbox. The OpenRouter key goes from the Keychain to the program
 # through a pipe: it is never in a file, in the environment or in the arguments.
 emulate -R zsh
 setopt no_unset
 program=${0:A:h:h}
-settings=$HOME/.bloody-code
+settings=$HOME/.bloodthrall
 # Kept out of `settings`, because programs inside the sandbox can write there.
-choice=$HOME/.config/bloody-code/folder
-service=bloody-code
+choice=$HOME/.config/bloodthrall/folder
+service=bloodthrall
 api=https://openrouter.ai/api/v1
 
 red=$'\e[1;38;2;255;45;60m' dim=$'\e[38;2;170;105;110m' off=$'\e[0m'
 [[ -n ${NO_COLOR-} || ! -t 1 ]] && red= dim= off=
-die() { print -ru2 -- "bloody-code: $1"; exit 1 }
+die() { print -ru2 -- "bloodthrall: $1"; exit 1 }
 
 # Everything in the work folder can be changed from inside the sandbox, so some are refused.
 check_folder() {
@@ -25,7 +25,7 @@ check_folder() {
       return 1
     fi
   done
-  [[ $real/ != ${settings:A}/* && $real/ != ${program:A}/* ]] || { print -u2 "Choose a folder outside the Bloody Code directories."; return 1 }
+  [[ $real/ != ${settings:A}/* && $real/ != ${program:A}/* ]] || { print -u2 "Choose a folder outside the Bloodthrall directories."; return 1 }
 }
 
 save_folder() {
@@ -38,10 +38,10 @@ save_folder() {
 ask_folder() {
   local answer
   print -r -- "${red}1. Work folder${off}"
-  print -r -- "   Location for your projects. Bloody Code can only modify files in this folder."
+  print -r -- "   Location for your projects. Bloodthrall can only modify files in this folder."
   while true; do
-    read -r "answer?   Folder [~/Bloody-Code]: " || exit 1
-    save_folder ${answer:-$HOME/Bloody-Code} && break
+    read -r "answer?   Folder [~/Bloodthrall]: " || exit 1
+    save_folder ${answer:-$HOME/Bloodthrall} && break
   done
 }
 
@@ -64,7 +64,7 @@ ask_key() {
       401|403) print "OpenRouter rejected the key. Try again."; continue ;;
       *) print "OpenRouter could not be reached. The key was saved without validation." ;;
     esac
-    print -r -- "add-generic-password -U -s $service -a openrouter -l \"Bloody Code (OpenRouter)\" -w $key" | /usr/bin/security -i >/dev/null \
+    print -r -- "add-generic-password -U -s $service -a openrouter -l \"Bloodthrall (OpenRouter)\" -w $key" | /usr/bin/security -i >/dev/null \
       || die "the key could not be saved in the Keychain."
     return
   done
@@ -76,30 +76,30 @@ case ${1-} in
   key)
     [[ -t 0 ]] || die "this command requires an interactive terminal."
     ask_key ""
-    print "   Key saved. Run: bloody-code"
+    print "   Key saved. Run: bloodthrall"
     exit ;;
   folder)
     if (( $# > 1 )); then save_folder $2 || exit 1; fi
-    if [[ -r $choice ]]; then print -r -- "$(<$choice)"; else print -r -- "$HOME/Bloody-Code"; fi
+    if [[ -r $choice ]]; then print -r -- "$(<$choice)"; else print -r -- "$HOME/Bloodthrall"; fi
     exit ;;
-  --version|--help|-h) exec $program/bloody_code $1 ;;
+  --version|--help|-h) exec $program/bloodthrall $1 ;;
 esac
 
-[[ -x $program/bloody_code ]] || die "the program has not been built. Run: ${(q)program}/install.sh"
+[[ -x $program/bloodthrall ]] || die "the program has not been built. Run: ${(q)program}/install.sh"
 [[ -t 0 && -t 1 ]] || die "an interactive terminal is required; input and output cannot be redirected."
 
 # The first time, it asks for what is missing.
 if [[ ! -r $choice ]] || ! has_key; then
-  print -r -- $'\n'"${red}BLOODY CODE${off} ${dim}· the coding agent for the Blood language${off}"$'\n'
+  print -r -- $'\n'"${red}BLOODTHRALL${off} ${dim}· the coding agent for the Blood language${off}"$'\n'
   if [[ ! -r $choice ]]; then ask_folder; print; fi
   if ! has_key; then ask_key "2. "; print; fi
-  print -r -- "   Setup complete. ${dim}If a firewall reports bloody_code, allow its connection to openrouter.ai.${off}"
+  print -r -- "   Setup complete. ${dim}If a firewall reports bloodthrall, allow its connection to openrouter.ai.${off}"
   read -rs "?   Press Enter to start. " || exit 1
   print
 fi
 
 work=$(<$choice)
-[[ -d $work ]] || die "the work folder $work does not exist. Choose another with: bloody-code folder <path>"
+[[ -d $work ]] || die "the work folder $work does not exist. Choose another with: bloodthrall folder <path>"
 check_folder $work || exit 1
 
 umask 077
@@ -120,11 +120,11 @@ fi
 
 key=$(/usr/bin/security find-generic-password -s $service -a openrouter -w 2>/dev/null)
 # A clean environment: whatever keys your terminal holds stay out of its reach.
-clean=(HOME=$HOME PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null XDG_CACHE_HOME=$settings/cache TMPDIR=$settings/tmp BLOODY_CODE_WORK=$work)
+clean=(HOME=$HOME PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null XDG_CACHE_HOME=$settings/cache TMPDIR=$settings/tmp BLOODTHRALL_WORK=$work)
 for name in TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION LANG LC_ALL LC_CTYPE NO_COLOR; do
   [[ -n ${(P)name-} ]] && clean+=("$name=${(P)name}")
 done
 cd $work || exit 1
 exec /usr/bin/env -i $clean /usr/bin/sandbox-exec \
   -D HOME=${HOME:A} -D WORK=${work:A} -D PARENT=${work:A:h} -D SETTINGS=${settings:A} -D PROGRAM=$program \
-  -f $program/share/sandbox.sb $program/bloody_code "$@" 3< <(print -rn -- "$key")
+  -f $program/share/sandbox.sb $program/bloodthrall "$@" 3< <(print -rn -- "$key")

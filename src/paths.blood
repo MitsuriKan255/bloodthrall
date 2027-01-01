@@ -1,5 +1,5 @@
 /// Where the model may read and write. Every path it gives goes through `locate`.
-namespace bloody_code
+namespace bloodthrall
 
 /// Something that cannot be done, explained for the model and the user.
 pub struct Refused { pub why: str }

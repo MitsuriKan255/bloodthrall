@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/images/banner.svg" alt="Bloody Code" width="100%">
+  <img src="docs/images/banner.svg" alt="Bloodthrall" width="100%">
 </p>
 
-<h1 align="center">Bloody Code</h1>
+<h1 align="center">Bloodthrall</h1>
 
 <p align="center"><strong>A terminal coding agent for the <a href="https://blood-lang.org">Blood</a> programming language, written in Blood.</strong></p>
 
@@ -17,12 +17,12 @@
   <a href="LICENSE">License</a>
 </p>
 
-Bloody Code turns a request in plain language into a working Blood project. It writes the code and its tests, presents every change for approval, runs the compiler and the test suite, and corrects the errors they report. It works with any model on [OpenRouter](https://openrouter.ai) that supports tool calling.
+Bloodthrall turns a request in plain language into a working Blood project. It writes the code and its tests, presents every change for approval, runs the compiler and the test suite, and corrects the errors they report. It works with any model on [OpenRouter](https://openrouter.ai) that supports tool calling.
 
-Blood is a recent language, and most models have little knowledge of it. Bloody Code includes the official Blood skill and gives the model access to the compiler's own documentation.
+Blood is a recent language, and most models have little knowledge of it. Bloodthrall includes the official Blood skill and gives the model access to the compiler's own documentation.
 
 > [!WARNING]
-> Bloody Code is at an early stage of development, as is Blood itself. Version 0.1.0 targets **Blood 0.0.30** and supports **macOS on Apple Silicon** only. A desktop app and versions for Linux and Windows are [coming soon](#platforms).
+> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.1.0 targets **Blood 0.0.30** and supports **macOS on Apple Silicon** only. A desktop app and versions for Linux and Windows are [coming soon](#platforms).
 
 ## Features
 
@@ -34,7 +34,7 @@ Blood is a recent language, and most models have little knowledge of it. Bloody 
 <tr><td><b>Sandboxed execution</b></td><td>Runs in a macOS sandbox that restricts writing to the work folder and the application's own data.</td></tr>
 <tr><td><b>Protected credentials</b></td><td>Stores the OpenRouter key in the macOS Keychain, never in files or environment variables.</td></tr>
 <tr><td><b>Model choice</b></td><td>Switches models with <code>/model</code>, displays the cost of the conversation, and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
-<tr><td><b>Saved sessions</b></td><td>Stores conversations locally, to be resumed with <code>/resume</code> or <code>bloody-code --continue</code>.</td></tr>
+<tr><td><b>Saved sessions</b></td><td>Stores conversations locally, to be resumed with <code>/resume</code> or <code>bloodthrall --continue</code>.</td></tr>
 </table>
 
 <p align="center">
@@ -45,7 +45,7 @@ Blood is a recent language, and most models have little knowledge of it. Bloody 
 <summary><strong>Example: a compiler error detected, corrected and tested</strong></summary>
 <br>
 <p align="center">
-  <img src="docs/images/session.svg" alt="The compiler reports an error, Bloody Code corrects it, adds a test, and both check and test pass" width="88%">
+  <img src="docs/images/session.svg" alt="The compiler reports an error, Bloodthrall corrects it, adds a test, and both check and test pass" width="88%">
 </p>
 </details>
 
@@ -78,29 +78,29 @@ Blood is a recent language, and most models have little knowledge of it. Bloody 
 2. Clone the repository and run the installer:
 
    ```bash
-   git clone https://github.com/MitsuriKan255/bloody-code.git
-   cd bloody-code
+   git clone https://github.com/MitsuriKan255/bloodthrall.git
+   cd bloodthrall
    ./install.sh
    ```
 
-3. Start Bloody Code:
+3. Start Bloodthrall:
 
    ```bash
-   bloody-code
+   bloodthrall
    ```
 
 The installer builds the program in the cloned folder and links the command into `~/.local/bin`. The cloned folder must therefore be kept. If `~/.local/bin` is not in your `PATH`, the installer shows how to add it.
 
 ## Getting started
 
-The first time it runs, `bloody-code` requests the two settings it needs:
+The first time it runs, `bloodthrall` requests the two settings it needs:
 
 ```text
-BLOODY CODE · the coding agent for the Blood language
+BLOODTHRALL · the coding agent for the Blood language
 
 1. Work folder
-   Location for your projects. Bloody Code can only modify files in this folder.
-   Folder [~/Bloody-Code]:
+   Location for your projects. Bloodthrall can only modify files in this folder.
+   Folder [~/Bloodthrall]:
 
 2. OpenRouter key
    Create a key at https://openrouter.ai/settings/keys. Setting a spending limit is recommended.
@@ -112,7 +112,7 @@ BLOODY CODE · the coding agent for the Blood language
 Once the setup is complete, describe the program you need, for example: `Create a tip calculator with tests`.
 
 > [!NOTE]
-> Application firewalls such as LuLu or Little Snitch must allow `bloody_code` to connect to `openrouter.ai`. They may request authorization again after an update. While the connection is blocked, Bloody Code reports "Connection failed".
+> Application firewalls such as LuLu or Little Snitch must allow `bloodthrall` to connect to `openrouter.ai`. They may request authorization again after an update. While the connection is blocked, Bloodthrall reports "Connection failed".
 
 ## Usage
 
@@ -120,12 +120,12 @@ Once the setup is complete, describe the program you need, for example: `Create 
 
 | Command | Description |
 |---|---|
-| `bloody-code` | Start a conversation |
-| `bloody-code "prompt"` | Start with a request |
-| `bloody-code --continue` | Resume the last conversation |
-| `bloody-code key` | Store or replace the OpenRouter key |
-| `bloody-code folder [path]` | Show or change the work folder |
-| `bloody-code --version` | Show the version |
+| `bloodthrall` | Start a conversation |
+| `bloodthrall "prompt"` | Start with a request |
+| `bloodthrall --continue` | Resume the last conversation |
+| `bloodthrall key` | Store or replace the OpenRouter key |
+| `bloodthrall folder [path]` | Show or change the work folder |
+| `bloodthrall --version` | Show the version |
 
 ### Slash commands
 
@@ -142,7 +142,7 @@ Once the setup is complete, describe the program you need, for example: `Create 
 | `/permissions` | Show or reset the permissions granted |
 | `/undo` | Revert the file changes of the last request |
 | `/cost` | Show the cost of the session |
-| `/exit`, `/quit` | Close Bloody Code |
+| `/exit`, `/quit` | Close Bloodthrall |
 
 ### Keyboard
 
@@ -164,7 +164,7 @@ The following files are included in the instructions given to the model:
 
 | File | Scope |
 |---|---|
-| `~/.bloody-code/memory.md` | Personal preferences |
+| `~/.bloodthrall/memory.md` | Personal preferences |
 | `AGENTS.md` in the work folder | All projects |
 | `AGENTS.md` in a project | That project |
 
@@ -176,14 +176,14 @@ The following files are included in the instructions given to the model:
 | `review` | Reports defects in a project without modifying it |
 | `privacy` | Detects credentials and personal data before a project is shared |
 
-Skills are copied to `~/.bloody-code/skills` on first run, where they can be edited. To add a skill, create `~/.bloody-code/skills/<name>/SKILL.md` with a `name` and a `description` in its front matter.
+Skills are copied to `~/.bloodthrall/skills` on first run, where they can be edited. To add a skill, create `~/.bloodthrall/skills/<name>/SKILL.md` with a `name` and a `description` in its front matter.
 
 ## Security
 
-The model has no shell access. It is limited to twelve tools that cover files, the Blood compiler, documentation and skills. Every file path is validated, and the application runs under `sandbox-exec` with the policy defined in [`share/sandbox.sb`](share/sandbox.sb). Programs built and run by Bloody Code inherit that policy:
+The model has no shell access. It is limited to twelve tools that cover files, the Blood compiler, documentation and skills. Every file path is validated, and the application runs under `sandbox-exec` with the policy defined in [`share/sandbox.sb`](share/sandbox.sb). Programs built and run by Bloodthrall inherit that policy:
 
-- **Writing** is limited to the work folder and `~/.bloody-code`. Instruction files and skills in those locations are read-only.
-- **Reading** within the home folder is limited to those locations, the Blood installation and Bloody Code itself. `.env` files cannot be read.
+- **Writing** is limited to the work folder and `~/.bloodthrall`. Instruction files and skills in those locations are read-only.
+- **Reading** within the home folder is limited to those locations, the Blood installation and Bloodthrall itself. `.env` files cannot be read.
 - **Access** to the Keychain, the clipboard, SSH and other applications is denied.
 
 ### Limitations
@@ -207,14 +207,14 @@ git pull && ./install.sh
 Remove the command and the stored key:
 
 ```bash
-rm ~/.local/bin/bloody-code
+rm ~/.local/bin/bloodthrall
 ```
 
 ```bash
-security delete-generic-password -s bloody-code -a openrouter
+security delete-generic-password -s bloodthrall -a openrouter
 ```
 
-Then delete the cloned folder, `~/.bloody-code` (sessions, skills and settings) and `~/.config/bloody-code`. The projects in the work folder are not affected.
+Then delete the cloned folder, `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloodthrall`. The projects in the work folder are not affected.
 
 ## Development
 
@@ -242,6 +242,6 @@ The tests require no API key and incur no cost. See [CONTRIBUTING.md](CONTRIBUTI
 
 ## License
 
-Bloody Code is released under the [MIT License](LICENSE).
+Bloodthrall is released under the [MIT License](LICENSE).
 
-The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloody Code is an independent project and is not affiliated with or endorsed by Anomaly or OpenRouter.
+The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloodthrall is an independent project and is not affiliated with or endorsed by Anomaly or OpenRouter.

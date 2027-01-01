@@ -10,9 +10,9 @@ Report vulnerabilities privately through **Security → Report a vulnerability**
 
 ## Scope
 
-Bloody Code treats the model, the files it reads and the programs it builds as untrusted. The following are considered vulnerabilities:
+Bloodthrall treats the model, the files it reads and the programs it builds as untrusted. The following are considered vulnerabilities:
 
-- Writing outside the work folder and `~/.bloody-code`, or reading locations restricted by [`share/sandbox.sb`](share/sandbox.sb).
+- Writing outside the work folder and `~/.bloodthrall`, or reading locations restricted by [`share/sandbox.sb`](share/sandbox.sb).
 - Disclosure of the OpenRouter key through files, logs, saved sessions or the screen.
 - Modifying files or executing code without the required approval.
 - Control of the terminal through text produced by a model or read from a file.

@@ -1,4 +1,4 @@
-namespace bloody_code
+namespace bloodthrall
 
 priv fn fed(chunks: [str]) -> Reply fails { std.json.Bad, ApiError } {
     let r = Reply {}
@@ -116,7 +116,7 @@ test "error texts say what to do and never show the key" {
     let f = status_failure(400u16, echo, key, 0u64)
     assert !f.text.contains(key) && f.text.contains("[key]") && !f.retry
     assert !status_failure(400u16, "plain ${key}", key, 0u64).text.contains(key)
-    assert status_failure(401u16, "", key, 0u64).text.contains("bloody-code key")
+    assert status_failure(401u16, "", key, 0u64).text.contains("bloodthrall key")
     assert status_failure(402u16, "", key, 0u64).text.contains("openrouter.ai/credits")
     assert status_failure(404u16, "", key, 0u64).text.contains("/model")
     assert status_failure(413u16, "", key, 0u64).text.contains("/compact")

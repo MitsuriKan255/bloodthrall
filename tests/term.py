@@ -1,4 +1,4 @@
-"""A terminal for tests: runs Bloody Code inside its sandbox, types, and reads the screen."""
+"""A terminal for tests: runs Bloodthrall inside its sandbox, types, and reads the screen."""
 import fcntl, os, pty, re, select, signal, struct, termios, time, unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,10 +30,10 @@ class Term:
     def command(self, work, settings, api, args, sandbox):
         env = {"HOME": HOME, "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "TERM": "xterm-256color",
                "COLORTERM": "truecolor", "LANG": "en_US.UTF-8", "TMPDIR": settings + "/tmp",
-               "XDG_CACHE_HOME": settings + "/cache", "BLOODY_CODE_WORK": work, "BLOODY_CODE_HOME": settings}
+               "XDG_CACHE_HOME": settings + "/cache", "BLOODTHRALL_WORK": work, "BLOODTHRALL_HOME": settings}
         if api:
-            env["BLOODY_CODE_API"] = api
-        cmd = [PROGRAM + "/bloody_code", *args]
+            env["BLOODTHRALL_API"] = api
+        cmd = [PROGRAM + "/bloodthrall", *args]
         if sandbox:
             real = os.path.realpath(work)
             cmd = ["/usr/bin/sandbox-exec", "-D", "HOME=" + HOME, "-D", "WORK=" + real, "-D", "PARENT=" + os.path.dirname(real),

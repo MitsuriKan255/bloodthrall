@@ -1,5 +1,5 @@
-/// What stays on disk in `~/.bloody-code`: the chosen model, the conversations and the skills.
-namespace bloody_code
+/// What stays on disk in `~/.bloodthrall`: the chosen model, the conversations and the skills.
+namespace bloodthrall
 
 /// Context used when the chosen model does not say how much it takes.
 priv const DEFAULT_CONTEXT: u64 = 1_000_000

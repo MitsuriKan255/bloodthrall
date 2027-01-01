@@ -1,4 +1,4 @@
-namespace bloody_code
+namespace bloodthrall
 
 /// A scripted user: answers in order, and everything shown is written down.
 pub struct TestUser {

@@ -1,4 +1,4 @@
-namespace bloody_code
+namespace bloodthrall
 
 /// What `locate` says: the place and its name, or the reason.
 priv fn found(root: str, path: str) -> str needs { std.sys.Fs } {

@@ -1,6 +1,6 @@
 /// Looks for keys and personal data in a text. What it finds is never part of the result: only
 /// the kind and the line, because the result goes to the model.
-namespace bloody_code
+namespace bloodthrall
 
 /// How a key starts, what it opens, and how long it is at least.
 priv const KEYS: [(str, str, u64); 15] = [

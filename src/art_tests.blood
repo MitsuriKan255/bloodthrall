@@ -1,4 +1,4 @@
-namespace bloody_code
+namespace bloodthrall
 
 /// FNV-1a over glyph and colour. The expected values come from the reference design.
 priv fn digest(cells: Vec<Cell>) -> u64 {
@@ -17,29 +17,29 @@ priv fn glyphs(cells: Vec<Cell>, row: u64) -> str {
 
 test "the single-line layout matches the reference design, cell by cell" {
     let want: [(u64, u64); 21] = [
-        (0, 0x37b9198d43efe09b), (1, 0x809ad4d57dac35e9), (3, 0x876bd3037d0038c2), (7, 0xc99959d81904180),
-        (12, 0xc0e4065e0fee2e02), (16, 0xe747575c873a9970), (20, 0xa9b4f97d508e2475), (25, 0x30f535ff7b79e4fe),
-        (30, 0x8f2a05de5066e83a), (40, 0x58723869f61fa57d), (50, 0xd24045c1e65ac239), (61, 0x66127d0a42d3389),
-        (77, 0xf9ac7493aa7b6d71), (100, 0x69833f655934425a), (123, 0xfc286165573c90a9), (200, 0x61b3fb19ef652981),
-        (333, 0x8f2b25d63b586a92), (777, 0x8855c984cec2e60a), (1234, 0x479bcfcf47e18aff), (5000, 0xbc06604b45f139fc),
-        (60000, 0xe5709f16bc9d40c5),
+        (0, 0xe4d4ed3914be8393), (1, 0xef18130537369333), (3, 0x7f27ee3a49f36d16), (7, 0xaa19f5c635d7fdcd),
+        (12, 0xcbcc325cd42a35e7), (16, 0xf167643e4dcdced7), (20, 0xbdb72f2755f8b978), (25, 0x6275f81427744844),
+        (30, 0x94d4a108e55b5706), (40, 0x4bbbf9c2303d3ae), (50, 0x965b25e7c65d916e), (61, 0xde081ea8a4ec30fb),
+        (77, 0x57eb3752b9d4068b), (100, 0xd5a9c3ae7d3d6e9e), (123, 0x4bb0c58b88ad50d7), (200, 0x37f3e530370cf1f3),
+        (333, 0xd0886b53d57f6445), (777, 0x2d46598cebd9c207), (1234, 0xef17b7a02860bd62), (5000, 0x18de98ee7d76912c),
+        (60000, 0x876c56eeb4df7035),
     ]
     for (n, hash) in want { assert digest(art_frame(.Line, n.to_f64() * 0.06, 17)) == hash }
 }
 
 test "stacked it has the same formulas" {
     let want: [(u64, u64); 21] = [
-        (0, 0xb346d0266485d5ab), (1, 0x50296877afaab055), (3, 0x5365c3dbcf2bdc6), (7, 0xf7d669ea0b3c4815),
-        (12, 0x5b4a208920c5c6d), (16, 0x46dfd377b63f8be), (20, 0xe5f463b80c7f63b0), (25, 0x5767900fbfc6afd0),
-        (30, 0x3f6c51e06c78c94), (40, 0x7aa9bb88b06e1e53), (50, 0xeef9f6c9b7d8d6a3), (61, 0xd5cabebb48880122),
-        (77, 0x165f69c627a30262), (100, 0x36a843230479717a), (123, 0x88c69b96b768599f), (200, 0x6580cd22c202ae80),
-        (333, 0xe300d449fece1c07), (777, 0x74c2c0cc02ebc17b), (1234, 0x8d4839392e915db6), (5000, 0x457c97a498f687c7),
-        (60000, 0x30f7a5d93e8c9a02),
+        (0, 0x16f231441b28b4b3), (1, 0x82550694f66fd559), (3, 0x8d279507a661e7ba), (7, 0x4069dac1cc84e853),
+        (12, 0x662c3bc10e9a1bc7), (16, 0x6d94dc61e186fd02), (20, 0x77447789f0570a0d), (25, 0x8576dd41e0f100c4),
+        (30, 0xb7cbeafa5fe374f7), (40, 0x86e645acccb2580f), (50, 0x8a749ad8fa0dd728), (61, 0x4bd972ec90cf8a79),
+        (77, 0xe3845c070aedce61), (100, 0xce39648e2405e11f), (123, 0x80abfef029275e00), (200, 0xcd37750eb7cccfa6),
+        (333, 0x7fd16985a0820a3f), (777, 0x44d0384e0e976637), (1234, 0xa39dac023829b61e), (5000, 0x5e54255745b1981c),
+        (60000, 0xcd9b90f2d3dd5380),
     ]
     for (n, hash) in want { assert digest(art_frame(.Stacked, n.to_f64() * 0.06, 23)) == hash }
 }
 
-test "some cells by hand, from node" {
+test "reference cells of the single-line layout" {
     let f = art_frame(.Line, 77.0 * 0.06, 17)
     assert f[2 * ART_COLS + 3] == Cell { glyph: '█', rgb: 0xFF959A }
     assert f[3 * ART_COLS + 10] == Cell { glyph: '╗', rgb: 0x71000D }

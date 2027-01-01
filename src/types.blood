@@ -1,5 +1,5 @@
-/// Types and services shared by every part of Bloody Code.
-namespace bloody_code
+/// Types and services shared by every part of Bloodthrall.
+namespace bloodthrall
 
 pub const VERSION: str = "0.1.0"
 pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
@@ -32,7 +32,7 @@ pub enum Kind {
     User,
     /// What the model wrote: light Markdown.
     Reply,
-    /// A notice from Bloody Code itself.
+    /// A notice from Bloodthrall itself.
     Note,
     /// Something went wrong.
     Problem,
@@ -128,7 +128,7 @@ pub struct Desk {
     pub root: str,
     /// The user's home, to find the Blood compiler.
     pub home: str,
-    /// Bloody Code's settings folder (`~/.bloody-code`).
+    /// Bloodthrall's settings folder (`~/.bloodthrall`).
     pub settings: str,
     /// Folder for temporary files, from TMPDIR.
     pub tmp: str = "/tmp",

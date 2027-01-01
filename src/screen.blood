@@ -1,6 +1,6 @@
 /// The screen: state, drawing and keys. Nothing here touches the terminal or the network, so all
 /// of it is tested with `tui.TestApp`.
-namespace bloody_code
+namespace bloodthrall
 
 priv const MENU_ROWS: u64 = 8
 priv const INPUT_ROWS: u64 = 6
@@ -87,7 +87,7 @@ pub fn App.new(skills: Vec<(str, str)>) -> App {
         Command { name: "/permissions", alias: "", about: "see or reset what you allowed" },
         Command { name: "/undo", alias: "", about: "undo the last file changes" },
         Command { name: "/cost", alias: "", about: "what this session has cost" },
-        Command { name: "/exit", alias: "/quit", about: "close Bloody Code" },
+        Command { name: "/exit", alias: "/quit", about: "close Bloodthrall" },
     ]
     for (skill, about) in skills {
         let name = "/${skill}"
@@ -433,7 +433,7 @@ pub fn draw(mut a: App, mut v: tui.View<Msg>) {
         for y in from..std.num.min<u64>(to, head) {
             if y < art { paint_art(cells, shape, y, cols, mut v) }
             else if y + 4 >= head { paint_info(a.status, y + 4 - head, mut v) }
-            else if y == 0 { v.text("  BLOODY CODE", .{ bold: true, foreground: ui.tokens.PackedColor.hex(BLOOD) }) }
+            else if y == 0 { v.text("  BLOODTHRALL", .{ bold: true, foreground: ui.tokens.PackedColor.hex(BLOOD) }) }
             else { v.text(" ") }
         }
         let y = head

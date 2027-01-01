@@ -1,4 +1,4 @@
-; Bloody Code's sandbox. The bloody-code command applies it at the start, and every program it
+; Bloodthrall's sandbox. The bloodthrall command applies it at the start, and every program it
 ; launches inherits it: nothing inside can take it off.
 (version 1)
 (allow default)

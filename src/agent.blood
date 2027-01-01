@@ -1,5 +1,5 @@
 /// The worker: turns each order from the screen into requests to the model and actions.
-namespace bloody_code
+namespace bloodthrall
 
 /// Requests to the model for one order from the user.
 priv const MAX_STEPS: u64 = 40
@@ -7,8 +7,8 @@ priv const MAX_STEPS: u64 = 40
 priv const MAX_FIXES: u64 = 5
 /// A longer conversation is summarised: every request pays for all of it again.
 priv const MAX_TOKENS: u64 = 200_000
-/// Marks messages written by Bloody Code itself, which `/resume` does not show.
-priv const OWN: str = "[Bloody Code] "
+/// Marks messages written by Bloodthrall itself, which `/resume` does not show.
+priv const OWN: str = "[Bloodthrall] "
 
 pub struct Worker {
     pub desk: Desk,

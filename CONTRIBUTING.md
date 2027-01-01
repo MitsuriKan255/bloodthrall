@@ -4,7 +4,7 @@ Bug reports, suggestions and pull requests are welcome.
 
 ## Reporting issues
 
-Include the steps to reproduce the issue, the expected and actual results, and the output of `blood --version` and `bloody-code --version`, together with your macOS version. Remove credentials and personal data before submitting. Security vulnerabilities must be reported as described in [SECURITY.md](SECURITY.md).
+Include the steps to reproduce the issue, the expected and actual results, and the output of `blood --version` and `bloodthrall --version`, together with your macOS version. Remove credentials and personal data before submitting. Security vulnerabilities must be reported as described in [SECURITY.md](SECURITY.md).
 
 ## Submitting changes
 

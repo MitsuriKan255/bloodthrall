@@ -1,6 +1,6 @@
 /// Turns the text of the conversation into rows that fit the window, with light Markdown for
 /// the replies.
-namespace bloody_code
+namespace bloodthrall
 
 pub const BLOOD: u32 = 0xFF2A3C
 pub const CRIMSON: u32 = 0xA80014

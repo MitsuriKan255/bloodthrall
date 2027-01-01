@@ -1,5 +1,5 @@
 /// Line differences between two versions of a file, in the format of `Kind.Diff`.
-namespace bloody_code
+namespace bloodthrall
 
 @derive(Copy, std.Eq)
 priv enum Op { Keep, Drop, Add }

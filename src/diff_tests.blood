@@ -1,4 +1,4 @@
-namespace bloody_code
+namespace bloodthrall
 
 /// Rebuilds both files from the edits, so the difference can be trusted.
 priv fn edits_rebuild(before: str, after: str) -> bool {
