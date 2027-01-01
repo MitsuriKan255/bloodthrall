@@ -5,7 +5,7 @@
 
 It moves the window with the orders of `src/drive.blood`. macOS only, and it needs a screen.
 """
-import glob, json, os, shlex, subprocess, sys, time
+import glob, json, os, shlex, subprocess, sys, time, zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE + "/../../tests")
@@ -89,6 +89,30 @@ def alive(c):
     return left
 
 
+def colors(path, left, top, right, bottom):
+    """The colors of a piece of a screenshot: a PNG of 8 bits with transparency."""
+    with open(path, "rb") as f:
+        data = f.read()
+    wide, at, packed = int.from_bytes(data[16:20], "big") * 4, 8, b""
+    assert data[24:29] == b"\x08\x06\0\0\0", "another kind of PNG"
+    while at < len(data):
+        size = int.from_bytes(data[at:at + 4], "big")
+        if data[at + 4:at + 8] == b"IDAT":
+            packed += data[at + 8:at + 8 + size]
+        at += size + 12
+    raw, above, found = zlib.decompress(packed), bytes(wide), []
+    for y in range(bottom):
+        kind, row = raw[y * (wide + 1)], bytearray(raw[y * (wide + 1) + 1:(y + 1) * (wide + 1)])
+        for x in range(wide if kind else 0):
+            a, b, d = row[x - 4] if x > 3 else 0, above[x], above[x - 4] if x > 3 else 0
+            near = min((a, b, d), key=lambda n: abs(a + b - d - n))
+            row[x] = (row[x] + (0, a, b, (a + b) // 2, near)[kind]) & 255
+        above = row
+        if y >= top:
+            found += [tuple(row[x * 4:x * 4 + 3]) for x in range(left, right)]
+    return found
+
+
 def builds_a_program(c):
     """Asks, approves, tests, comes back to it from the sidebar."""
     window(c, engine(c), ["idle", "type make a program that greets", "key enter", "asks", "wait 800", "shot SHOT/real-1.png", "key enter",
@@ -155,13 +179,21 @@ two_providers.script = [{"text": "First answer.\n\n```blood\nlet a = 1\n```\n"}]
 
 
 def first_steps(c):
-    """The real launcher: the welcome, a theme, and without a key it asks for it, saves it in the Keychain and starts."""
+    """The real launcher: the welcome, a theme, and without a key it asks for it, saves it in the Keychain, verifies it and starts."""
     app, home, cmd = run.made_up_launcher(c)
     os.makedirs(c.dir + "/projects")
     done = subprocess.run(cmd + ["folder", c.dir + "/projects"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    window(c, cmd[0], ["wait 1500", "shot SHOT/welcome-1.png", "key enter", "wait 300", "click 870 130", "wait 300", "shot SHOT/welcome-2.png", "key enter", "wait 400", "shot SHOT/first-1.png", "click 500 659", "wait 200", "type sk-or-good-made-up", "wait 200", "shot SHOT/first-2.png", "click 934 659", "wait 1500", "shot SHOT/first-3.png",
-                       "click 934 719", "idle", "wait 500", "shot SHOT/first-4.png", "quit"], home=home, prefs="none")
+    window(c, cmd[0], ["wait 1500", "shot SHOT/welcome-1.png", "key enter", "wait 300", "click 870 130", "wait 300", "shot SHOT/welcome-2.png", "key enter", "wait 400", "shot SHOT/first-1.png", "click 500 659", "wait 200", "type sk-or-good-made-up", "wait 200", "shot SHOT/first-2.png", "click 934 659", "wait 2000", "shot SHOT/first-3.png",
+                       "click 933 747", "wait 300", "idle", "wait 300", "type are you there", "key enter", "wait 300", "idle", "wait 500", "shot SHOT/first-4.png", "quit"], home=home, prefs="none")
+    # The mark of "Verified" under the name of the provider. Before it there was none.
+    marks = [sum(g > 140 and g > r + 60 and g > b + 40 for r, g, b in colors("%s/first-%d.png" % (SHOTS or c.dir, n), 362, 365, 376, 378)) for n in (2, 3)]
+    assert marks[0] == 0 and marks[1] > 30, "the key was not verified: %s" % marks
+    # Past the screen of the key there is a session, and it answers.
+    asked = [b["messages"][-1]["content"] for b in c.bodies()] if os.path.exists(c.log) else []
+    assert len(asked) == 1 and "are you there" in str(asked[0]), "it did not start: %s" % asked
+    with open(c.dir + "/server.txt") as f:
+        assert "get /api/v1/models" in f.read(), "the models were not asked to the server of the case"
     with open(home + "/.config/bloodthrall/desktop.json") as f:
         kept = json.load(f)
     assert kept["met"] and kept["colors"].startswith("#0B120D"), kept
@@ -175,6 +207,9 @@ def first_steps(c):
             with open(os.path.join(root, name), "rb") as f:
                 assert b"sk-or-good-made-up" not in f.read(), name
     assert not alive(c), alive(c)
+
+
+first_steps.script = [{"text": "Yes, I am here."}]
 
 
 def packaged(c):

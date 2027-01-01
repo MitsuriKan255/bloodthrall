@@ -115,6 +115,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/api/ps":
                 return self.send_json(200, {"models": [{"name": "qwen3:latest", "model": "qwen3:latest", "context_length": 4096}]})
             return self.error(404, "no such path")
+        self.note("get %s" % self.path)
         if not self.path.endswith("/models"):
             return self.error(404, "no such path")
 

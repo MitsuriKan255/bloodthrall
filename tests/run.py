@@ -443,8 +443,10 @@ case $said in *good*) printf 200 ;; *offline*) printf 000 ;; *) printf 401 ;; es
 """
 
 
-def made_up_launcher(c):
-    """The launcher in a folder of its own, with a made-up home, Keychain and OpenRouter."""
+def made_up_launcher(c, redirect=True):
+    """The launcher in a folder of its own, with a made-up home, Keychain and OpenRouter: the program it opens talks
+    to the server of the case, whatever the provider. Without `redirect` it is told the real address, so the case has
+    to put something else in the place of the program."""
     app, home = c.dir + "/app", c.dir + "/home"
     os.makedirs(app + "/bin")
     os.makedirs(home)
@@ -459,6 +461,13 @@ def made_up_launcher(c):
         with open(c.dir + "/" + tool, "w") as f:
             f.write(body.replace("DIR", c.dir))
         os.chmod(c.dir + "/" + tool, 0o755)
+    if redirect:
+        told = '"BLOODTHRALL_API=$api")\n'
+        assert text.count(told) == 1
+        text = text.replace(told, told + '[[ $api == http://127.0.0.1:* ]] || clean+=("BLOODTHRALL_API=%s" BLOODTHRALL_FAKE_OPENROUTER=1)\n' % c.api)
+    if not LINUX:  # And if something still tried to leave this computer, it could not.
+        with open(app + "/share/sandbox.sb", "a") as f:
+            f.write('\n(deny network-outbound)\n(allow network-outbound (remote ip "localhost:*"))\n')
     with open(app + "/bin/bloodthrall", "w") as f:
         f.write(text)
     os.chmod(app + "/bin/bloodthrall", 0o755)
@@ -1177,7 +1186,7 @@ echo '{"is":"models","models":[],"error":""}'
 
 def several_providers(c):
     """Each run has one provider and only its key, whatever the saved one is, and nothing prints a key."""
-    app, home, cmd = made_up_launcher(c)
+    app, home, cmd = made_up_launcher(c, redirect=False)
     # In the place of the program, one that says what it was given: no request leaves this computer.
     os.rename(app + "/bloodthrall", app + "/bloodthrall.real")
     with open(app + "/bloodthrall", "w") as f:
