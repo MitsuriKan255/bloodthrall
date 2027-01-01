@@ -777,6 +777,20 @@ pub fn blood_project(desk: Desk, project: str) -> Place needs { std.sys.Fs } fai
     p
 }
 
+/// How the program of the current project is run: see `Status.run`.
+pub fn way_to_run(desk: Desk) -> str needs { std.sys.Fs } {
+    if desk.project.len() == 0 { return "" }
+    let found: Option<str> = try { read_small("${blood_project(desk, desk.project)?.full}/package.blood") }
+    way_of(found ?? "")
+}
+pub fn way_of(manifest: str) -> str {
+    // A library has nothing to run.
+    if !manifest.lines().any({ l => l.trim().starts_with("entry:") }) { return "" }
+    let deps = manifest[manifest.find("deps:") ?? manifest.len()..manifest.len()].clone()
+    let draws = deps.contains("name: \"tui\"") || deps.contains("name: \"terminal\"")
+    if draws && !deps.contains("name: \"ui.app\"") { "terminal" } else { "panel" }
+}
+
 priv fn add_package(mut desk: Desk, project: str, name: str) -> ToolResult
     needs { Front, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, Declined, Stopped } {
     let p = blood_project(desk, project)?

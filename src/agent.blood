@@ -56,7 +56,7 @@ pub fn Worker.status(w: Worker) -> Status needs { std.sys.Fs } {
         model: if w.chat.model.len() > 0 { w.chat.model.clone() } else { "no model yet" },
         effort: w.chat.effort.clone(),
         project: w.desk.project.clone(), cost: w.chat.cost, tokens: w.chat.tokens,
-        priced: w.server.openrouter, learn: w.desk.learn, plan: w.desk.plan, blood: installed_blood(w.desk.home),
+        priced: w.server.openrouter, learn: w.desk.learn, plan: w.desk.plan, run: way_to_run(w.desk), blood: installed_blood(w.desk.home),
         id: w.chat.id.clone(), title: w.chat.title.clone(), edits_ok: w.desk.edits_ok, runs_ok: w.desk.runs_ok, deletes_ok: w.desk.deletes_ok,
     }
 }

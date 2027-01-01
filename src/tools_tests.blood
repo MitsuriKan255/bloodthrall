@@ -855,6 +855,14 @@ case "$*" in
 esac
 "#
 
+test "what a project needs to run is in its package" {
+    for (rest, way) in [("entry: \"a.main\"\n", "panel"), ("", ""), ("// entry: \"a.main\"\n", ""),
+        ("entry: \"a.main\"\n deps: [\n Dep { name: \"tui\", source: .Blood },\n ]\n", "terminal"),
+        ("entry: \"a.main\"\n deps: [Dep { name: \"ui.app\" }, Dep { name: \"terminal\" }]\n", "panel")] {
+        assert way_of("Package {\n name: \"tui\"\n $rest}\n") == way
+    }
+}
+
 test "a package that needs more than the catalog says" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.new()?

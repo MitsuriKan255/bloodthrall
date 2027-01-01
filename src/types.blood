@@ -85,6 +85,9 @@ pub struct Status {
     pub learn: bool = false,
     /// Plan mode: nothing can be changed or run.
     pub plan: bool = false,
+    /// How the program of the project is run: `panel`, `terminal` if it draws in one, or empty if
+    /// there is none.
+    pub run: str = "",
     /// Installed version of Blood.
     pub blood: str = "",
     /// Tokens the last request took.
