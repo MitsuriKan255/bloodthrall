@@ -1,0 +1,333 @@
+/// The sidebar, the start screen and the conversation.
+namespace desktop
+
+/// The width of the changes, and of the conversation next to them. The window is 900 points wide at
+/// least, in any size of text.
+fn share(total: f32, beside: bool, most: f32 = 720.0) -> (f32, f32) {
+    let free = total - 249.0
+    let panel: f32 = if beside { std.num.min<f32>(400.0, free * 0.45) } else { 0.0 }
+    (panel, std.num.min<f32>(most, free - panel - 49.0))
+}
+
+fn sidebar(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let st = v.style(ui.Style { bg: .Some(rgb(skin.panel)) })
+    v.col("side", ui.Box { w: .Fixed { pt: 248.0 }, h: .Fill, pad: space(10.0, 46.0, 10.0, 12.0), gap: 2.0, style: st }) { mut v =>
+        entry(mut v, skin, "new", "square.and.pencil", "New session", "⌘N", false, .New)
+        entry(mut v, skin, "find", "magnifyingglass", "Search", "⌘K", false, .Find { open: true })
+        v.scroll("past", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            let h = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(12.0), pad: space(10.0, 16.0, 0.0, 5.0) })
+            let seen: Vec<str> = []
+            for i in 0..s.lists.sessions.len() {
+                let project = s.lists.sessions[i].project.clone()
+                if seen.contains(project) { continue }
+                v.text_box("p${seen.len()}", if project.len() > 0 { skin.fit(project, 200.0, 12.0) } else { "No project" }, .Fill, .Hug, h)
+                seen.push(project.clone())
+                for j in i..s.lists.sessions.len() {
+                    if s.lists.sessions[j].project != project { continue }
+                    past(mut v, skin, s, j)
+                }
+            }
+        }
+        entry(mut v, skin, "set", "gearshape", "Settings", "⌘,", false, .Page { page: .Settings })
+    }
+}
+
+fn past(mut v: ui.View<Msg>, skin: Skin, s: State, i: u64) {
+    let p = s.lists.sessions[i]
+    let at = s.tabs.find_index { t => t.status.id == p.id && !is_blank(t) }
+    let on = at == .Some(s.front)
+    let state = match at {
+        .Some(t) => if s.tabs[t].ask is .Some(_) { "asks" } else if s.tabs[t].busy { "working" } else if s.tabs[t].news { "done" } else { "" },
+        .None => "",
+    }
+    let st = v.style(ui.Style { bg: if on { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(if on { skin.held } else { skin.over })), radius: 6.0 * skin.corner })
+    v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 7.0 * skin.air), style: st }) { mut v =>
+        v.on_click(.Past { at: i })
+        let n = ink(mut v, skin, if on { skin.strong } else { skin.soft }, skin.font(13.0))
+        v.text_box("name", if p.title.len() > 0 { skin.fit(p.title, if state.len() > 0 { 150.0 } else { 205.0 }, 13.0) } else { "Untitled" }, .Fill, .Fixed { pt: 17.0 }, n)
+        if state.len() > 0 { let d = ink(mut v, skin, if state == "asks" { skin.mark } else { skin.dim }, skin.font(11.0)); v.text("state", state, d) }
+    }
+}
+
+/// The levels of effort, over the field to write.
+fn efforts(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, wide: f32) {
+    let menu = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 10.0 * skin.corner })
+    v.col("efforts", ui.Box { max_w: wide, pad: ui.Insets.all(5.0), style: menu }) { mut v =>
+        let all = levels(s, t) ?? []
+        if all.len() == 0 {
+            let d = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(12.5, 0, 18.0), pad: ui.Insets.xy(10.0, 6.0) })
+            v.text_box("none", if s.models_error.len() > 0 { s.models_error.clone() } else if s.models.len() == 0 { "Loading the levels…" } else { "This model does not let you choose its effort." }, .Fill, .Hug, d)
+        }
+        for i in 0..all.len() {
+            let on = all[i] == t.status.effort
+            let row = v.style(ui.Style { bg: if on { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(if on { skin.held } else { skin.quiet })), radius: 6.0 * skin.corner })
+            v.row_ix(i, ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 6.0), style: row }) { mut v =>
+                v.on_click(.Effort { level: all[i].clone() })
+                let a = ink(mut v, skin, if on { skin.strong } else { skin.bone }, skin.font(12.5)); v.text_box("n", effort_name(all[i]), .Fixed { pt: 74.0 }, .Hug, a)
+                let b = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text_box("a", skin.fit(effort_about(all[i], usual_effort(s, t)), wide - 140.0, 12.5), .Fill, .Hug, b)
+                if on { symbol(mut v, skin, "on", "checkmark", 10.5, skin.mark) }
+            }
+        }
+    }
+}
+
+fn composer(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, hint: str, wide: f32) {
+    let options = completions(s, t)
+    if options.len() > 0 {
+        let menu = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 10.0 * skin.corner })
+        v.col("menu", ui.Box { max_w: wide, pad: ui.Insets.all(5.0), style: menu }) { mut v =>
+            for i in 0..std.num.min<u64>(options.len(), 7) {
+                let (name, about) = options[i]
+                let row = v.style(ui.Style { hover_bg: .Some(rgb(skin.quiet)), radius: 6.0 * skin.corner })
+                v.row_ix(i, ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 6.0), style: row }) { mut v =>
+                    v.on_click(.Command { name: name.clone() })
+                    let a = ink(mut v, skin, skin.bone, skin.font(12.5, MONO)); v.text_box("n", name, .Fixed { pt: 110.0 }, .Hug, a)
+                    let b = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text_box("a", skin.fit(about, wide - 160.0, 12.5), .Fill, .Hug, b)
+                }
+            }
+        }
+    }
+    if options.len() == 0 && s.leveling { efforts(mut v, skin, s, t, wide) }
+    let st = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 10.0 * skin.corner })
+    v.col("composer", ui.Box { max_w: wide, pad: space(14.0, 12.0, 10.0, 10.0), gap: 10.0, style: st }) { mut v =>
+        v.col("write", ui.Box {}) { mut v =>
+            if t.draft is .Some(d) {
+                // The hint is drawn in the colour of the text.
+                let e = v.style(ui.Style { color: .Some(rgb(if d.doc.text().len() > 0 { skin.strong } else { skin.dim })), bg: .Some(rgb(skin.raised)), caret_ink: .Some(rgb(skin.mark)), font: skin.font(14.0 * skin.text, 0, 21.0 * skin.text) })
+                let long = d.doc.line_count() > 8 || d.doc.text().len() > 900
+                v.editor("draft", hint, d.doc, d.pane, ui.EditorSpec { h: if long { .Fixed { pt: 176.0 } } else { .Hug }, font: .Some(skin.font(14.0 * skin.text, 0, 21.0 * skin.text)), style: e }) { move change => Msg.Edit { change: move change } }
+                v.on_key(.Enter, ui.Mods {}, .Send)
+            }
+        }
+        v.row("tools", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            if !has_model(t) { word(mut v, skin, "choose", "Choose a model", 12.5, skin.mark, .Section { at: 4 }) }
+            else { word(mut v, skin, "model", if t.status.model.len() > 0 { skin.fit(short_model(t.status.model), wide - if wide < 420.0 { 190.0 } else { 295.0 }, 12.5) } else { "Starting…" }, 12.5, skin.bone, .Section { at: 4 }) }
+            if has_model(t) && t.status.model.len() > 0 { word(mut v, skin, "effort", "Effort: ${std.text.ascii_lower_str(effort_name(t.status.effort))}", 12.5, if s.leveling { skin.strong } else if t.status.effort.len() > 0 { skin.rose } else { skin.dim }, .Levels) }
+            // In a narrow window the name of the model matters more; this one is also in the settings.
+            if wide >= 420.0 { word(mut v, skin, "learn", if t.status.learn { "Learning on" } else { "Learning off" }, 12.5, if t.status.learn { skin.rose } else { skin.dim }, .Learn) }
+            v.spacer("f", .Fill, .Fixed { pt: 1.0 })
+            let ready = written(t).trim().len() > 0
+            let b = v.style(ui.Style { bg: .Some(rgb(if t.busy || !ready { skin.quiet } else { skin.fill })), hover_bg: .Some(rgb(if t.busy { skin.quiet_over } else if ready { skin.bright } else { skin.quiet })), radius: 7.0 * skin.corner })
+            v.row("send", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: b }) { mut v =>
+                v.on_click(if t.busy { Msg.Stop } else { Msg.Send })
+                symbol(mut v, skin, "up", if t.busy { "stop.fill" } else { "arrow.up" }, if t.busy { 10.0 } else { 13.0 }, if t.busy { skin.strong } else if ready { skin.on_fill } else { skin.dim })
+            }
+        }
+    }
+}
+
+fn start(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab) {
+    v.col("home", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 24.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+        wordmark(mut v, skin, 6.4)
+        if t.dead.len() > 0 { broken(mut v, skin, t) } else { composer(mut v, skin, s, t, "Describe what to build in Blood", 640.0) }
+        v.row("where", ui.Box { max_w: 624.0, gap: 8.0, align: .Center }) { mut v =>
+            symbol(mut v, skin, "i", "folder", 12.0, skin.dim)
+            let a = ink(mut v, skin, skin.soft, skin.font(12.5)); v.text_box("a", skin.fit(s.setup.folder, 480.0, 12.5), .Fill, .Hug, a)
+            let d = ink(mut v, skin, skin.dim, skin.font(12.5)); if t.status.blood.len() > 0 { v.text("c", "Blood ${t.status.blood}", d) }
+        }
+        v.spacer("low", .Fill, .Fixed { pt: 40.0 })
+    }
+}
+
+fn broken(mut v: ui.View<Msg>, skin: Skin, t: Tab) {
+    let card = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.alert)), border_w: 1.0, radius: 10.0 * skin.corner })
+    v.col("dead", ui.Box { max_w: 640.0, gap: 12.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+        let q = ink(mut v, skin, skin.strong, skin.font(13.5, 0, 20.0)); v.text("q", t.dead, q)
+        v.row("b", ui.Box { gap: 8.0 }) { mut v => press(mut v, skin, "r", "Open again", "", .Main, .Retry); press(mut v, skin, "s", "Settings", "", .Plain, .Page { page: .Settings }) }
+    }
+}
+
+fn is_step(k: Kind) -> bool { k == .Step || k == .Failed || k == .Diff }
+/// `last` is the reply that ends a finished request.
+fn shown(mut v: ui.View<Msg>, skin: Skin, at: u64, e: Shown, last: bool, wide: f32) {
+    match e.kind {
+        .User => {
+            let you = v.style(ui.Style { bg: .Some(rgb(skin.held)), radius: 10.0 * skin.corner })
+            v.row_ix(at, ui.Box { justify: .End, pad: space(60.0, 4.0, 0.0, 2.0) }) { mut v =>
+                v.row("b", ui.Box { w: .Hug, pad: ui.Insets.xy(14.0, 9.0), style: you }) { mut v => let t = ink(mut v, skin, skin.strong, skin.font(14.0 * skin.text, 0, 21.0 * skin.text)); v.text("t", e.text, t) }
+            }
+        },
+        .Reply => v.col_ix(at, ui.Box { gap: 9.0 * skin.air }) { mut v =>
+            for i in 0..e.pieces.len() { piece(mut v, skin, at, i, e.pieces[i], wide) }
+            if last { v.row("copy", ui.Box { pad: space(0.0, 0.0, 0.0, 0.0) }) { mut v => word(mut v, skin, "b", "Copy reply", 11.5, skin.dim, .CopyReply { at }) } }
+        },
+        .Step => step(mut v, skin, at, "checkmark", e.text, skin.dim, skin.dim),
+        .Failed => step(mut v, skin, at, "xmark", e.text, skin.bad, skin.bad_soft),
+        .Note => step(mut v, skin, at, "info.circle", e.text, skin.dim, skin.soft),
+        .Problem => step(mut v, skin, at, "exclamationmark.triangle", e.text, skin.bad, skin.bad_soft),
+        .Diff => {},
+    }
+}
+fn step(mut v: ui.View<Msg>, skin: Skin, at: u64, icon: str, text: str, mark: u32, c: u32) {
+    v.row_ix(at, ui.Box { gap: 8.0 }) { mut v =>
+        symbol(mut v, skin, "i", icon, 10.0, mark)
+        let s = ink(mut v, skin, c, skin.font(12.5 * skin.text, 0, 18.0 * skin.text)); v.text_box("t", text, .Fill, .Hug, s)
+    }
+}
+/// A paragraph that mixes looks. The library has one style for each text, so its lines are broken here.
+fn prose(mut v: ui.View<Msg>, skin: Skin, p: Piece, c: u32, f: ui.Font, wide: f32) {
+    if p.parts.find_index({ x => x.look != .Plain }) is .None { let s = ink(mut v, skin, c, f); v.text_box("t", p.text, .Fill, .Hug, s); return }
+    let bold = ui.Font { size_pt: f.size_pt, face: skin.read_bold, explicit_face: true, line_height: f.line_height }
+    let code = skin.font(f.size_pt - 1.5, MONO, f.line_height)
+    let list = words(p.parts, std.num.max<u64>(12, (wide / 9.0).to_u64()))
+    let sizes: Vec<(f32, f32, bool)> = []
+    for i in 0..list.len() {
+        let face = match list[i].look { .Plain => f, .Bold => bold, .Code => code }
+        let bare = list[i].text.trim_end()
+        let w = v.measure_text(bare, face)
+        let gap = if bare.len() < list[i].text.len() { v.measure_text(" ", face) } else { 0.0 }
+        // The next one may be a comma, or the other half of a word with two looks.
+        sizes.push((w, gap, gap > 0.0 || i + 1 < list.len() && list[i].look == list[i + 1].look))
+    }
+    let starts = breaks(sizes, wide)
+    v.col("t", ui.Box {}) { mut v =>
+        for n in 0..starts.len() {
+            let end = if n + 1 < starts.len() { starts[n + 1] } else { list.len() }
+            v.row_ix(n, ui.Box { h: .Fixed { pt: f.line_height }, align: .Center }) { mut v =>
+                let i = starts[n]
+                while i < end {
+                    let run = ""
+                    let look = list[i].look
+                    let w: f32 = 0.0
+                    let from = i
+                    while i < end && list[i].look == look { let (one, gap, _) = sizes[i]; w += one + gap; run.push(list[i].text); i += 1 }
+                    let s = match look { .Plain => ink(mut v, skin, c, f), .Bold => ink(mut v, skin, skin.strong, bold), .Code => ink(mut v, skin, skin.code_ink, code) }
+                    v.row_ix(from, ui.Box { w: .Fixed { pt: w } }) { mut v => v.text("t", run, s) }
+                }
+            }
+        }
+    }
+}
+fn piece(mut v: ui.View<Msg>, skin: Skin, at: u64, i: u64, p: Piece, wide: f32) {
+    match p.shape {
+        .Text => v.row_ix(i, ui.Box {}) { mut v => prose(mut v, skin, p, skin.bone, skin.font(14.0 * skin.text, 0, 21.0 * skin.text), wide) },
+        .Head => v.row_ix(i, ui.Box { pad: space(0.0, 6.0, 0.0, 0.0) }) { mut v => prose(mut v, skin, p, skin.strong, skin.font(15.5 * skin.text, 0, 22.0 * skin.text), wide) },
+        .Item => v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+            let m = ink(mut v, skin, skin.dim, skin.font(14.0 * skin.text, 0, 21.0 * skin.text)); v.text_box("m", p.mark, .Fixed { pt: 18.0 * skin.text }, .Hug, m)
+            prose(mut v, skin, p, skin.bone, skin.font(14.0 * skin.text, 0, 21.0 * skin.text), wide - 8.0 - 18.0 * skin.text)
+        },
+        .Code => {
+            let st = v.style(ui.Style { bg: .Some(rgb(skin.panel)), border: .Some(rgb(skin.hair)), border_w: 1.0, radius: 8.0 * skin.corner })
+            v.row_ix(i, ui.Box { gap: 10.0, pad: space(12.0, 6.0, 8.0, 7.0), style: st }) { mut v =>
+                let s = v.style(ui.Style { color: .Some(rgb(skin.soft)), font: skin.font(12.5 * skin.code, MONO, 18.5 * skin.code), pad: space(0.0, 3.0, 0.0, 0.0) }); v.text_box("t", p.text, .Fill, .Hug, s)
+                word(mut v, skin, "copy", "Copy", 11.5, skin.dim, .Copy { at, piece: i })
+            }
+        },
+    }
+}
+
+fn answers(mut v: ui.View<Msg>, skin: Skin, a: Ask) {
+    press(mut v, skin, "y", "Allow", "↩", .Main, .Answer { answer: .Yes })
+    if a.session { press(mut v, skin, "a", "Allow for this session", "⌘↩", .Plain, .Answer { answer: .Always }) }
+    press(mut v, skin, "n", "Deny", "⌘⌫", .Plain, .Answer { answer: .No })
+}
+fn question(mut v: ui.View<Msg>, skin: Skin, a: Ask, wide: f32) {
+    let card = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.alert)), border_w: 1.0, radius: 10.0 * skin.corner })
+    v.col("ask", ui.Box { max_w: skin.wide, gap: 10.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+        let q = ink(mut v, skin, skin.strong, skin.font(14.0)); v.text_box("q", a.title, .Fill, .Hug, q)
+        if a.detail.len() > 0 { let d = ink(mut v, skin, skin.dim, skin.font(12.5, 0, 18.0)); v.text_box("d", a.detail, .Fill, .Hug, d) }
+        // One under another when they do not fit in a row.
+        if wide < 420.0 { v.col("b", ui.Box { gap: 8.0 }) { mut v => answers(mut v, skin, a) } } else { v.row("b", ui.Box { gap: 8.0 }) { mut v => answers(mut v, skin, a) } }
+    }
+    v.key(.Enter, ui.Mods {}, .Answer { answer: .Yes })
+    v.key(.Enter, ui.Mods { cmd: true }, .Answer { answer: .Always })
+    v.key(.Backspace, ui.Mods { cmd: true }, .Answer { answer: .No })
+}
+
+fn talk(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, wide: f32) {
+    v.col("talk", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: space(24.0, 0.0, 24.0, 18.0) }) { mut v =>
+        v.scroll("thread", ui.Box { h: .Fill }) { mut v => v.col("middle", ui.Box { align: .Center }) { mut v =>
+            v.col("words", ui.Box { max_w: skin.wide, pad: space(0.0, 8.0, 0.0, 14.0) }) { mut v =>
+                // Older ones are still saved: this only keeps the window light.
+                let first = if t.shown.len() > 400 { t.shown.len() - 400 } else { 0 }
+                for i in first..t.shown.len() {
+                    if t.shown[i].kind == .Diff { continue }
+                    // Steps in a row go together.
+                    let close = i > 0 && is_step(t.shown[i].kind) && is_step(t.shown[i - 1].kind)
+                    v.row_ix(i, ui.Box { pad: space(0.0, if close { 5.0 } else { 14.0 * skin.air }, 0.0, 0.0) }) { mut v => shown(mut v, skin, i, t.shown[i], !t.busy && i + 1 == t.shown.len(), wide) }
+                }
+                if t.busy && !t.streaming && t.ask is .None && t.dead.len() == 0 { let d = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(12.5), pad: space(0.0, 14.0, 0.0, 0.0) }); v.text("wait", if t.shown.len() == 0 { "Opening…" } else { "Thinking…" }, d) }
+            }
+        } }
+        if t.dead.len() > 0 { broken(mut v, skin, t) }
+        else if t.ask is .Some(a) { question(mut v, skin, a, wide) }
+        else { composer(mut v, skin, s, t, "Reply, or / for commands", wide) }
+    }
+}
+
+fn changes(mut v: ui.View<Msg>, skin: Skin, t: Tab, wide: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(skin.panel)) })
+    let list = recent_changes(t)
+    v.col("changes", ui.Box { w: .Fixed { pt: wide }, h: .Fill, style: st }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            let h = ink(mut v, skin, skin.strong, skin.font(13.0)); v.text_box("t", "Changes", .Fill, .Hug, h)
+            if !t.busy { word(mut v, skin, "undo", "Undo all", 12.5, skin.dim, .Undo) }
+        }
+        line(mut v, skin, "l", false)
+        v.scroll("files", ui.Box { h: .Fill }) { mut v => for i in list { diff(mut v, skin, i, t.shown[i].text, wide) } }
+    }
+}
+/// A line of a change. Its first letter says whether it comes or goes.
+fn change(mut v: ui.View<Msg>, skin: Skin, i: u64, l: str, move msg: Msg) {
+    let kind: u8 = if l.len() > 0 { l.byte(0) } else { ' ' }
+    let bg: Option<ui.Color> = if kind == '+' { .Some(rgb(skin.more)) } else if kind == '-' { .Some(rgb(skin.less)) } else { .None }
+    let row = v.style(ui.Style { bg, hover_bg: .Some(rgb(skin.line_over)) })
+    v.row_ix(i, ui.Box { gap: 10.0, pad: ui.Insets.xy(16.0, 2.5), style: row }) { mut v =>
+        v.on_click(move msg)
+        let c = ink(mut v, skin, if kind == '+' { skin.more_ink } else if kind == '-' { skin.less_ink } else { skin.soft }, skin.font(12.0 * skin.code, MONO, 17.0 * skin.code))
+        v.text_box("k", if kind == '+' { "+" } else if kind == '-' { "−" } else { " " }, .Fixed { pt: 9.0 * skin.code }, .Hug, c)
+        v.text_box("t", if l.len() > 1 { after_sign(l) } else { " " }, .Fill, .Hug, c)
+    }
+}
+fn diff(mut v: ui.View<Msg>, skin: Skin, at: u64, text: str, wide: f32) {
+    let lines = text.split("\n")
+    let more = 0u64
+    let less = 0u64
+    for i in 1..lines.len() { if lines[i].starts_with("+") { more += 1 }; if lines[i].starts_with("-") { less += 1 } }
+    v.col_ix(at, ui.Box { pad: space(0.0, 0.0, 0.0, 14.0) }) { mut v =>
+        v.row("file", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            let n = ink(mut v, skin, skin.bone, skin.font(12.5, MONO)); v.text_box("t", skin.fit(lines[0], wide - 120.0, 12.5, MONO), .Fill, .Hug, n)
+            let a = ink(mut v, skin, skin.more_ink, skin.font(12.0, MONO)); v.text("a", "+${more}", a)
+            let d = ink(mut v, skin, skin.less_ink, skin.font(12.0, MONO)); v.text("d", "−${less}", d)
+        }
+        for i in 1..std.num.min<u64>(lines.len(), 600) {
+            change(mut v, skin, i, lines[i], .Comment { at, line: i })
+        }
+        if lines.len() > 600 { let d = ink(mut v, skin, skin.dim, skin.font(12.0)); v.text("more", "${lines.len() - 600} more lines", d) }
+    }
+}
+
+fn work(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab) {
+    let has = recent_changes(t).len() > 0
+    let (panel, wide) = share(v.width(), has && s.changes, skin.wide)
+    v.col("work", ui.Box { h: .Fill }) { mut v =>
+        tabs(mut v, skin, s, t, has)
+        line(mut v, skin, "l", false)
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            talk(mut v, skin, s, t, wide)
+            if has && s.changes { line(mut v, skin, "l", true); changes(mut v, skin, t, panel) }
+        }
+    }
+}
+fn tabs(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, has: bool) {
+    // Many tabs share the row with the cost and a button.
+    let each = (v.width() - 249.0 - 212.0) / s.tabs.len().to_f32() - 56.0
+    let name = std.num.min<f32>(178.0, std.num.max<f32>(22.0, each))
+    v.row("top", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        for i in 0..s.tabs.len() {
+            let on = i == s.front
+            let st = v.style(ui.Style { bg: if on { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(if on { skin.held } else { skin.over })), radius: 6.0 * skin.corner })
+            v.row_ix(i, ui.Box { w: .Hug, max_w: 250.0, gap: 6.0, align: .Center, pad: space(11.0, 5.0, 5.0, 5.0), style: st }) { mut v =>
+                v.on_click(.Show { key: s.tabs[i].key })
+                let c = ink(mut v, skin, if on { skin.strong } else if s.tabs[i].news { skin.rose } else { skin.dim }, skin.font(12.5)); 
+                if s.tabs[i].ask is .Some(_) || s.tabs[i].news { symbol(mut v, skin, "new", "circle.fill", 6.0, skin.mark) }
+                v.text_box("t", skin.fit(name_of(s.tabs[i]), name, 12.5), .Hug, .Fixed { pt: 17.0 }, c)
+                let x = v.style(ui.Style { hover_bg: .Some(rgb(skin.edge)), radius: 4.0 * skin.corner })
+                v.row("x", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: x }) { mut v => v.on_click(.Close { key: s.tabs[i].key }); symbol(mut v, skin, "i", "xmark", 8.0, skin.dim) }
+            }
+        }
+        v.spacer("f", .Fill, .Fixed { pt: 1.0 })
+        if s.prefs.cost && t.status.priced { let c = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text("cost", money(t.status.cost), c) }
+        if has { word(mut v, skin, "changes", if s.changes { "Hide changes" } else { "Show changes" }, 12.5, skin.dim, .Changes) }
+    }
+}

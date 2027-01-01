@@ -4,15 +4,14 @@
 
 <h1 align="center">Bloodthrall</h1>
 
-<p align="center"><strong>A terminal coding agent for the <a href="https://blood-lang.org">Blood</a> programming language, written in Blood.</strong></p>
+<p align="center"><strong>A coding agent for the <a href="https://blood-lang.org">Blood</a> programming language, written in Blood.<br>As a Mac app, or in your terminal.</strong></p>
 
 <p align="center"><a href="https://bloodthrall.pages.dev"><strong>bloodthrall.pages.dev</strong></a></p>
 
 <p align="center">
-  <a href="#platforms">Platforms</a> ·
-  <a href="#installation">Installation</a> ·
-  <a href="#getting-started">Getting started</a> ·
-  <a href="#usage">Usage</a> ·
+  <a href="#bloodthrall-desktop"><strong>Desktop</strong></a> ·
+  <a href="#bloodthrall-cli"><strong>CLI</strong></a> ·
+  <a href="#desktop-and-cli-compared">Compared</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#security">Security</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
@@ -20,12 +19,39 @@
   <a href="https://ko-fi.com/mitsurikan255">Support</a>
 </p>
 
-Bloodthrall turns a request in plain language into a working Blood project. It writes the code and its tests, presents every change for approval, runs the compiler and the test suite, and corrects the errors they report. It works with models on [OpenRouter](https://openrouter.ai), with local models through [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai), and with any other OpenAI-compatible API. The model must support tool calling.
+Bloodthrall turns a request in plain language into a working Blood project. It writes the code and its tests, presents every change for approval, runs the compiler and the test suite, and corrects the errors they report. It works with [OpenRouter](https://openrouter.ai), with the APIs of Anthropic, OpenAI, Google Gemini and [other providers](#model-providers), with local models through [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai), and with any other OpenAI-compatible API. The model must support tool calling.
 
 Blood is a recent language, and most models have little knowledge of it. Bloodthrall includes the official Blood skill and gives the model access to the compiler's own documentation.
 
+## Choose your Bloodthrall
+
+It is the same agent in two forms. Install either, or both: they share the projects, the saved sessions and the API keys.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/images/icon-desktop.svg" width="32" height="32" alt=""><br>
+<b>Bloodthrall Desktop</b><br>
+A native Mac app: sessions in tabs, the changes next to the conversation, and themes.<br><br>
+<a href="#bloodthrall-desktop"><b>Download Desktop →</b></a><br>
+<sub>macOS on Apple Silicon</sub>
+</td>
+<td width="50%" valign="top">
+<img src="docs/images/icon-cli.svg" width="32" height="32" alt=""><br>
+<b>Bloodthrall CLI</b><br>
+The <code>bloodthrall</code> command, for working entirely in the terminal.<br><br>
+<a href="#bloodthrall-cli"><b>Install the CLI →</b></a><br>
+<sub>macOS on Apple Silicon, and Linux as a beta</sub>
+</td>
+</tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/desktop.png" alt="Bloodthrall Desktop: a session that wrote a tip calculator and asks to run its tests, with the changes of each file on the right" width="100%">
+</p>
+
 > [!WARNING]
-> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.3.0 targets **Blood 0.0.30** and supports **macOS on Apple Silicon**, and **Linux** as a beta. A desktop app and a version for Windows are [coming soon](#platforms).
+> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.4.0 targets **Blood 0.0.30**, and is the first one with Bloodthrall Desktop.
 
 ## Features
 
@@ -33,10 +59,10 @@ Blood is a recent language, and most models have little knowledge of it. Bloodth
 <tr><td width="200"><b>Blood only</b></td><td>Creates and maintains projects written exclusively in Blood, including their tests.</td></tr>
 <tr><td><b>Automatic verification</b></td><td>Runs <code>blood check</code> and <code>blood test</code> on changed projects. Failures are returned to the model for correction, up to five times per request.</td></tr>
 <tr><td><b>Language reference</b></td><td>Includes the official Blood skill, with its reference and examples, and searches the compiler guide, the standard library and the package catalog.</td></tr>
-<tr><td><b>Approval of changes</b></td><td>Shows a diff of each change and requests permission once or for the session. <code>/undo</code> reverts the changes of the last request.</td></tr>
+<tr><td><b>Approval of changes</b></td><td>Shows a diff of each change and requests permission once or for the session. <code>/permissions</code> changes what is allowed without asking. <code>/undo</code> reverts the changes of the last request.</td></tr>
 <tr><td><b>Sandboxed execution</b></td><td>Runs in a sandbox, on macOS and on Linux, that restricts writing to the work folder, the application's own data and the lock files of Blood.</td></tr>
 <tr><td><b>Protected credentials</b></td><td>Stores API keys in the macOS Keychain or in the keyring of the Linux desktop, never in files or environment variables. Each key is sent only to the provider it belongs to.</td></tr>
-<tr><td><b>Model choice</b></td><td>Uses OpenRouter, a local model without a key or cost, or any OpenAI-compatible API. <code>/model</code> switches models. With OpenRouter, it displays the cost of the conversation and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
+<tr><td><b>Model choice</b></td><td>Uses OpenRouter, a key of Anthropic, OpenAI, Google Gemini or nine other providers, a local model without a key or cost, or any OpenAI-compatible API. <code>/model</code> switches models. With OpenRouter, it displays the cost of the conversation and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
 <tr><td><b>Version migration</b></td><td><code>/migrate</code> moves a project to the installed version of Blood. Blood's own conversion tool makes the mechanical changes, and the model only corrects what still fails.</td></tr>
 <tr><td><b>Learning mode</b></td><td><code>/learn</code> explains each change, each compiler error and each language concept as it appears, for users who are learning Blood.</td></tr>
 <tr><td><b>Saved sessions</b></td><td>Stores conversations locally, to be resumed with <code>/resume</code> or <code>bloodthrall --continue</code>.</td></tr>
@@ -54,34 +80,52 @@ Blood is a recent language, and most models have little knowledge of it. Bloodth
 </p>
 </details>
 
-## Platforms
-
-| Platform | Status |
-|---|---|
-| Terminal, macOS (Apple Silicon) | Available |
-| Terminal, Linux (x86_64 and ARM64) | Beta |
-| Terminal, Windows | Coming soon |
-| Desktop app | Coming soon |
-
 ## Installation
 
 ### Requirements
 
-- One of these systems:
-  - macOS 15 or later on Apple Silicon, with the Xcode Command Line Tools (`xcode-select --install`)
-  - Linux with glibc 2.38 or later, such as Ubuntu 24.04, with Git, `bubblewrap` and Clang: version 16 or later on x86_64, and 18 or later on ARM64. On x86_64, Blood requires a processor with AVX2. Debian and Ubuntu: `sudo apt install clang git bubblewrap`
-- [Blood](https://blood-lang.org) 0.0.30. The installer offers to install it.
-- One model provider: an [OpenRouter](https://openrouter.ai) account with available credit, a local server such as [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai), or another service with an OpenAI-compatible API
+Both need:
 
-### Prebuilt release
+- [Blood](https://blood-lang.org) 0.0.30. The installers offer to install it.
+- One model provider: an [OpenRouter](https://openrouter.ai) account with available credit, an API key of [another provider](#model-providers), a local server such as [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai), or another service with an OpenAI-compatible API
 
-Download and install the latest release. Nothing is compiled:
+And one of these systems:
+
+| System | Desktop | CLI | Also needed |
+|---|---|---|---|
+| macOS 15 or later, on Apple Silicon | Available | Available | The Xcode Command Line Tools: `xcode-select --install` |
+| Linux with glibc 2.38 or later, such as Ubuntu 24.04, on x86_64 or ARM64 | No | Beta | Git, `bubblewrap` and Clang: version 16 or later on x86_64, and 18 or later on ARM64. On x86_64, a processor with AVX2. Debian and Ubuntu: `sudo apt install clang git bubblewrap` |
+| Windows | No | Coming soon | |
+
+### Bloodthrall Desktop
+
+For macOS on Apple Silicon. There are two ways to install it, with the same result.
+
+**With a command.** It verifies the download and places Bloodthrall in the Applications folder. Run it again to update:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MitsuriKan255/bloodthrall/main/install.sh | sh -s -- --desktop
+```
+
+**With a download.** Get [**bloodthrall-desktop-macos-arm64.dmg**](https://github.com/MitsuriKan255/bloodthrall/releases/latest/download/bloodthrall-desktop-macos-arm64.dmg), open it and drag Bloodthrall to Applications. The app is not notarised by Apple, so macOS blocks the first opening of a copy downloaded with a browser. To allow it, try to open it once, and then choose **Open Anyway** in System Settings › Privacy & Security.
+
+The app contains everything it uses from Bloodthrall, so the CLI is not needed. It does not add the `bloodthrall` command to the terminal.
+
+### Bloodthrall CLI
+
+For macOS on Apple Silicon and for Linux. Download and install the latest release, or update to it. Nothing is compiled:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/MitsuriKan255/bloodthrall/main/install.sh | sh
 ```
 
-The installer verifies the checksum of the download, places the program in `~/.local/share/bloodthrall` and links the command into `~/.local/bin`. The release is not notarised by Apple. Downloads made in a browser, unlike those of the command above, may be blocked by macOS.
+The installer verifies the checksum of the download, places the program in `~/.local/share/bloodthrall` and links the command into `~/.local/bin`. If that folder is not in your `PATH`, it shows how to add it. On Linux, the sandbox may need [one more step](#sandbox-on-linux).
+
+Then start it:
+
+```bash
+bloodthrall
+```
 
 ### Sandbox on Linux
 
@@ -103,31 +147,37 @@ Docker and other containers do not let it either, unless they are given more pri
 
 ### Build from source
 
-1. Install Blood 0.0.30, if it is not already installed:
+Install Blood 0.0.30, if it is not already installed, and clone the repository:
 
-   ```bash
-   curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
-   ```
+```bash
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
+```
 
-2. Clone the repository and run the installer:
+```bash
+git clone https://github.com/MitsuriKan255/bloodthrall.git && cd bloodthrall
+```
 
-   ```bash
-   git clone https://github.com/MitsuriKan255/bloodthrall.git
-   cd bloodthrall
-   ./install.sh
-   ```
+**CLI.** This builds the program in the cloned folder, which must be kept, and links the command into `~/.local/bin`:
 
-3. Start Bloodthrall:
+```bash
+./install.sh
+```
 
-   ```bash
-   bloodthrall
-   ```
+**Desktop.** This builds the app in `.blood/desktop` and opens that folder. Drag Bloodthrall to Applications:
 
-The installer builds the program in the cloned folder and links the command into `~/.local/bin`. The cloned folder must therefore be kept.
-
-In both cases, if `~/.local/bin` is not in your `PATH`, the installer shows how to add it.
+```bash
+zsh scripts/desktop.sh && open .blood/desktop
+```
 
 ## Getting started
+
+### Desktop
+
+The first time it opens, Bloodthrall Desktop offers a theme and then asks for the work folder, the model provider and its key, which it stores in the macOS Keychain. If the CLI is already set up, it uses the same settings and asks for nothing more.
+
+Press `⌘N` for a session and describe the program you need, for example: `Create a tip calculator with tests`. The panel on the right shows what changes in each file.
+
+### CLI
 
 The first time it runs, `bloodthrall` requests the settings it needs:
 
@@ -139,10 +189,22 @@ BLOODTHRALL · the coding agent for the Blood language
    Folder [~/Bloodthrall]:
 
 2. Model provider
-   1  OpenRouter   hundreds of models, paid by use (recommended)
-   2  Ollama       models on this computer, without a key or cost
-   3  LM Studio    models on this computer, without a key or cost
-   4  Other        any service with an OpenAI-compatible API
+   1  OpenRouter      hundreds of models with one key, paid by use (recommended)
+   2  Anthropic       Claude models, paid by use and apart from a Claude subscription
+   3  OpenAI          GPT models, paid by use and apart from a ChatGPT subscription
+   4  Google Gemini   Gemini models
+   5  DeepSeek        DeepSeek models
+   6  xAI             Grok models
+   7  Mistral         Mistral models
+   8  Groq            open models, answered fast
+   9  Moonshot AI     Kimi models
+  10  Z.ai            GLM models
+  11  Cerebras        open models, answered fast
+  12  Together AI     many open models
+  13  Fireworks AI    many open models
+  14  Ollama          models on this computer, without a key or cost
+  15  LM Studio       models on this computer, without a key or cost
+  16  Other           any service with an OpenAI-compatible API
    Provider [1]:
 
 3. OpenRouter key
@@ -159,40 +221,63 @@ Once the setup is complete, describe the program you need, for example: `Create 
 > [!NOTE]
 > Application firewalls such as LuLu or Little Snitch must allow `bloodthrall` to connect to the chosen provider. They may request authorization again after an update. While the connection is blocked, Bloodthrall reports "Connection failed".
 
+## Desktop and CLI compared
+
+Both run the same agent, in the same sandbox, with the same tools and limits.
+
+| | Desktop | CLI |
+|---|---|---|
+| Systems | macOS | macOS, and Linux as a beta |
+| How it opens | From the Applications folder | `bloodthrall` in a terminal |
+| Several sessions at once | In tabs | In several terminals |
+| Changes | In a panel, next to the conversation | As diffs within the conversation |
+| Notifications | When a session needs approval or finishes | None |
+| Appearance | 11 themes or your own colors, with fonts, sizes, spacing and corners | The Bloodthrall colors |
+| Settings | In a window | With commands |
+| "Always" permissions | Kept after closing it | Until it is closed |
+| Providers, models, keys, work folder and saved sessions | Shared | Shared |
+
+<p align="center">
+  <img src="docs/images/desktop-themes.png" alt="The Appearance settings of Bloodthrall Desktop, with its themes and the three colors that can be changed" width="88%">
+</p>
+
 ## Usage
 
-### Command line
+### CLI commands
 
 | Command | Description |
 |---|---|
 | `bloodthrall` | Start a conversation |
 | `bloodthrall "prompt"` | Start with a request |
 | `bloodthrall --continue` | Resume the last conversation |
-| `bloodthrall provider [name]` | Show or change the model provider: `openrouter`, `ollama`, `lmstudio` or an address |
+| `bloodthrall provider [name]` | Show or change the [model provider](#model-providers), by name or address |
 | `bloodthrall key` | Store or replace the key of the current provider |
 | `bloodthrall folder [path]` | Show or change the work folder |
 | `bloodthrall --version` | Show the version |
 
 ### Slash commands
 
+They work in both, except `/help` and `/exit`, which are only for the CLI. In Desktop, the list appears when you type `/`, and most of them are also in the window.
+
 | Command | Description |
 |---|---|
 | `/help` | List the available commands |
 | `/new`, `/clear` | Start a new conversation |
 | `/model [name]` | Show, search or change the model |
+| `/effort [level]` | Show or change how long the model thinks before it acts |
 | `/project [name]` | Show or change the current project |
 | `/resume` | Resume an earlier session |
 | `/compact` | Summarise the conversation to reduce its length |
 | `/init` | Generate the project's `AGENTS.md` |
 | `/skills` | List the installed skills |
-| `/permissions` | Show or reset the permissions granted |
+| `/permissions` | Show or change what is allowed without asking |
 | `/learn [topic]` | Turn learning mode on or off, or request a lesson on a topic |
 | `/migrate [version]` | Move the current project to the installed version of Blood |
 | `/undo` | Revert the file changes of the last request |
 | `/cost` | Show the cost of the session |
 | `/exit`, `/quit` | Close Bloodthrall |
 
-### Keyboard
+### Keyboard in the CLI
 
 | Key | Action |
 |---|---|
@@ -204,18 +289,36 @@ Once the setup is complete, describe the program you need, for example: `Create 
 | `Esc` | Stop the current operation |
 | `Ctrl+C` | Stop the current operation, clear the text, or exit when there is neither |
 
+The shortcuts of Desktop are in Settings › Shortcuts.
+
 ## Configuration
 
 ### Model providers
 
-Run `bloodthrall provider` to choose one. Each provider keeps its own key and its own model.
+In Desktop, choose one in Settings › Provider and key. In the CLI, run `bloodthrall provider`. Each provider keeps its own key and its own model.
 
 | Provider | Command | Key | Cost |
 |---|---|---|---|
-| OpenRouter | `bloodthrall provider openrouter` | Required | Rates of the selected model |
+| OpenRouter | `bloodthrall provider openrouter` | [Create one](https://openrouter.ai/settings/keys) | Rates of the selected model |
+| Anthropic | `bloodthrall provider anthropic` | [Create one](https://platform.claude.com/settings/keys) | Rates of the selected model |
+| OpenAI | `bloodthrall provider openai` | [Create one](https://platform.openai.com/settings/organization/api-keys) | Rates of the selected model |
+| Google Gemini | `bloodthrall provider gemini` | [Create one](https://aistudio.google.com/apikey) | Rates of the selected model |
+| DeepSeek | `bloodthrall provider deepseek` | [Create one](https://platform.deepseek.com/api_keys) | Rates of the selected model |
+| xAI | `bloodthrall provider xai` | [Create one](https://console.x.ai/team/default/api-keys) | Rates of the selected model |
+| Mistral | `bloodthrall provider mistral` | [Create one](https://console.mistral.ai/api-keys) | Rates of the selected model |
+| Groq | `bloodthrall provider groq` | [Create one](https://console.groq.com/keys) | Rates of the selected model |
+| Moonshot AI | `bloodthrall provider moonshot` | [Create one](https://platform.kimi.ai/console/api-keys) | Rates of the selected model |
+| Z.ai | `bloodthrall provider zai` | [Create one](https://z.ai/manage-apikey/apikey-list) | Rates of the selected model |
+| Cerebras | `bloodthrall provider cerebras` | [Create one](https://cloud.cerebras.ai) | Rates of the selected model |
+| Together AI | `bloodthrall provider together` | [Create one](https://api.together.ai/settings/projects/~current/api-keys) | Rates of the selected model |
+| Fireworks AI | `bloodthrall provider fireworks` | [Create one](https://app.fireworks.ai/settings/users/api-keys) | Rates of the selected model |
 | Ollama | `bloodthrall provider ollama` | Not needed | None |
 | LM Studio | `bloodthrall provider lmstudio` | Not needed | None |
-| Other | `bloodthrall provider https://api.example.com/v1` | If the service requires it | Rates of the service; not displayed |
+| Other | `bloodthrall provider https://api.example.com/v1` | If the service requires it | Rates of the service |
+
+An API key is billed by its provider and is separate from subscriptions such as Claude or ChatGPT. Bloodthrall displays costs only with OpenRouter.
+
+Anthropic is used through its Messages API and OpenAI through its Responses API. The others use the Chat Completions format.
 
 Addresses must use HTTPS. Plain HTTP is accepted only for the same computer and for private IPv4 addresses. Keys are never sent over plain HTTP to another computer.
 
@@ -225,7 +328,22 @@ Services differ in how closely they follow the OpenAI format. The providers, inc
 
 With OpenRouter, the default model is **DeepSeek V4.1 Flash 1214** (`deepseek/deepseek-v4.1-flash-1214`). Run `/model` followed by part of a name to search for alternatives.
 
+`/effort` shows the levels that the model accepts, from `none` to `max`, and `/effort default` returns to its usual one. More effort takes longer and usually costs more. The level is saved with the model. Some models do not offer a choice.
+
 With any other provider, `/model` lists the available models. If the provider has only one, it is selected automatically. If it does not report the context size of the model, specify it in tokens: `/model name 65536`.
+
+### Permissions
+
+`/permissions` shows what Bloodthrall can do without asking. To change it, add a name and a level:
+
+| Command | Applies to |
+|---|---|
+| `/permissions files <level>` | Creating and changing files |
+| `/permissions run <level>` | Building, testing and running programs |
+| `/permissions delete <level>` | Deleting files that `/undo` can restore |
+| `/permissions reset` | All of them ask again |
+
+The levels are `ask`, `allow` for the current session, and `always` until Bloodthrall is closed. In Desktop, they are in Settings › Permissions, and "Always" is kept after closing it. Adding packages, changing `package.blood` or `AGENTS.md`, and deleting a file that cannot be restored always require approval.
 
 ### Local models
 
@@ -292,21 +410,21 @@ See [SECURITY.md](SECURITY.md) for the security policy and instructions for repo
 
 ## Updating
 
-Prebuilt release: run the installation command again.
+Run the [installation command](#installation) of the version you use again, or download the new `.dmg` and replace the app. Settings, sessions and keys are kept.
 
-Built from source: run the following command in the cloned folder:
-
-```bash
-git pull && ./install.sh
-```
+Built from source: run `git pull` in the cloned folder, and then build it again.
 
 ## Uninstalling
 
-Remove the command and the stored keys. On macOS, the second command removes one key each time it is run:
+**Desktop.** Move Bloodthrall from Applications to the Trash.
+
+**CLI.** Remove the command, and the program in `~/.local/share/bloodthrall` or in the cloned folder:
 
 ```bash
 rm ~/.local/bin/bloodthrall
 ```
+
+**Shared data.** If you keep neither, remove the stored keys. On macOS, this command removes one key each time it is run:
 
 ```bash
 security delete-generic-password -s bloodthrall
@@ -318,7 +436,7 @@ On Linux, this one removes all of them:
 secret-tool clear service bloodthrall
 ```
 
-Then delete the program (`~/.local/share/bloodthrall` or the cloned folder), `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloodthrall`. The projects in the work folder are not affected.
+Then delete `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloodthrall` (provider, work folder and appearance of Desktop). The projects in the work folder are not affected.
 
 ## Development
 
@@ -328,7 +446,8 @@ Then delete the program (`~/.local/share/bloodthrall` or the cloned folder), `~/
 | `src/` | Application source and unit tests |
 | `share/` | Sandbox policy, skills and default instruction files |
 | `tests/` | End-to-end tests against simulated model servers |
-| `scripts/` | Preparation of release files |
+| `desktop/` | Bloodthrall Desktop: source, unit tests and window tests |
+| `scripts/` | Preparation of release files and of Bloodthrall Desktop |
 | `site/` | Website |
 | `docs/` | Images used in this document and the script that generates them |
 
@@ -346,6 +465,14 @@ blood build --release && python3 tests/run.py
 
 The tests require no API key and incur no cost. See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution process.
 
+### Window of Bloodthrall Desktop
+
+`desktop/` is a Blood package of its own, which opens the program of the CLI as its engine, one for each tab. Run its checks in that folder. The tests of the window open it on the screen, against a simulated server:
+
+```bash
+zsh scripts/desktop.sh && python3 desktop/tests/window.py .blood/desktop/Bloodthrall.app/Contents/MacOS/Bloodthrall
+```
+
 ## Support the project
 
 Bloodthrall is free and open source. If you find it useful, you can support its development on [Ko-fi](https://ko-fi.com/mitsurikan255).
@@ -356,4 +483,4 @@ Bloodthrall is created by [MitsuriKan255](https://github.com/MitsuriKan255) and 
 
 The license does not cover the name or the logo. Modified versions must use their own: see [Name and logo](TRADEMARKS.md).
 
-The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloodthrall is an independent project and is not affiliated with or endorsed by Anomaly, OpenRouter, Ollama or LM Studio. Prebuilt releases include the licenses of the components they contain in their `licenses` folder.
+The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloodthrall is an independent project and is not affiliated with or endorsed by Anomaly or any of the model providers it works with. Prebuilt releases include the licenses of the components they contain in their `licenses` folder.

@@ -2,6 +2,7 @@
 # Installs Bloodthrall, or updates it.
 #   In a clone of the repository:  ./install.sh   builds the program.
 #   Anywhere else:                 curl … | sh    downloads the latest release, already built.
+#   With --desktop:                curl … | sh -s -- --desktop    downloads Bloodthrall Desktop, for macOS.
 set -eu
 
 repository=https://github.com/MitsuriKan255/bloodthrall
@@ -99,9 +100,47 @@ build() {
   link "$(pwd -P)"
 }
 
-download() {
+# Leaves a file of the latest release in `temporary`, if its checksum is right.
+fetch() {
   # Tests replace this address with a server on the same computer.
   from="${BLOODTHRALL_RELEASE:-$repository/releases/latest/download}"
+  for name in "$1" SHA256SUMS.txt; do
+    curl -fsSL -o "$temporary/$name" "$from/$name" || fail "$from/$name could not be downloaded."
+  done
+  (cd "$temporary" && grep " $1\$" SHA256SUMS.txt | $sums -c - >/dev/null 2>&1) \
+    || fail "the download is damaged: its checksum does not match. Nothing was installed."
+}
+
+ours() { [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null)" = dev.pages.bloodthrall.desktop ]; }
+
+desktop() {
+  [ "$system" = Darwin ] || fail "Bloodthrall Desktop is only available for macOS. Without --desktop, this script installs the CLI."
+  # Tests replace this folder.
+  folder="${BLOODTHRALL_APPLICATIONS:-/Applications}"
+  [ -w "$folder" ] || folder="$HOME/Applications"
+  place="$folder/Bloodthrall.app"
+  if [ -e "$place" ] && ! ours "$place"; then fail "$place exists and is not Bloodthrall Desktop. It was not modified."; fi
+  mkdir -p "$folder"
+  temporary=$(mktemp -d "$folder/.bloodthrall.XXXXXX")
+  trap '/usr/bin/hdiutil detach -quiet -force "$temporary/disk" 2>/dev/null || :; if [ -e "$temporary/old" ] && [ ! -e "$place" ]; then mv "$temporary/old" "$place"; fi; rm -rf "$temporary"' EXIT
+  trap 'exit 1' HUP INT TERM
+  echo "Downloading Bloodthrall Desktop…"
+  file=bloodthrall-desktop-macos-arm64.dmg
+  fetch "$file"
+  mkdir "$temporary/disk"
+  /usr/bin/hdiutil attach -quiet -nobrowse -readonly -mountpoint "$temporary/disk" "$temporary/$file" \
+    || fail "the download could not be opened. Nothing was installed."
+  /usr/bin/ditto "$temporary/disk/Bloodthrall.app" "$temporary/new" && ours "$temporary/new" && /usr/bin/codesign --verify --deep --strict "$temporary/new" 2>/dev/null \
+    || fail "the download is not complete. Nothing was installed."
+  if [ -e "$place" ]; then mv "$place" "$temporary/old"; fi
+  mv "$temporary/new" "$place"
+  need_blood
+  check_system
+  echo "Bloodthrall Desktop is in $place. Open it from there, or run: open \"$place\""
+  [ -z "$lacks" ] || printf '\nBefore that:\n%s\n\n' "$lacks"
+}
+
+download() {
   case "$system $processor" in
     Darwin*) file=bloodthrall-macos-arm64.tar.gz ;;
     *x86_64) file=bloodthrall-linux-x86_64.tar.gz ;;
@@ -118,12 +157,8 @@ download() {
   # If it stops halfway, the previous version goes back to its place.
   trap 'if [ -e "$temporary/old" ] && [ ! -e "$app" ]; then mv "$temporary/old" "$app"; fi; rm -rf "$temporary"' EXIT
   trap 'exit 1' HUP INT TERM
-  echo "Downloading Bloodthrall…"
-  for name in "$file" SHA256SUMS.txt; do
-    curl -fsSL -o "$temporary/$name" "$from/$name" || fail "$from/$name could not be downloaded."
-  done
-  (cd "$temporary" && grep " $file\$" SHA256SUMS.txt | $sums -c - >/dev/null 2>&1) \
-    || fail "the download is damaged: its checksum does not match. Nothing was installed."
+  echo "Downloading Bloodthrall CLI…"
+  fetch "$file"
   tar -xzf "$temporary/$file" -C "$temporary"
   [ -x "$temporary/bloodthrall/bin/bloodthrall" ] || fail "the download is not complete. Nothing was installed."
   if ! "$temporary/bloodthrall/bloodthrall" --version >/dev/null 2>&1; then
@@ -150,6 +185,11 @@ main() {
       case "${SHELL:-}" in */zsh) ;; *) profile=.bashrc ;; esac ;;
     *) fail "a Mac with Apple Silicon, or Linux on x86_64 or ARM64, is required." ;;
   esac
+  case "${1:-}" in
+    "") ;;
+    --desktop) desktop; return ;;
+    *) fail "unknown option: $1. The only one is --desktop." ;;
+  esac
   here=$(dirname "$0")
   if [ -f "$0" ] && [ -f "$here/package.blood" ] && [ -f "$here/src/main.blood" ]; then build "$here"; else download; fi
   echo "Installation complete. Run: bloodthrall"
@@ -160,4 +200,4 @@ main() {
   esac
 }
 
-main
+main "$@"

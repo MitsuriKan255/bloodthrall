@@ -9,6 +9,8 @@ priv const MAX_FIXES: u64 = 5
 priv const MAX_TOKENS: u64 = 200_000
 /// Less context than this does not hold the instructions, the tools and some work.
 priv const SMALL_CONTEXT: u64 = 16_000
+/// Earlier conversations that can be resumed by id.
+pub const LISTED_SESSIONS: u64 = 50
 /// Marks messages written by Bloodthrall itself, which `/resume` does not show.
 priv const OWN: str = "[Bloodthrall] "
 /// Starts a message that an order like `/review` wrote, followed by the order itself.
@@ -32,7 +34,15 @@ pub fn Worker.new(move desk: Desk, move server: Server) -> Worker needs { std.sy
     let chat = Session.new(saved.choice(server))
     let skills = load_skills(desk.settings)
     desk.learn = saved.learn
+    desk.only_always()
     Worker { desk: move desk, chat: move chat, skills: move skills, server: move server }
+}
+
+/// What was allowed in one conversation is not allowed in another, except what always is.
+priv fn Desk.only_always(mut d: Desk) {
+    d.edits_ok = d.always.files
+    d.runs_ok = d.always.run
+    d.deletes_ok = d.always.delete
 }
 
 /// How an order ended.
@@ -44,8 +54,10 @@ pub fn say(kind: Kind, move text: str) needs { Front } { Front.tell(.Add { entry
 pub fn Worker.status(w: Worker) -> Status needs { std.sys.Fs } {
     Status {
         model: if w.chat.model.len() > 0 { w.chat.model.clone() } else { "no model yet" },
+        effort: w.chat.effort.clone(),
         project: w.desk.project.clone(), cost: w.chat.cost, tokens: w.chat.tokens,
         priced: w.server.openrouter, learn: w.desk.learn, blood: installed_blood(w.desk.home),
+        id: w.chat.id.clone(), title: w.chat.title.clone(), edits_ok: w.desk.edits_ok, runs_ok: w.desk.runs_ok, deletes_ok: w.desk.deletes_ok,
     }
 }
 
@@ -94,6 +106,7 @@ priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs,
     let rest = line[word.len()..line.len()].trim_view().to_owned()
     if word == "/new" || word == "/clear" { w.start_again() }
     else if word == "/model" { w.pick_model(rest)? }
+    else if word == "/effort" { w.pick_effort(rest)? }
     else if word == "/resume" { w.resume(rest) }
     else if word == "/compact" { w.compact()? }
     else if word == "/init" {
@@ -124,6 +137,10 @@ priv fn Worker.body(w: Worker, with_tools: bool) -> str needs { std.sys.Fs } {
     out.push(message("system", system_prompt(w.desk, w.skills)))
     for m in w.chat.messages { out.push(","); out.push(m) }
     out.push("]")
+    if w.chat.effort.len() > 0 {
+        let level = std.json.encode(w.chat.effort)
+        out.push(if w.server.openrouter { ",\"reasoning\":{\"effort\":${level}}" } else { ",\"reasoning_effort\":${level}" })
+    }
     if with_tools { out.push(",\"tools\":"); out.push(tool_specs()) }
     out.push("}")
     out
@@ -145,8 +162,9 @@ priv fn Worker.is_full(w: Worker) -> bool needs { std.sys.Fs } {
     // What was read since the last reply is not counted yet, and some servers never count: four
     // letters make about one token. A summary would not help if the instructions fill it alone.
     let history = 0u64
-    for m in w.chat.messages { history += m.len() }
-    w.body(true).len() / 4 > limit && history / 4 > limit / 4
+    let repeated = 0u64
+    for m in w.chat.messages { history += weight(m); repeated += m.len() - weight(m) }
+    (w.body(true).len() - repeated) / 4 > limit && history / 4 > limit / 4
 }
 
 /// One request from the user: the model answers and acts until it has nothing left to do. `typed`
@@ -162,6 +180,7 @@ pub fn Worker.go_on(mut w: Worker, typed: str, text: str) needs { Brain, Front, 
     if w.chat.title.len() == 0 {
         let first = typed.replace("\n", " ")
         w.chat.title = first[0..first.floor_char_boundary(std.num.min<u64>(first.len(), 60))].clone()
+        Front.tell(.Status { status: w.status() })
     }
     w.chat.messages.push(message("user", if typed == text { text.clone() } else { "${TYPED}${typed}\n\n${text}" }))
     let fixes = 0u64
@@ -172,7 +191,7 @@ pub fn Worker.go_on(mut w: Worker, typed: str, text: str) needs { Brain, Front, 
         }
         let r = w.ask_model(true)?
         if r.text.len() == 0 && r.calls.len() == 0 {
-            fail ApiError { text: if r.finish == "length" { "The model reached its length limit while reasoning. Try a smaller step." } else if r.finish == "content_filter" { "The provider's content filter blocked the reply. Say it in another way, or choose another model with /model." } else { "The model sent an empty reply. Try again, or choose another with /model." } }
+            fail ApiError { text: if r.finish == "length" { "The model reached its length limit while reasoning. Try a smaller step, or a lower /effort." } else if r.finish == "content_filter" { "The provider's content filter blocked the reply. Say it in another way, or choose another model with /model." } else { "The model sent an empty reply. Try again, or choose another with /model." } }
         }
         w.chat.messages.push(r.to_message())
         w.open_calls = [c.id.clone() for c in r.calls]
@@ -298,11 +317,10 @@ priv fn Worker.cut_results(mut w: Worker, room: u64) -> bool needs { std.sys.Fs 
 }
 
 priv fn Worker.start_again(mut w: Worker) needs { Front, std.sys.Clock } {
-    w.chat = Session.new(Choice { api: w.server.base.clone(), model: w.chat.model.clone(), context: w.chat.context })
+    w.chat = Session.new(Choice { api: w.server.base.clone(), model: w.chat.model.clone(), context: w.chat.context, effort: w.chat.effort.clone() })
     w.desk.undo.clear()
     w.desk.dirty.clear()
-    w.desk.edits_ok = false
-    w.desk.runs_ok = false
+    w.desk.only_always()
     Front.tell(.Replace { entries: [] })
 }
 
@@ -330,7 +348,7 @@ priv fn Worker.pick_model(mut w: Worker, query: str) needs { Brain, Front, std.s
             let title = "Use ${m.id}?"
             let answer = Front.ask(Ask { title, detail: "${prices(m)}. Context: ${m.context / 1000}k tokens.", session: false })?
             if answer == .No { say(.Note, "Still using ${w.chat.model}."); return }
-            return w.use_model(m.id, m.context)?
+            return w.use_model(m.id, m.context, m.efforts)?
         }
         if std.text.ascii_lower_str(m.id).contains(wanted) || std.text.ascii_lower_str(m.name).contains(wanted) {
             hits += 1
@@ -342,22 +360,50 @@ priv fn Worker.pick_model(mut w: Worker, query: str) needs { Brain, Front, std.s
     say(.Note, "${std.text.join(found, "\n")}${more}\nType /model and the whole name to use one.")
 }
 
-priv fn Worker.use_model(mut w: Worker, id: str, context: u64) needs { Front, std.sys.Fs } fails { std.sys.IoError } {
-    save_choice(w.desk.settings, Choice { api: w.server.base.clone(), model: id.clone(), context })?
+priv fn Worker.use_model(mut w: Worker, id: str, context: u64, efforts: Vec<str> = []) needs { Front, std.sys.Fs } fails { std.sys.IoError } {
+    // An effort that this model does not take would spoil every request.
+    let lost = id != w.chat.model && w.chat.effort.len() > 0 && !efforts.contains(w.chat.effort)
+    let effort = if lost { "" } else { w.chat.effort.clone() }
+    save_choice(w.desk.settings, Choice { api: w.server.base.clone(), model: id.clone(), context, effort: effort.clone() })?
+    w.chat.effort = move effort
     // Another model may refuse thinking that it did not sign.
     if id != w.chat.model { w.chat.messages = [without_thinking(m) for m in w.chat.messages] }
     w.chat.model = id.clone()
     w.chat.context = if context > 0 { context } else { w.server.usual_context() }
     w.measured = false
-    say(.Note, "Now using ${id}.")
+    say(.Note, if lost { "Now using ${id}, with its usual effort." } else { "Now using ${id}." })
+}
+
+/// `/effort`: how long the model thinks before it acts.
+priv fn Worker.pick_effort(mut w: Worker, query: str) needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped, std.sys.IoError } {
+    let wanted = std.text.ascii_lower_str(query)
+    let to = if wanted == "off" { "none" } else { known_effort(wanted) }
+    if wanted != "default" {
+        if w.chat.model.len() == 0 { say(.Note, "Choose a model first with /model."); return }
+        // A model that is not in the list, typed by hand, gets the usual ones.
+        let takes = guessed_efforts(w.chat.model, w.server)
+        let usual = ""
+        for m in Brain.models()? { if m.id == w.chat.model { takes = m.efforts.clone(); usual = m.usual.clone() } }
+        if takes.len() == 0 { say(.Note, "${w.chat.model} does not let you choose its effort."); return }
+        if to.len() == 0 || !takes.contains(to) {
+            let now = if w.chat.effort.len() > 0 { w.chat.effort.clone() } else if usual.len() > 0 { "default (${usual})" } else { "default" }
+            say(.Note, "${if query.len() > 0 { "There is no \"${query}\" effort in ${w.chat.model}.\n" } else { "" }}Effort: ${now}\nLevels: default, ${std.text.join(takes, ", ")}\nMore effort thinks longer, and usually costs more. Type /effort and a level.")
+            return
+        }
+    }
+    // An earlier conversation may use another model: that is not a reason to change the chosen one.
+    let chosen = load_settings(w.desk.settings).choice(w.server)
+    if chosen.model == w.chat.model { chosen.effort = to.clone(); save_choice(w.desk.settings, move chosen)? }
+    say(.Note, if to.len() > 0 { "Effort: ${to}." } else { "Effort: the usual one of the model." })
+    w.chat.effort = move to
 }
 
 /// Finds a model when none has been chosen for this server.
 priv fn Worker.first_model(mut w: Worker) needs { Brain, Front, std.sys.Fs } fails { ApiError, Stopped, std.sys.IoError } {
     let all = Brain.models()?
-    if all.len() == 1 { return w.use_model(all[0].id, all[0].context)? }
+    if all.len() == 1 { return w.use_model(all[0].id, all[0].context, all[0].efforts)? }
     w.show_models(all)
-    fail ApiError { text: if all.len() == 0 { "${w.server.name} has no models yet. Download one there first." } else { "Choose a model first: type /model and its name." } }
+    fail ApiError { text: if all.len() == 0 { if w.server.needs_key() { "${w.server.name} lists no model that can be used here." } else { "${w.server.name} has no models yet. Download one there first." } } else { "Choose a model first: type /model and its name." } }
 }
 
 /// Before the first request, so that a server that is not running is noticed at once.
@@ -396,14 +442,14 @@ priv fn Worker.pick_plain_model(mut w: Worker, query: str) needs { Brain, Front,
     let all = try { Brain.models()? } catch { ApiError { text } => { say(.Note, text); [] }, _ => ? }
     let near: Vec<ModelInfo> = []
     for m in all {
-        if m.id == words[0] { return w.use_model(m.id, if tokens > 0 { tokens } else { m.context })? }
+        if m.id == words[0] { return w.use_model(m.id, if tokens > 0 { tokens } else { m.context }, m.efforts)? }
         if std.text.ascii_lower_str(m.id).contains(wanted) { near.push(m.clone()) }
     }
-    if near.len() == 1 { return w.use_model(near[0].id, if tokens > 0 { tokens } else { near[0].context })? }
+    if near.len() == 1 { return w.use_model(near[0].id, if tokens > 0 { tokens } else { near[0].context }, near[0].efforts)? }
     if near.len() > 1 { w.show_models(near); return }
     // Some servers do not list everything they have.
     let answer = Front.ask(Ask { title: "Use ${words[0]} anyway?", detail: "${w.server.name} does not list a model with that name.", session: false })?
-    if answer != .No { w.use_model(words[0], tokens)? }
+    if answer != .No { w.use_model(words[0], tokens, guessed_efforts(words[0], w.server))? }
 }
 
 /// Local servers often load a model with much less context than it can take, and drop what does
@@ -436,12 +482,17 @@ priv fn Worker.learn(mut w: Worker, rest: str) needs { Brain, Front, std.sys.Fs,
 }
 
 priv fn Worker.resume(mut w: Worker, which: str) needs { Front, std.sys.Fs } {
-    let past = past_sessions(w.desk.settings, 20)
+    // The window picks by id, from a longer list than the one shown by number.
+    let past = past_sessions(w.desk.settings, LISTED_SESSIONS)
     if past.len() == 0 { say(.Note, "There are no earlier conversations."); return }
-    let n = if which == "latest" { 1 } else { std.num.parse_u64(which) ?? 0 }
-    if n == 0 || n > past.len() {
+    let shown = std.num.min<u64>(past.len(), 20)
+    // Only an id that is in the list is accepted, never a path.
+    let n = if which == "latest" { 1 }
+        else if past.find_index({ p => p.id == which }) is .Some(i) { i + 1 }
+        else { let typed = std.num.parse_u64(which) ?? 0; if typed > shown { 0 } else { typed } }
+    if n == 0 {
         let list = "Earlier conversations:"
-        for i in 0..past.len() {
+        for i in 0..shown {
             let p = past[i]
             let where = if p.project.len() > 0 { " · ${p.project}" } else { "" }
             list.push("\n${i + 1}. ${p.id[0..4]}-${p.id[4..6]}-${p.id[6..8]} ${p.id[9..11]}:${p.id[11..13]}${where} · ${p.title}")
@@ -459,15 +510,14 @@ priv fn Worker.resume(mut w: Worker, which: str) needs { Front, std.sys.Fs } {
         s.messages = [without_thinking(m) for m in s.messages]
         s.api = w.server.base.clone()
         s.model = w.chat.model.clone()
+        s.effort = w.chat.effort.clone()
         s.context = w.chat.context
     }
     w.measured = false
     w.chat = move s
     w.desk.undo.clear()
     w.desk.dirty.clear()
-    // What was allowed then is not allowed now.
-    w.desk.edits_ok = false
-    w.desk.runs_ok = false
+    w.desk.only_always()
     w.desk.project = if projects(w.desk.root).contains(w.chat.project) { w.chat.project.clone() } else { "" }
     Front.tell(.Replace { entries: transcript(w.chat.messages) })
 }
@@ -515,16 +565,36 @@ priv fn Worker.list_skills(w: Worker) needs { Front } {
     say(.Note, move list)
 }
 
-priv fn Worker.permissions(mut w: Worker, rest: str) needs { Front } {
+priv fn granted(ok: bool, always: bool) -> str { if always { "always allowed" } else if ok { "allowed in this session" } else { "asks" } }
+
+priv fn Worker.permissions(mut w: Worker, rest: str) needs { Front, std.sys.Fs } {
     if rest == "reset" {
-        w.desk.edits_ok = false
-        w.desk.runs_ok = false
-        say(.Note, "Permissions reset. Every change and every run requires approval.")
+        w.desk.always = Grants {}
+        w.desk.only_always()
+        Front.tell(.Status { status: w.status() })
+        say(.Note, "Permissions reset. Everything asks again.")
         return
     }
-    let edits = if w.desk.edits_ok { "allowed for this session" } else { "asks" }
-    let runs = if w.desk.runs_ok { "allowed for this session" } else { "asks" }
-    say(.Note, "Create and change files: ${edits}\nBuild, test and run: ${runs}\nDelete files, change package.blood or AGENTS.md, add packages: always asks\nRead files and the Blood guide: never asks\nType /permissions reset to be asked again.")
+    let words = rest.split(" ")
+    let known = words.len() == 2 && (words[1] == "ask" || words[1] == "allow" || words[1] == "always")
+    if known {
+        let ok = words[1] != "ask"
+        let always = words[1] == "always"
+        match words[0] {
+            "files" => { w.desk.edits_ok = ok; w.desk.always.files = always },
+            "run" => { w.desk.runs_ok = ok; w.desk.always.run = always },
+            "delete" => { w.desk.deletes_ok = ok; w.desk.always.delete = always },
+            _ => known = false,
+        }
+        Front.tell(.Status { status: w.status() })
+    }
+    let list = if rest.len() > 0 && !known { "That permission is not known.\n" } else { "" }
+    list.push("files   Create and change files: ${granted(w.desk.edits_ok, w.desk.always.files)}")
+    list.push("\nrun     Build, test and run: ${granted(w.desk.runs_ok, w.desk.always.run)}")
+    list.push("\ndelete  Delete files that /undo can restore: ${granted(w.desk.deletes_ok, w.desk.always.delete)}")
+    list.push("\nAdd packages, change package.blood or AGENTS.md, delete what /undo cannot restore: always asks")
+    list.push("\nTo change one, type /permissions, its name and ask, allow (this session) or always (until you close Bloodthrall). /permissions reset makes all of them ask.")
+    say(.Note, move list)
 }
 
 priv fn Worker.undo_last(mut w: Worker) needs { Front, std.sys.Fs } {

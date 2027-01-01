@@ -32,6 +32,9 @@ pack() {
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -C $out/$1 -czf $out/bloodthrall-$1.tar.gz bloodthrall
 }
 
+zsh scripts/desktop.sh
+cp .blood/desktop/bloodthrall-desktop-macos-arm64.dmg $out/
+
 pack macos-arm64 ./bloodthrall ~/.blood/default ~/.cache/blood
 
 # One after another: each takes several GB of memory. The one of the other processor is emulated.
@@ -51,5 +54,5 @@ for name platform in linux-arm64 linux/arm64 linux-x86_64 linux/amd64; do
 done
 
 cd $out
-shasum -a 256 bloodthrall-*.tar.gz > SHA256SUMS.txt
+shasum -a 256 bloodthrall-*.(tar.gz|dmg) > SHA256SUMS.txt
 print "Bloodthrall $version is ready in $out"

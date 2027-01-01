@@ -1,0 +1,264 @@
+/// The APIs of Anthropic and OpenAI. The conversation is kept as messages of Chat Completions, which
+/// every other server takes: here each request becomes what these two expect, and what they stream
+/// becomes a `Reply`.
+///
+/// Both want their own replies back exactly as they were, with thinking that only they can read. That
+/// travels in the `native` field of the message, which goes away when the model changes.
+namespace bloodthrall
+
+/// Of the API of Anthropic.
+pub const ANTHROPIC_VERSION: str = "2026-10-21"
+/// Allows `block_binding`, below.
+pub const ANTHROPIC_BETA: str = "thinking-binding-controls-2026-08-01"
+
+/// Models of Anthropic from before adaptive thinking, which refuse the field. No new ones will come.
+priv fn is_old(model: str) -> bool {
+    for name in ["claude-3", "claude-2", "claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2", "claude-opus-4-5", "claude-sonnet-4-0", "claude-sonnet-4-2", "claude-sonnet-4-5", "claude-haiku-4-5"] {
+        if model.starts_with(name) { return true }
+    }
+    false
+}
+
+/// A part of a list that may be empty.
+priv fn join_to(mut list: str, item: str) {
+    if list.len() > 0 && item.len() > 0 { list.push(",") }
+    list.push(item)
+}
+
+priv fn raw(c: std.json.Cursor) -> str fails { std.json.Bad } { std.text.from_utf8_lossy(c.raw()?) }
+
+/// The tools as each API writes them. They are always sent, because the conversation has calls to
+/// them: when none may be used, that is said apart.
+priv fn tools_for(d: Dialect) -> str fails { std.json.Bad } {
+    let out = ""
+    let list = std.json.Cursor.new(tool_specs())
+    while list.next_elem()? is .Some(item) {
+        let f = item.field("function")?
+        let (name, about, takes) = (raw(f.field("name")?)?, raw(f.field("description")?)?, raw(f.field("parameters")?)?)
+        join_to(mut out, if d == .Anthropic { "{\"name\":${name},\"description\":${about},\"input_schema\":${takes},\"eager_input_streaming\":true}" }
+            else { "{\"type\":\"function\",\"name\":${name},\"description\":${about},\"parameters\":${takes},\"strict\":false}" })
+    }
+    "[${out}]"
+}
+
+/// The calls of an assistant message: id, name and arguments, which are always an object.
+priv fn calls_of(m: std.json.Cursor) -> Vec<(str, str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str, str)> = []
+    let .Some(found) = m.opt_field("tool_calls")? else { return out }
+    let list = found
+    while list.next_elem()? is .Some(c) {
+        let f = c.field("function")?
+        out.push((c.str_or("id", "")?, f.str_or("name", "")?, f.str_or("arguments", "{}")?))
+    }
+    out
+}
+
+/// A request of Chat Completions as one of Messages.
+pub fn to_anthropic(body: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let model = root.field("model")?.as_str()?
+    let system = ""
+    let messages = ""
+    // Results and what the user says between two replies go in one message.
+    let said = ""
+    let list = root.field("messages")?
+    while list.next_elem()? is .Some(m) {
+        let role = m.str_or("role", "")?
+        let text = m.opt_str("content")? ?? ""
+        if role == "system" { system = text }
+        else if role == "tool" {
+            let failed = if text.starts_with("Error: ") { ",\"is_error\":true" } else { "" }
+            join_to(mut said, "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(m.str_or("tool_call_id", "")?)},\"content\":${std.json.encode(text)}${failed}}")
+        }
+        else if role == "user" {
+            if text.trim_view().len > 0 { join_to(mut said, "{\"type\":\"text\",\"text\":${std.json.encode(text)}}") }
+        }
+        else {
+            let parts = ""
+            if m.opt_field("native")? is .Some(native) {
+                let whole = raw(native)?.trim()
+                parts = whole[1..whole.len() - 1].clone()
+            } else {
+                if text.trim_view().len > 0 { join_to(mut parts, "{\"type\":\"text\",\"text\":${std.json.encode(text)}}") }
+                for (id, name, args) in calls_of(m)? { join_to(mut parts, "{\"type\":\"tool_use\",\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"input\":${args}}") }
+            }
+            if parts.len() == 0 { continue }
+            if said.len() > 0 { join_to(mut messages, "{\"role\":\"user\",\"content\":[${said}]}"); said = "" }
+            join_to(mut messages, "{\"role\":\"assistant\",\"content\":[${parts}]}")
+        }
+    }
+    if said.len() > 0 { join_to(mut messages, "{\"role\":\"user\",\"content\":[${said}]}") }
+    let out = "{\"model\":${std.json.encode(model)},\"max_tokens\":${if is_old(model) { 32_000u64 } else { 64_000u64 }},\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\"}"
+    out.push(",\"system\":[{\"type\":\"text\",\"text\":${std.json.encode(system)},\"cache_control\":{\"type\":\"ephemeral\"}}]")
+    // The instructions say which project is open, so they change, and a summary replaces the messages:
+    // thinking tied to what was there before is left out, instead of refusing the request.
+    if !is_old(model) { out.push(",\"thinking\":{\"type\":\"adaptive\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}}") }
+    if root.opt_str("reasoning_effort")? is .Some(effort) { out.push(",\"output_config\":{\"effort\":${std.json.encode(effort)}}") }
+    out.push(",\"tools\":${tools_for(.Anthropic)?}")
+    if root.opt_field("tools")? is .None { out.push(",\"tool_choice\":{\"type\":\"none\"}") }
+    out.push(",\"messages\":[${messages}]}")
+    out
+}
+
+/// A request of Chat Completions as one of Responses. Nothing stays on the server of OpenAI to be
+/// used later, so the thinking comes back encrypted.
+pub fn to_responses(body: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let system = ""
+    let input = ""
+    let list = root.field("messages")?
+    while list.next_elem()? is .Some(m) {
+        let role = m.str_or("role", "")?
+        let text = m.opt_str("content")? ?? ""
+        if role == "system" { system = text; continue }
+        if role == "tool" {
+            join_to(mut input, "{\"type\":\"function_call_output\",\"call_id\":${std.json.encode(m.str_or("tool_call_id", "")?)},\"output\":${std.json.encode(text)}}")
+            continue
+        }
+        if m.opt_field("native")? is .Some(native) {
+            let whole = raw(native)?.trim()
+            join_to(mut input, whole[1..whole.len() - 1])
+            continue
+        }
+        if text.len() > 0 { join_to(mut input, "{\"role\":${std.json.encode(role)},\"content\":${std.json.encode(text)}}") }
+        for (id, name, args) in calls_of(m)? {
+            join_to(mut input, "{\"type\":\"function_call\",\"call_id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"arguments\":${std.json.encode(args)}}")
+        }
+    }
+    let out = "{\"model\":${raw(root.field("model")?)?},\"stream\":true,\"store\":false,\"instructions\":${std.json.encode(system)}"
+    if root.opt_str("reasoning_effort")? is .Some(effort) { out.push(",\"reasoning\":{\"effort\":${std.json.encode(effort)}}") }
+    out.push(",\"tools\":${tools_for(.Responses)?}")
+    if root.opt_field("tools")? is .None { out.push(",\"tool_choice\":\"none\"") }
+    out.push(",\"input\":[${input}]}")
+    out
+}
+
+/// The HTTP status that the name of an error stands for, or 0.
+pub fn status_named(name: str) -> u16 {
+    match name {
+        "overloaded_error" => 529,
+        "api_error" | "server_error" => 500,
+        "timeout_error" => 504,
+        "rate_limit_error" | "rate_limit_exceeded" => 429,
+        _ => 0,
+    }
+}
+
+/// Starts a new paragraph when a reply has more than one text.
+priv fn Reply.paragraph(mut r: Reply) -> str {
+    if r.text.len() == 0 || r.text.ends_with("\n") { return "" }
+    r.text.push("\n\n")
+    "\n\n"
+}
+
+/// Applies one event of Messages and returns the new visible text.
+pub fn Reply.feed_anthropic(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError } {
+    let root = std.json.Cursor.new(data)
+    let event = root.str_or("type", "")?
+    if event == "error" { fail model_error(root.field("error")?)? }
+    if event == "message_start" {
+        if root.field("message")?.opt_field("usage")? is .Some(u) {
+            r.prompt_tokens = (count(u, "input_tokens") ?? 0) + (count(u, "cache_creation_input_tokens") ?? 0) + (count(u, "cache_read_input_tokens") ?? 0)
+        }
+    }
+    if event == "content_block_start" {
+        let b = root.field("content_block")?
+        let p = Part { index: root.field("index")?.as_u64()?, kind: b.str_or("type", "")?, raw: raw(b)?, call: r.calls.len() }
+        if p.kind == "tool_use" {
+            if r.calls.len() >= MAX_CALLS { return "" }
+            r.calls.push(Call { id: b.str_or("id", "")?, name: b.str_or("name", "")?, args: "" })
+        }
+        let text = p.kind == "text"
+        r.parts.push(move p)
+        return if text { r.paragraph() } else { "" }
+    }
+    if event == "content_block_delta" {
+        let index = root.field("index")?.as_u64()?
+        let .Some(at) = r.parts.find_index({ p => p.index == index }) else { return "" }
+        let d = root.field("delta")?
+        match d.str_or("type", "")? {
+            "text_delta" => {
+                let text = d.str_or("text", "")?
+                r.parts[at].text.push(text)
+                r.text.push(text)
+                return text
+            },
+            "thinking_delta" => r.parts[at].text.push(d.str_or("thinking", "")?),
+            "signature_delta" => r.parts[at].signature.push(d.str_or("signature", "")?),
+            "input_json_delta" => if r.parts[at].kind == "tool_use" { r.calls[r.parts[at].call].args.push(d.str_or("partial_json", "")?) },
+            _ => {},
+        }
+    }
+    if event == "message_delta" {
+        if root.opt_field("usage")? is .Some(u) { r.total_tokens = r.prompt_tokens + (count(u, "output_tokens") ?? 0) }
+        if root.field("delta")?.opt_str("stop_reason")? is .Some(why) {
+            r.finish = match why {
+                "tool_use" => "tool_calls",
+                "max_tokens" | "model_context_window_exceeded" => "length",
+                "refusal" => "content_filter",
+                _ => "stop",
+            }
+        }
+    }
+    ""
+}
+
+/// The parts of the reply as they have to go back: only worth keeping when there is thinking.
+pub fn Reply.parts_again(r: Reply) -> str {
+    let out = ""
+    let thinks = false
+    for p in r.parts {
+        match p.kind {
+            "text" => if p.text.trim_view().len > 0 { join_to(mut out, "{\"type\":\"text\",\"text\":${std.json.encode(p.text)}}") },
+            "thinking" => if p.signature.len() > 0 {
+                thinks = true
+                join_to(mut out, "{\"type\":\"thinking\",\"thinking\":${std.json.encode(p.text)},\"signature\":${std.json.encode(p.signature)}}")
+            },
+            "tool_use" => {
+                let c = r.calls[p.call]
+                join_to(mut out, "{\"type\":\"tool_use\",\"id\":${std.json.encode(c.id)},\"name\":${std.json.encode(c.name)},\"input\":${if is_object(c.args) { c.args } else { "{}" }}}")
+            },
+            "redacted_thinking" => { thinks = true; join_to(mut out, p.raw) },
+            _ => {},
+        }
+    }
+    if thinks { out } else { "" }
+}
+
+/// Applies one event of Responses and returns the new visible text.
+pub fn Reply.feed_responses(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError } {
+    let root = std.json.Cursor.new(data)
+    let event = root.str_or("type", "")?
+    if event == "error" {
+        // It may come inside another `error` or not.
+        fail model_error(if root.opt_field("error")? is .Some(inner) { inner } else { root })?
+    }
+    if event == "response.output_text.delta" || event == "response.refusal.delta" {
+        let text = root.str_or("delta", "")?
+        r.text.push(text)
+        return text
+    }
+    if event == "response.output_item.added" && root.field("item")?.str_or("type", "")? == "message" { return r.paragraph() }
+    if event == "response.output_item.done" {
+        let item = root.field("item")?
+        let kind = item.str_or("type", "")?
+        if kind == "function_call" {
+            if r.calls.len() >= MAX_CALLS { return "" }
+            r.calls.push(Call { id: item.str_or("call_id", "")?, name: item.str_or("name", "")?, args: item.str_or("arguments", "")? })
+        }
+        // Without its content, this thinking would be looked for in a server that did not keep it.
+        if kind == "reasoning" && item.opt_str("encrypted_content")? is .None { return "" }
+        join_to(mut r.native, raw(item)?)
+    }
+    if event == "response.completed" || event == "response.incomplete" || event == "response.failed" {
+        let whole = root.field("response")?
+        if event == "response.failed" { fail model_error(whole.field("error")?)? }
+        if whole.opt_field("usage")? is .Some(u) {
+            r.prompt_tokens = count(u, "input_tokens") ?? 0
+            r.total_tokens = count(u, "total_tokens") ?? 0
+        }
+        let why = if whole.opt_field("incomplete_details")? is .Some(d) { d.str_or("reason", "")? } else { "" }
+        r.finish = if event == "response.incomplete" { if why == "content_filter" { "content_filter" } else { "length" } } else if r.calls.len() > 0 { "tool_calls" } else { "stop" }
+    }
+    ""
+}

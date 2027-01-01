@@ -1,0 +1,400 @@
+namespace desktop
+
+fn ready() -> State {
+    let s = State { setup: Setup { known: true, folder: "/w", key: "saved" } }
+    let _ = open_tab(mut s, [])
+    let key = s.tabs[0].key
+    let _ = hear(mut s, key, .Done)
+    s.tabs[0].outbox = ""
+    s
+}
+fn say_line(mut s: State, line: str) { let key = s.tabs[s.front].key; if understand(line) is .Some(x) { let _ = hear(mut s, key, move x) } }
+fn write(mut s: State, text: str) { let at = s.front; write_draft(mut s, at, text.clone()) }
+
+test "lines that are broken or unknown are nothing" {
+    for bad in ["", "{", "[]", "null", "{\"is\":\"later\"}", "{\"is\":\"add\",\"kind\":\"later\",\"text\":\"x\"}", "{\"is\":\"text\",\"text\":5}", "{\"is\":\"lists\",\"sessions\":3}"] {
+        assert understand(bad) is .None
+    }
+    assert understand("{\"is\":\"text\",\"text\":\"a\\nb\"}") is .Some(.Text { .. })
+}
+
+test "what is typed cannot break out of its line" {
+    let line = order("say \"hi\"\n{\"do\":\"answer\"}")
+    assert line.ends_with("\n") && !line[0..line.len() - 1].contains("\n")
+}
+
+test "a request is shown, sent and answered" {
+    let s = ready()
+    assert is_blank(s.tabs[0])
+    write(mut s, "  make tips \n")
+    assert act(mut s, .Send)
+    assert s.tabs[0].busy && s.tabs[0].outbox == order("make tips") && written(s.tabs[0]) == ""
+    say_line(mut s, "{\"is\":\"text\",\"text\":\"Hel\"}")
+    say_line(mut s, "{\"is\":\"text\",\"text\":\"lo\"}")
+    assert s.tabs[0].shown.len() == 2 && s.tabs[0].shown[1].text == "Hello"
+    // Nothing can be sent while it works.
+    write(mut s, "another")
+    assert !act(mut s, .Send) && written(s.tabs[0]) == "another"
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert !s.tabs[0].busy && act(mut s, .Send)
+}
+
+test "without a model the start screen stays, and a server that fails is told" {
+    for (text, left) in [("Choose a model first: type /model and its name.", 0u64), ("Ollama does not answer.", 2u64)] {
+        let s = State {}
+        let _ = open_tab(mut s, [])
+        say_line(mut s, "{\"is\":\"status\",\"model\":\"no model yet\"}")
+        say_line(mut s, "{\"is\":\"add\",\"kind\":\"note\",\"text\":\"Models of Ollama:\"}")
+        say_line(mut s, "{\"is\":\"add\",\"kind\":\"problem\",\"text\":\"${text}\"}")
+        say_line(mut s, "{\"is\":\"done\"}")
+        assert !has_model(s.tabs[0]) && !s.tabs[0].busy && s.tabs[0].shown.len() == left
+    }
+}
+
+test "an answer is for the question in view, once, and not for a key that was already on its way" {
+    let s = ready()
+    write(mut s, "go")
+    let _ = act(mut s, .Send)
+    s.now_ns = 5_000_000_000
+    s.tabs[0].outbox = ""
+    say_line(mut s, "{\"is\":\"ask\",\"id\":7,\"title\":\"Delete a?\",\"detail\":\"\",\"session\":false}")
+    let _ = act(mut s, .Answer { answer: .Yes })
+    assert s.tabs[0].outbox == "" && s.tabs[0].ask is .Some(_)
+    s.now_ns += SETTLE_NS
+    // This one cannot be allowed for the whole session.
+    let _ = act(mut s, .Answer { answer: .Always })
+    assert s.tabs[0].outbox == ""
+    s.page = .Settings
+    let _ = act(mut s, .Answer { answer: .Yes })
+    assert s.tabs[0].outbox == ""
+    s.page = .Session
+    let _ = act(mut s, .Answer { answer: .Yes })
+    assert s.tabs[0].outbox == reply_to(7, "yes")
+    let _ = act(mut s, .Answer { answer: .Yes })
+    assert s.tabs[0].outbox == reply_to(7, "yes")
+}
+
+test "a change that was denied or undone is not among the changes" {
+    let s = ready()
+    write(mut s, "go")
+    let _ = act(mut s, .Send)
+    say_line(mut s, "{\"is\":\"add\",\"kind\":\"diff\",\"text\":\"a.blood\\n+1\"}")
+    say_line(mut s, "{\"is\":\"add\",\"kind\":\"step\",\"text\":\"changed a.blood\"}")
+    say_line(mut s, "{\"is\":\"add\",\"kind\":\"diff\",\"text\":\"b.blood\\n+1\"}")
+    say_line(mut s, "{\"is\":\"ask\",\"id\":1,\"title\":\"Change b.blood?\",\"detail\":\"\",\"session\":true}")
+    assert recent_changes(s.tabs[0]).len() == 2
+    s.now_ns += SETTLE_NS
+    let _ = act(mut s, .Answer { answer: .No })
+    assert recent_changes(s.tabs[0]).len() == 1
+    say_line(mut s, "{\"is\":\"done\"}")
+    let _ = act(mut s, .Undo)
+    assert s.tabs[0].outbox.contains("/undo")
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert recent_changes(s.tabs[0]).len() == 0
+}
+
+test "picking a model answers only its own question" {
+    let s = ready()
+    let _ = act(mut s, .UseModel { id: "a/b" })
+    s.tabs[0].outbox = ""
+    say_line(mut s, "{\"is\":\"ask\",\"id\":3,\"title\":\"Delete a/b?\",\"detail\":\"\",\"session\":false}")
+    assert s.tabs[0].outbox == "" && s.tabs[0].ask is .Some(_)
+    let t = ready()
+    let _ = act(mut t, .UseModel { id: "a/b" })
+    t.tabs[0].outbox = ""
+    say_line(mut t, "{\"is\":\"ask\",\"id\":4,\"title\":\"Use a/b?\",\"detail\":\"\",\"session\":false}")
+    assert t.tabs[0].outbox == reply_to(4, "yes") && t.tabs[0].ask is .None
+    say_line(mut t, "{\"is\":\"add\",\"kind\":\"note\",\"text\":\"Now using a/b.\"}")
+    say_line(mut t, "{\"is\":\"done\"}")
+    assert is_blank(t.tabs[0])
+}
+
+test "the effort: only the levels of this model, and the list closes with anything else" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a/b\"}")
+    let _ = act(mut s, .Levels)
+    assert s.leveling && s.tabs[0].outbox.contains("models") && levels(s, s.tabs[0]) is .None
+    say_line(mut s, "{\"is\":\"models\",\"models\":[{\"id\":\"a/b\",\"priced\":true,\"efforts\":[\"none\",\"max\"],\"usual\":\"max\"},{\"id\":\"a/c\",\"priced\":true},{\"id\":\"q\",\"efforts\":[\"none\",\"low\",\"medium\",\"high\"]}]}")
+    assert levels(s, s.tabs[0]) == .Some(["", "none", "max"]) && usual_effort(s, s.tabs[0]) == "max"
+    s.tabs[0].outbox = ""
+    // Esc only closes the list.
+    let _ = act(mut s, .Stop)
+    assert !s.leveling && s.tabs[0].outbox == ""
+    let _ = act(mut s, .Levels)
+    s.tabs[0].outbox = ""
+    let _ = act(mut s, .Effort { level: "max" })
+    assert !s.leveling && s.tabs[0].busy && s.tabs[0].outbox == order("/effort max")
+    // Not while it works.
+    let _ = act(mut s, .Levels)
+    let _ = act(mut s, .Effort { level: "" })
+    assert !s.leveling && s.tabs[0].outbox == order("/effort max")
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a/c\",\"effort\":\"max\"}")
+    assert s.tabs[0].status.effort == "max" && levels(s, s.tabs[0]) == .Some([])
+    // The program says it also for the services without prices.
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"q\"}")
+    assert (levels(s, s.tabs[0]) ?? []).len() == 5
+    say_line(mut s, "{\"is\":\"done\"}")
+    s.tabs[0].outbox = ""
+    let _ = act(mut s, .Effort { level: "" })
+    assert s.tabs[0].outbox == order("/effort default") && is_blank(s.tabs[0])
+}
+
+test "a permission is for this session or for all of them, and waits for its turn" {
+    let s = ready()
+    let _ = open_tab(mut s, [])
+    let _ = act(mut s, .Permit { which: 0, level: 1 })
+    // The one in front is still opening, and the other one does not change.
+    assert permit_level(s, 0) == 1 && s.tabs[1].queue == ["/permissions files allow"] && s.tabs[0].outbox == "" && !s.prefs.always[0]
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert s.tabs[1].queue.len() == 0 && s.tabs[1].outbox.contains("/permissions files allow") && s.tabs[1].busy
+    // Only the last choice counts.
+    let _ = act(mut s, .Permit { which: 2, level: 2 })
+    let _ = act(mut s, .Permit { which: 2, level: 0 })
+    let _ = act(mut s, .Permit { which: 1, level: 2 })
+    assert s.tabs[1].queue == ["/permissions delete ask", "/permissions run always"] && permit_level(s, 2) == 0 && permit_level(s, 1) == 2
+    assert s.prefs.always == [false, true, false] && always_named(s.prefs) == "run" && s.tabs[0].outbox.contains("/permissions delete always")
+    s.tabs[1].outbox = ""
+    say_line(mut s, "{\"is\":\"add\",\"kind\":\"note\",\"text\":\"Files: allowed.\"}")
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a/b\",\"edits_ok\":true}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert s.tabs[1].outbox.contains("/permissions delete ask") && !s.tabs[1].outbox.contains("run always") && permit_level(s, 0) == 1
+    say_line(mut s, "{\"is\":\"done\"}")
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a/b\",\"edits_ok\":true,\"runs_ok\":true}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert !s.tabs[1].busy && is_blank(s.tabs[1]) && permit_level(s, 1) == 2 && permit_level(s, 2) == 0
+    // What is no longer for all is taken from all of them.
+    let _ = act(mut s, .Permit { which: 1, level: 1 })
+    assert !s.prefs.always[1] && s.tabs[1].outbox.ends_with(order("/permissions run allow"))
+    assert s.tabs[0].queue.contains("/permissions run ask") || s.tabs[0].outbox.contains("/permissions run ask")
+    // The appearance can go back to the start without changing it.
+    let _ = act(mut s, .Permit { which: 0, level: 2 })
+    let _ = act(mut s, .Original)
+    assert s.prefs.always[0]
+    let _ = act(mut s, .Permit { which: 7, level: 2 })
+}
+
+test "the services that the launcher knows, and the page of their keys" {
+    let s = State {}
+    finished(mut s, Job { args: ["status"] }, true, "folder /a\naddress https://api.openai.com/v1\nprovider OpenAI\nkey missing\nkeys https://x.test/keys\nversion 0.4.0\nknown openrouter|OpenRouter|Hundreds|https://a.test\nknown openai|OpenAI|GPT|https://x.test/keys\nknown broken\n")
+    assert s.setup.providers.len() == 2 && s.setup.current() == .Some(1) && s.setup.keys == "https://x.test/keys" && s.page == .Setup
+    // What was typed for one service is never saved for another.
+    let _ = act(mut s, .Secret { text: "test-key" })
+    let _ = act(mut s, .Provider { name: "openrouter" })
+    assert s.secret == ""
+    let _ = act(mut s, .Secret { text: "test-key" })
+    let _ = act(mut s, .Elsewhere)
+    assert s.elsewhere && s.secret == ""
+}
+
+test "without a key no session is opened from the settings" {
+    let s = ready()
+    let _ = act(mut s, .Page { page: .Settings })
+    finished(mut s, Job { args: ["status"] }, true, "folder /a\nprovider OpenAI\nkey missing\n")
+    assert s.page == .Settings
+    let _ = act(mut s, .New)
+    assert s.page == .Setup && s.tabs.len() == 1
+}
+
+test "tabs: one blank is enough, earlier ones open once, and there is always one" {
+    let s = ready()
+    let _ = act(mut s, .New)
+    assert s.tabs.len() == 1
+    s.lists.sessions = [Past { id: "20270101-101500-1", title: "Tips", project: "tips" }]
+    let _ = act(mut s, .Past { at: 0 })
+    assert s.tabs.len() == 1 && s.tabs[0].outbox.contains("/resume 20270101-101500-1") && !is_blank(s.tabs[0])
+    say_line(mut s, "{\"is\":\"status\",\"id\":\"20270101-101500-1\",\"title\":\"Tips\"}")
+    // The first one says that it is ready, not that the order is finished.
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert s.tabs[0].busy && !is_blank(s.tabs[0])
+    say_line(mut s, "{\"is\":\"replace\",\"entries\":[{\"kind\":\"user\",\"text\":\"hi\"}]}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    assert !s.tabs[0].busy
+    let _ = act(mut s, .New)
+    assert s.tabs.len() == 2 && s.front == 1
+    let _ = act(mut s, .Past { at: 0 })
+    assert s.tabs.len() == 2 && s.front == 0
+    let _ = act(mut s, .Past { at: 9 })
+    let _ = act(mut s, .CloseFront)
+    let _ = act(mut s, .CloseFront)
+    assert s.tabs.len() == 1 && is_blank(s.tabs[0])
+}
+
+test "a program that closes says why, and can be opened again" {
+    let s = ready()
+    let key = s.tabs[0].key
+    closed(mut s, key, "bloodthrall: there is no key.\n")
+    assert s.tabs[0].dead == "bloodthrall: there is no key." && !s.tabs[0].busy
+    write(mut s, "x")
+    assert !act(mut s, .Send)
+    let _ = act(mut s, .Retry)
+    assert s.tabs.len() == 1 && s.tabs[0].dead == "" && s.tabs[0].key != key
+}
+
+test "the key is never in the field, and is rebuilt from what is typed over the dots" {
+    assert masked("abc") == "•••"
+    assert unmasked("", " sk-1\n") == "sk-1"
+    assert unmasked("abc", "•••d") == "abcd"
+    assert unmasked("abc", "•X••") == "aXbc"
+    assert unmasked("abc", "••") == "ab"
+    assert unmasked("abc", "new") == "new"
+    assert unmasked("abc", "") == ""
+    let s = ready()
+    let _ = act(mut s, .Secret { text: "sk-1" })
+    let _ = act(mut s, .SaveSecret)
+    assert s.secret == "" && s.jobs[0].input == "sk-1\n" && !std.text.join(s.jobs[0].args, " ").contains("sk-1")
+    let _ = act(mut s, .Secret { text: "sk-2" })
+    let _ = act(mut s, .Page { page: .Session })
+    assert s.secret == ""
+}
+
+test "the first steps come when something is missing" {
+    let s = State {}
+    finished(mut s, Job { args: ["status"] }, true, "folder \naddress https://openrouter.ai/api/v1\nprovider OpenRouter\nkey missing\nversion bloodthrall 0.4.0\n")
+    assert s.page == .Setup && s.tabs.len() == 0
+    let _ = act(mut s, .Begin)
+    assert s.page == .Setup
+    finished(mut s, Job { args: ["status"] }, true, "folder /a b/c\naddress x\nprovider Ollama\nkey unneeded\nversion 0.4.0\n")
+    assert s.setup.folder == "/a b/c"
+    let _ = act(mut s, .Begin)
+    assert s.page == .Session && s.tabs.len() == 1
+    s.has_blood = false
+    finished(mut s, Job { args: ["status"] }, true, "folder /a\nkey saved\n")
+    assert s.page == .Setup
+}
+
+test "the settings of the window are kept, and a broken file is not a problem" {
+    let p = Prefs { last: true, cost: false, notify: false, met: true, seeds: theme(3), letters: "Georgia", coding: "My \"font\"" }
+    for (k, _) in KNOBS { p.turn(k, 0) }
+    p.turn(.Size, 3)
+    p.always = [true, false, true]
+    p.mine = .Some(Seeds { ground: 0x010203, ink: 0xfefefe, accent: 0xabcdef, tinted: false })
+    let back = read_prefs(write_prefs(p))
+    assert write_prefs(back) == write_prefs(p) && back.size == 3 && back.seeds == theme(3) && back.coding == "My \"font\"" && back.met && back.always == [true, false, true]
+    assert read_prefs("{").cost && read_prefs("{\"size\":99}").size == 1 && read_prefs("{\"colors\":\"red\"}").seeds == theme(0)
+    assert write_prefs(read_prefs("{}")) == write_prefs(Prefs {})
+}
+
+test "colours are written and read" {
+    assert hex(0xff2a3c) == "#FF2A3C" && hex(0) == "#000000"
+    assert read_hex(" #1a2B3c ") == .Some(0x1a2b3c) && read_hex("fff") == .Some(0xffffff) && read_hex("#a0c") == .Some(0xaa00cc)
+    for bad in ["", "#", "12", "#12345", "gggggg", "#ñaaaa", "1234567"] { assert read_hex(bad) is .None }
+    assert contrast(0xffffff, 0) > 20.9 && contrast(0x777777, 0x777777) < 1.01
+}
+
+fn all_can_be_read(s: Seeds, more: bool) {
+    let p = Prefs { seeds: s, diff: if more { 1 } else { 0 } }
+    let k = Skin.of(p)
+    for on in [k.ground, k.panel, k.raised, k.over, k.held] {
+        for text in [k.strong, k.bone, k.soft, k.dim, k.mark, k.rose, k.code_ink, k.bad, k.bad_soft] { assert contrast(text, on) >= 4.2 }
+    }
+    assert contrast(k.on_fill, k.fill) >= 4.4 && contrast(k.on_fill, k.bright) >= 4.2
+    assert contrast(k.more_ink, k.more) >= 4.4 && contrast(k.less_ink, k.less) >= 4.4 && contrast(k.strong, k.quiet) >= 4.5
+}
+test "every theme can be read, and so can any three colours" {
+    for i in 0..THEMES.len() { all_can_be_read(theme(i), false); all_can_be_read(theme(i), true) }
+    let some: [u32; 12] = [0x000000, 0xffffff, 0x808080, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x102040, 0xf0e0d0, 0x5a5a5a, 0x777777, 0xff2a3c]
+    for a in some { for b in some { for c in some { all_can_be_read(Seeds { ground: a, ink: b, accent: c, tinted: true }, false); all_can_be_read(Seeds { ground: a, ink: b, accent: c, tinted: false }, true) } } }
+}
+
+test "a theme and own colours" {
+    let s = ready()
+    let _ = act(mut s, .Theme { at: 2 })
+    assert s.prefs.seeds == theme(2) && s.prefs.mine is .None
+    let _ = act(mut s, .Dyeing { at: 0 })
+    // Only a whole colour changes something.
+    let _ = act(mut s, .Hex { text: "#12" })
+    assert s.prefs.seeds == theme(2) && s.hex == "#12"
+    let _ = act(mut s, .Hex { text: "#123456" })
+    assert s.prefs.seeds.ground == 0x123456
+    let _ = act(mut s, .Theme { at: 8 })
+    let _ = act(mut s, .Mine)
+    assert s.prefs.seeds.ground == 0x123456 && s.prefs.seeds.accent == 0x4fa3ff
+    let _ = act(mut s, .Turn { knob: .Corner, to: 2 })
+    let _ = act(mut s, .Turn { knob: .Corner, to: 9 })
+    assert s.prefs.corner == 2
+    let _ = act(mut s, .Original)
+    assert s.prefs.seeds == theme(0) && s.prefs.corner == 1 && s.prefs.mine is .Some(_)
+}
+
+test "the welcome goes first, and then what is missing" {
+    let fine = "folder /a\naddress x\nprovider Ollama\nkey unneeded\nversion 0.4.0\n"
+    let missing = "folder \naddress x\nprovider OpenRouter\nkey missing\nversion 0.4.0\n"
+    for (said, want) in [(fine, Page.Session), (missing, Page.Setup)] {
+        // The answer comes before, or after the user has finished.
+        for late in [false, true] {
+            let s = State { page: .Welcome }
+            if !late { finished(mut s, Job { args: ["status"] }, true, said) }
+            assert s.page == .Welcome && s.tabs.len() == 0
+            let _ = act(mut s, .Onward)
+            assert s.page == .Looks && !s.prefs.met
+            let _ = act(mut s, .Onward)
+            if late { finished(mut s, Job { args: ["status"] }, true, said) }
+            assert s.prefs.met && s.page == want && s.tabs.len() == if want == .Session { 1 } else { 0 }
+        }
+    }
+}
+
+test "commenting on a line names the file and keeps what was written" {
+    let s = ready()
+    write(mut s, "first")
+    s.tabs[0].shown.push(Shown { kind: .Diff, text: "a.blood\n+let x = 1" })
+    let _ = act(mut s, .Comment { at: 0, line: 1 })
+    assert written(s.tabs[0]) == "first\n\nIn a.blood, about `let x = 1`: "
+    s.tabs[0].shown.push(Shown { kind: .Diff, text: "a.blood\n\n… more" })
+    let _ = act(mut s, .Comment { at: 1, line: 1 })
+    let _ = act(mut s, .Comment { at: 1, line: 2 })
+    // What is pressed may be gone by then.
+    let _ = act(mut s, .Comment { at: 9, line: 1 })
+    let _ = act(mut s, .Copy { at: 9, piece: 0 })
+    let _ = act(mut s, .CopyReply { at: 9 })
+    assert s.wishes.len() == 0
+}
+
+test "long names end in …" {
+    assert fit("short", 200.0, 13.0) == "short"
+    let long = fit("a very long name that does not fit in the sidebar at all", 120.0, 13.0)
+    assert long.ends_with("…") && long.len() < 30
+    assert !fit("one\ntwo", 200.0, 13.0).contains("\n")
+}
+
+test "the end is followed until the user goes up, and again when back" {
+    let f = Follow {}
+    assert f.step(0.0, 100.0) == .Some(100.0)
+    assert f.step(100.0, 100.0) is .None
+    assert f.step(100.0, 150.0) == .Some(150.0)
+    let _ = f.step(150.0, 150.0)
+    assert f.step(80.0, 150.0) is .None
+    assert f.step(80.0, 300.0) is .None
+    assert f.step(296.0, 300.0) == .Some(300.0)
+    assert f.step(300.0, 400.0) == .Some(400.0)
+}
+
+fn seen(parts: Vec<Part>) -> str { std.text.join([match p.look { .Plain => p.text.clone(), .Bold => "<b>${p.text}</b>", .Code => "<c>${p.text}</c>" } for p in parts], "") }
+
+test "bold and code inside a line" {
+    for (line, want) in [
+        ("plain", "plain"), ("a **b c** d", "a <b>b c</b> d"), ("`x ** y`, **z**", "<c>x ** y</c>, <b>z</b>"),
+        ("2 ** 3 is 8", "2 ** 3 is 8"), ("open **now", "open <b>now</b>"), ("**", "**"), ("", ""), ("ends `", "ends "), ("**`let mut`**, **a `b` c**", "<c>let mut</c>, <b>a </b><c>b</c><b> c</b>"), ("**ñ** é", "<b>ñ</b> é"),
+    ] { assert seen(inline(line)) == want }
+    let p = pieces("1. `tip`, with\n   its **tests**")
+    assert p.len() == 1 && p[0].text == "tip, with its tests" && seen(p[0].parts) == "<c>tip</c>, with its <b>tests</b>"
+}
+
+test "lines break at spaces, never before a comma, and very long words are cut" {
+    let list = words(inline("one `two`, three"), 90)
+    assert [p.text.clone() for p in list] == ["one ", "two", ", ", "three"]
+    // one · two, · three
+    assert breaks([(30.0, 5.0, true), (30.0, 0.0, false), (5.0, 5.0, true), (50.0, 0.0, false)], 69.0) == [0, 1, 3]
+    assert breaks([(30.0, 5.0, true), (30.0, 0.0, false), (5.0, 5.0, true), (50.0, 0.0, false)], 200.0) == [0]
+    assert breaks([(500.0, 5.0, true), (30.0, 0.0, false)], 100.0) == [0, 1]
+    assert breaks([], 100.0) == [0]
+    assert words(inline("abcdefgh"), 3).len() == 3 && words(inline("日本語"), 90).len() == 3
+}
+
+test "the conversation always has room for its buttons" {
+    for total in [900.0f32, 1000.0, 1280.0, 3000.0] {
+        let (none, alone) = share(total, false)
+        let (panel, wide) = share(total, true)
+        assert none == 0.0 && alone <= 720.0 && panel >= 290.0 && panel <= 400.0 && wide >= 300.0 && wide <= alone
+    }
+}

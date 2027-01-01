@@ -1,0 +1,251 @@
+/// Settings, the first steps and the palette.
+namespace desktop
+
+const SECTIONS: [(str, str); 10] = [("General", "slider.horizontal.3"), ("Appearance", "textformat.size"), ("Notifications", "bell"), ("Provider and key", "key"), ("Model", "cpu"), ("Permissions", "lock"), ("Instructions", "doc.text"), ("Skills", "book"), ("Shortcuts", "keyboard"), ("About", "info.circle")]
+const SITE: str = "https://github.com/MitsuriKan255/bloodthrall"
+
+fn places(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let st = v.style(ui.Style { bg: .Some(rgb(skin.panel)) })
+    v.col("places", ui.Box { w: .Fixed { pt: 248.0 }, h: .Fill, pad: space(10.0, 46.0, 10.0, 12.0), gap: 2.0, style: st }) { mut v =>
+        entry(mut v, skin, "back", "chevron.left", "Back to sessions", "esc", false, .Page { page: .Session })
+        v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
+        v.col("list", ui.Box { gap: 2.0 }) { mut v =>
+            for i in 0..SECTIONS.len() { let (name, glyph) = SECTIONS[i]; entry(mut v, skin, "s$i", glyph, name, "", s.section == i, .Section { at: i }) }
+        }
+    }
+}
+
+/// What a setting shows on its right side.
+enum Side { Switch { on: bool, msg: Msg }, Button { text: str, msg: Msg }, Plain { text: str }, Chosen, Permit { which: u64, on: u64 } }
+fn setting(mut v: ui.View<Msg>, skin: Skin, i: u64, title: str, about: str, move side: Side) {
+    if i % 10 > 0 { let h = v.style(ui.Style { bg: .Some(rgb(skin.hair)) }); v.row_ix(1000 + i, ui.Box { h: .Fixed { pt: 1.0 }, style: h }) { mut _v => } }
+    v.row_ix(i, ui.Box { align: .Center, gap: 24.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            let t = ink(mut v, skin, skin.bone, skin.font(13.5)); v.text_box("t", title, .Fill, .Hug, t)
+            if about.len() > 0 { let d = ink(mut v, skin, skin.dim, skin.font(12.5, 0, 18.0)); v.text_box("d", about, .Fill, .Hug, d) }
+        }
+        match move side {
+            .Switch { on, msg } => {
+                let st = v.style(ui.Style { bg: .Some(rgb(if on { skin.fill } else { skin.off })), radius: 10.0 })
+                let knob = v.style(ui.Style { bg: .Some(rgb(if on { skin.on_fill } else { skin.strong })), radius: 8.0 })
+                v.row("sw", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(2.0, 0.0), style: st }) { mut v =>
+                    v.on_click(move msg)
+                    v.rect("k", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob })
+                }
+            },
+            .Button { text, msg } => press(mut v, skin, "go", text, "", .Plain, move msg),
+            .Permit { which, on } => choice(mut v, skin, "c", ["Ask", "This session", "Always"], on) { n => Msg.Permit { which, level: n } },
+            .Plain { text } => { let t = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text("p", text, t) },
+            .Chosen => v.row("in", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                symbol(mut v, skin, "i", "checkmark", 11.0, skin.mark)
+                let t = ink(mut v, skin, skin.bone, skin.font(12.5)); v.text("t", "In use", t)
+            },
+        }
+    }
+}
+
+fn field(mut v: ui.View<Msg>, skin: Skin, key: str, hint: str, value: str, send: (move str) -> Msg) {
+    let box = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 6.0 * skin.corner, clip_children: true })
+    v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: box }) { mut v =>
+        let f = v.style(ui.Style { color: .Some(rgb(if value.len() > 0 { skin.strong } else { skin.dim })), bg: .Some(rgb(skin.raised)), caret_ink: .Some(rgb(skin.mark)), font: skin.font(13.0) })
+        v.field("in", hint, value, ui.FieldSpec { h: .Fixed { pt: 28.0 }, font: .Some(skin.font(13.0)), style: f }, send)
+    }
+}
+
+/// What the last order to the launcher answered.
+fn told(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let text = if s.working { "Checking…" } else { s.told.clone() }
+    if text.len() == 0 { return }
+    v.row("told", ui.Box { gap: 8.0, pad: space(0.0, 8.0, 0.0, 4.0) }) { mut v =>
+        if !s.working { symbol(mut v, skin, "i", if s.told_ok { "checkmark" } else { "exclamationmark.triangle" }, 11.0, if s.told_ok { skin.mark } else { skin.bad }) }
+        let t = ink(mut v, skin, if s.told_ok || s.working { skin.soft } else { skin.bad_soft }, skin.font(12.5, 0, 18.0)); v.text_box("t", text, .Fill, .Hug, t)
+    }
+}
+
+/// The services, four in a row, and the field for any other. What goes under them is of the chosen one.
+fn providers(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let now = s.setup.current()
+    let all = s.setup.providers
+    let other = s.elsewhere || (now is .None && s.setup.address.len() > 0)
+    v.col("services", ui.Box { gap: 8.0, pad: space(0.0, 4.0, 0.0, 10.0) }) { mut v =>
+        for r in 0..(all.len() + 4) / 4 { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+            for i in r * 4..r * 4 + 4 {
+                if i < all.len() { service(mut v, skin, i, all[i].name, !other && now == .Some(i), .Provider { name: all[i].id.clone() }) }
+                else if i == all.len() { service(mut v, skin, i, "Another address", other, .Elsewhere) }
+                else { v.spacer("none$i", .Fill, .Fixed { pt: 1.0 }) }
+            }
+        } }
+    }
+    if !other { if now is .Some(i) { note(mut v, skin, "about", "${all[i].about}.") }; return }
+    note(mut v, skin, "about", if now is .None && s.setup.address.len() > 0 { "In use: ${s.setup.address}" } else { "Any service with an API like the one of OpenAI. Most addresses end in /v1." })
+    v.row("other", ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 10.0, 0.0, 4.0) }) { mut v =>
+        field(mut v, skin, "address", "https://example.com/v1", s.address) { move t => Msg.Address { text: move t } }
+        press(mut v, skin, "use", "Use", "", if s.address.trim().len() > 0 && !s.working { .Plain } else { .Off }, .UseAddress)
+    }
+}
+fn service(mut v: ui.View<Msg>, skin: Skin, i: u64, name: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(rgb(skin.raised)), hover_bg: .Some(rgb(skin.held)), border: .Some(rgb(if on { skin.mark } else { skin.edge })), border_w: if on { 2.0 } else { 1.0 }, radius: 7.0 * skin.corner })
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        let t = ink(mut v, skin, if on { skin.strong } else { skin.soft }, skin.font(13.0)); v.text_box("t", name, .Fill, .Hug, t)
+        if on { symbol(mut v, skin, "i", "checkmark", 10.0, skin.mark) }
+    }
+}
+fn key_row(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    // Nothing to ask for until there is an address.
+    if s.elsewhere && s.setup.current() is .Some(_) { return }
+    let about = match s.setup.key { "saved" => "Saved in the macOS Keychain. It is never shown again", "unneeded" => "${s.setup.provider} does not need one", "optional" => "Only if this service asks for one", _ => "It is stored in the macOS Keychain and never written to a file" }
+    setting(mut v, skin, 10, if s.setup.current() is .Some(_) { "${s.setup.provider} key" } else { "Key" }, about, if s.setup.key == "missing" && s.setup.keys.len() > 0 { Side.Button { text: "Create one", msg: .Open { url: s.setup.keys.clone() } } } else { Side.Plain { text: if s.setup.key == "saved" { "Saved" } else { "" } } })
+    if s.setup.key == "unneeded" { return }
+    v.row("secret", ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 0.0, 0.0, 12.0) }) { mut v =>
+        field(mut v, skin, "key", if s.setup.key == "saved" { "Paste another key to replace it" } else { "Paste the key" }, masked(s.secret)) { move t => Msg.Secret { text: move t } }
+        press(mut v, skin, "save", "Save", "", if s.secret.len() > 0 && !s.working { .Plain } else { .Off }, .SaveSecret)
+    }
+}
+
+fn heading(mut v: ui.View<Msg>, skin: Skin, key: str, text: str, first: bool) {
+    let st = v.style(ui.Style { color: .Some(rgb(skin.strong)), font: skin.font(if first { 20.0 } else { 15.0 }), pad: space(0.0, if first { 0.0 } else { 28.0 }, 0.0, if first { 10.0 } else { 4.0 }) })
+    v.text(key, text, st)
+}
+fn note(mut v: ui.View<Msg>, skin: Skin, key: str, text: str) { let d = ink(mut v, skin, skin.dim, skin.font(12.5, 0, 18.0)); v.text_box(key, text, .Fill, .Hug, d) }
+
+fn models(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let now = if s.front < s.tabs.len() { s.tabs[s.front].status.model.clone() } else { "" }
+    let busy = s.front < s.tabs.len() && s.tabs[s.front].busy
+    if s.front < s.tabs.len() && (levels(s, s.tabs[s.front]) ?? []).len() > 0 {
+        let t = s.tabs[s.front]
+        let all = levels(s, t) ?? []
+        setting(mut v, skin, 0, "Effort of ${short_model(now)}", "How long it thinks before it acts. More takes longer and usually costs more", Side.Plain { text: "" })
+        v.row("effort", ui.Box { pad: space(0.0, 0.0, 0.0, 18.0) }) { mut v =>
+            choice(mut v, skin, "c", [effort_name(e) for e in all], all.find_index({ e => e == t.status.effort }) ?? 0) { n => Msg.Effort { level: all[n].clone() } }
+        }
+    }
+    field(mut v, skin, "find", "Search models", s.model_query) { move t => Msg.ModelQuery { text: move t } }
+    v.spacer("gap", .Fill, .Fixed { pt: 6.0 })
+    if s.models_error.len() > 0 { note(mut v, skin, "error", s.models_error) }
+    else if s.models.len() == 0 { note(mut v, skin, "wait", "Loading the models…") }
+    else if busy { note(mut v, skin, "busy", "The model can be changed when this session finishes its work.") }
+    let list = found_models(s)
+    if s.models.len() > 0 && list.len() == 0 { note(mut v, skin, "none", "No model matches “${s.model_query}”.") }
+    v.col("models", ui.Box {}) { mut v =>
+        for i in 0..list.len() {
+            let m = list[i]
+            let room = if m.context > 0 { ". Context: ${m.context / 1000}k tokens" } else { "" }
+            let price = if !m.priced { "Price not published" } else if m.input == 0.0 && m.output == 0.0 { "Free" } else { "${money(m.input)} in, ${money(m.output)} out per million tokens" }
+            setting(mut v, skin, if i == 0 { 0 } else { i * 10 + 1 }, if m.name.len() > 0 { m.name.clone() } else { m.id.clone() }, "$price$room", if m.id == now { .Chosen } else if busy { Side.Plain { text: "" } } else { Side.Button { text: "Use", msg: .UseModel { id: m.id.clone() } } })
+        }
+    }
+    if list.len() == 40 { note(mut v, skin, "more", "Search to see more models.") }
+}
+
+fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let has = s.front < s.tabs.len()
+    let learn = has && s.tabs[s.front].status.learn
+    let (name, _) = SECTIONS[s.section]
+    heading(mut v, skin, "h", name, true)
+    match s.section {
+        0 => {
+            setting(mut v, skin, 0, "Open the last session at start", "Otherwise it starts with a new one", Side.Switch { on: s.prefs.last, msg: .Pref { which: 0 } })
+            setting(mut v, skin, 1, "Learning mode", "Explains each change and each compiler error in this session", Side.Switch { on: learn, msg: .Learn })
+            setting(mut v, skin, 2, "Show the cost of each session", "", Side.Switch { on: s.prefs.cost, msg: .Pref { which: 1 } })
+            heading(mut v, skin, "h2", "Work folder", false)
+            setting(mut v, skin, 10, "Projects", skin.fit(s.setup.folder, 530.0, 12.5), Side.Button { text: "Change", msg: .PickFolder })
+            setting(mut v, skin, 11, "Show in Finder", "", Side.Button { text: "Show", msg: .Reveal { path: s.setup.folder.clone() } })
+            told(mut v, skin, s)
+        },
+        1 => appearance(mut v, skin, s),
+        2 => setting(mut v, skin, 0, "Notify when a session needs you", "When it asks for approval or finishes, and it is not in front", Side.Switch { on: s.prefs.notify, msg: .Pref { which: 2 } }),
+        3 => { providers(mut v, skin, s); key_row(mut v, skin, s); told(mut v, skin, s) },
+        4 => models(mut v, skin, s),
+        5 => {
+            setting(mut v, skin, 0, "Create and change files", "Every change is shown before it is written, and can be undone", .Permit { which: 0, on: permit_level(s, 0) })
+            setting(mut v, skin, 1, "Build, test and run", "Inside the sandbox. An approved program can use the network", .Permit { which: 1, on: permit_level(s, 1) })
+            setting(mut v, skin, 2, "Delete files", "Only what Undo can bring back. Otherwise it asks", .Permit { which: 2, on: permit_level(s, 2) })
+            note(mut v, skin, "when", if has && s.tabs[s.front].queue.len() > 0 { "This session is working. The change takes effect when it finishes." } else { "“This session” is for the one in front. “Always” is for all of them, also after closing the app." })
+            heading(mut v, skin, "h1", "What cannot be changed", false)
+            setting(mut v, skin, 20, "Read files and the Blood documentation", "Only inside the work folder", Side.Plain { text: "Allowed" })
+            setting(mut v, skin, 21, "Add packages, or change package.blood and AGENTS.md", "These files decide the rules of a project", Side.Plain { text: "Always asks" })
+            heading(mut v, skin, "h2", "Sandbox", false)
+            setting(mut v, skin, 10, "Writing", "Only the work folder and Bloodthrall's own folder", Side.Plain { text: "Limited" })
+            setting(mut v, skin, 11, "Keys and .env files", "The agent cannot open them, even with your approval", Side.Plain { text: "Blocked" })
+        },
+        6 => {
+            setting(mut v, skin, 0, "All projects", "AGENTS.md in the work folder", Side.Button { text: "Show", msg: .Reveal { path: "${s.setup.folder}/AGENTS.md" } })
+            setting(mut v, skin, 1, "One project", "AGENTS.md in its folder. /init writes it", Side.Button { text: "Write it", msg: .Command { name: "/init" } })
+            setting(mut v, skin, 2, "Personal preferences", "~/.bloodthrall/memory.md", Side.Button { text: "Show", msg: .Reveal { path: "~/.bloodthrall/memory.md" } })
+        },
+        7 => {
+            for i in 0..s.lists.skills.len() { setting(mut v, skin, if i == 0 { 0 } else { i * 10 + 1 }, s.lists.skills[i].name, s.lists.skills[i].about, Side.Button { text: "Use", msg: .Command { name: "/${s.lists.skills[i].name}" } }) }
+            if s.lists.skills.len() == 0 { note(mut v, skin, "none", "There are no skills yet.") }
+            v.row("where", ui.Box { pad: space(0.0, 12.0, 0.0, 0.0) }) { mut v => press(mut v, skin, "b", "Show the skills folder", "", .Plain, .Reveal { path: "~/.bloodthrall/skills" }) }
+        },
+        8 => for i in 0..SHORTCUTS.len() { let (keys, what) = SHORTCUTS[i]; setting(mut v, skin, if i == 0 { 0 } else { i * 10 + 1 }, what, "", Side.Plain { text: keys.clone() }) },
+        _ => {
+            setting(mut v, skin, 0, "Bloodthrall Desktop", "A coding agent that only writes Blood. MIT License", Side.Plain { text: version_of(s.setup.version) })
+            setting(mut v, skin, 1, "Blood", "", Side.Plain { text: if has { s.tabs[s.front].status.blood.clone() } else { "" } })
+            setting(mut v, skin, 2, "Source code", "github.com/MitsuriKan255/bloodthrall", Side.Button { text: "Open", msg: .Open { url: SITE } })
+            setting(mut v, skin, 3, "Report a problem", "", Side.Button { text: "Open", msg: .Open { url: "$SITE/issues" } })
+        },
+    }
+}
+/// `bloodthrall 0.4.0` is `0.4.0`.
+fn version_of(text: str) -> str { let parts = text.split(" "); parts[parts.len() - 1].clone() }
+
+const SHORTCUTS: [(str, str); 10] = [("⌘N", "New session"), ("⌘K", "Search sessions and commands"), ("⌘W", "Close the session's tab"), ("⌘1 – ⌘9", "Go to a tab"), ("⌘,", "Settings"), ("↩", "Send, or allow what it asks"), ("⇧↩", "New line"), ("⌘↩", "Allow for this session"), ("⌘⌫", "Deny"), ("esc", "Stop, or close what is open")]
+
+fn settings(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    // Each section starts from its top, and a scroll does not centre what it holds.
+    v.scroll("settings${s.section}", ui.Box { h: .Fill }) { mut v => v.col("middle", ui.Box { align: .Center }) { mut v =>
+        v.col("page", ui.Box { max_w: 688.0, pad: space(24.0, 46.0, 24.0, 40.0) }) { mut v => section(mut v, skin, s) }
+    } }
+}
+
+/// The first time, or when something it cannot work without is missing.
+fn first_steps(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    v.scroll("setup", ui.Box { h: .Fill }) { mut v => v.col("middle", ui.Box { align: .Center }) { mut v =>
+        v.col("page", ui.Box { max_w: 688.0, pad: space(24.0, 64.0, 24.0, 40.0) }) { mut v =>
+            v.row("m", ui.Box { justify: .Center, pad: space(0.0, 0.0, 0.0, 12.0) }) { mut v => wordmark(mut v, skin, 5.0) }
+            if !s.setup.blood {
+                heading(mut v, skin, "h0", "The language", false)
+                setting(mut v, skin, 20, "Blood is not installed", "It is needed to check and run what the agent writes. Come back here when it is", Side.Button { text: "Get Blood", msg: .Open { url: "https://blood-lang.org" } })
+            }
+            heading(mut v, skin, "h1", "Where your projects go", false)
+            setting(mut v, skin, 0, if s.setup.folder.len() > 0 { skin.fit(s.setup.folder, 530.0, 13.5) } else { "Work folder" }, "The only folder where the agent writes", Side.Button { text: if s.setup.folder.len() > 0 { "Change" } else { "Choose" }, msg: .PickFolder })
+            heading(mut v, skin, "h2", "Who answers", false)
+            v.col("p", ui.Box {}) { mut v => providers(mut v, skin, s); key_row(mut v, skin, s) }
+            told(mut v, skin, s)
+            let ready = !needs_setup(s.setup) && !s.working
+            v.row("go", ui.Box { justify: .End, gap: 12.0, align: .Center, pad: space(0.0, 18.0, 0.0, 0.0) }) { mut v =>
+                if !ready && !s.working { let d = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text("t", if !s.setup.blood { "Install Blood to continue" } else if s.setup.folder.len() == 0 { "Choose a folder to continue" } else { "Save a key to continue, or use a local model" }, d) }
+                press(mut v, skin, "b", "Start", "", if ready { .Main } else { .Off }, .Begin)
+            }
+        }
+    } }
+}
+
+fn palette(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let veil = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, if skin.dark { 0.6 } else { 0.35 })), overlay: true })
+    v.col("palette", ui.Box { h: .Fill, align: .Center, pad: space(24.0, 110.0, 24.0, 0.0), style: veil }) { mut v =>
+        v.on_click(.Find { open: false })
+        let card = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 12.0 * skin.corner, clip_children: true })
+        v.col("card", ui.Box { max_w: 580.0, style: card }) { mut v =>
+            v.on_click(.Nothing)
+            v.row("q", ui.Box { h: .Fixed { pt: 46.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                symbol(mut v, skin, "i", "magnifyingglass", 13.0, skin.dim)
+                v.row("f", ui.Box { align: .Center }) { mut v =>
+                    let f = v.style(ui.Style { color: .Some(rgb(if s.query.len() > 0 { skin.strong } else { skin.dim })), bg: .Some(rgb(skin.raised)), caret_ink: .Some(rgb(skin.mark)), font: skin.font(14.0) })
+                    v.field("query", "Search sessions and commands", s.query, ui.FieldSpec { h: .Fixed { pt: 30.0 }, font: .Some(skin.font(14.0)), style: f }) { move t => Msg.Query { text: move t } }
+                    v.on_key(.Enter, ui.Mods {}, .RunPicked)
+                    v.on_key(.Down, ui.Mods {}, .Pick { by: 1 })
+                    v.on_key(.Up, ui.Mods {}, .Pick { by: -1 })
+                }
+            }
+            line(mut v, skin, "l", false)
+            v.col("list", ui.Box { pad: ui.Insets.all(6.0), gap: 1.0 }) { mut v =>
+                let all = found(s)
+                for i in 0..all.len() { entry(mut v, skin, "f$i", "", skin.fit(all[i].label, 380.0, 13.0), skin.fit(all[i].hint, 120.0, 11.0), i == s.picked, .Run { at: i }) }
+                if all.len() == 0 { let d = v.style(ui.Style { color: .Some(rgb(skin.dim)), font: skin.font(13.0), pad: ui.Insets.xy(10.0, 8.0) }); v.text("none", "Nothing matches “${s.query}”.", d) }
+            }
+        }
+    }
+}

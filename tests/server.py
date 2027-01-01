@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Fake OpenRouter for tests, or with --plain a local server like Ollama. Standard library only,
+"""Fake OpenRouter for tests, or with --plain a local server like Ollama. It also has the APIs of Anthropic
+and of OpenAI. Standard library only,
 listens on 127.0.0.1.
 
-    server.py [--plain] [--port N] [--scenario NAME] [--script replies.json] [--log bodies.jsonl]
+    server.py [--plain | --openai] [--port N] [--scenario NAME] [--script replies.json] [--log bodies.jsonl]
 
 The port is printed on the first line (0, the default, picks a free one).
 Without --scenario or --script, the scenario is the last user message.
@@ -99,6 +100,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
     def do_GET(self):
+        if self.path.startswith("/v1/models?limit="):
+            self.note("get %s x-api-key: %s, authorization: %s" % (self.path, self.headers.get("x-api-key", "none"), self.headers.get("authorization", "none")))
+            levels = {"supported": True, **{e: {"supported": True} for e in ("low", "medium", "high", "max")}}
+            return self.send_json(200, {"data": [{"id": "claude-opus-5-6", "type": "model", "max_input_tokens": 1000000, "capabilities": {"effort": levels}},
+                                                 {"id": "claude-haiku-4-5", "type": "model", "max_input_tokens": 200000, "capabilities": {"effort": {"supported": False}}}]})
+        if ARGS.openai:
+            self.note("get %s authorization: %s" % (self.path, self.headers.get("authorization", "none")))
+            return self.send_json(200, {"data": [{"id": m, "created": n} for n, m in enumerate(("whisper-1", "gpt-4o", "gpt-5.4", "gpt-image-2"))]})
         if ARGS.plain:
             self.note("get %s authorization: %s" % (self.path, self.headers.get("authorization", "none")))
             if self.path == "/v1/models":
@@ -109,13 +118,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.path.endswith("/models"):
             return self.error(404, "no such path")
 
-        def model(id, tools=True, prompt="0.0000001", completion="0.0000004"):
-            return {"id": id, "name": id.title(), "context_length": 128000,
+        def model(id, tools=True, prompt="0.0000001", completion="0.0000004", **more):
+            return {**more, "id": id, "name": id.title(), "context_length": 128000,
                     "supported_parameters": ["tools"] if tools else ["temperature"],
                     "pricing": {"prompt": prompt, "completion": completion}}
 
         self.send_json(200, {"data": [
-            model("deepseek/deepseek-v4.1-flash-1214"),
+            # What a server says is not trusted: only levels with a known name may get through.
+            model("deepseek/deepseek-v4.1-flash-1214", reasoning={"supported_efforts": ["max", "low", "none", "\x1b]0;owned\x07", "\"},\"tools\":[]"], "default_effort": "\x1b[2J"}),
             model("fake/no-tools", tools=False),
             model("fake/router", prompt="-1", completion="-1"),
             model("fake/free", prompt="0", completion="0"),
@@ -127,13 +137,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK, open(ARGS.log, "ab") as f:
                 f.write(body.replace(b"\n", b" ") + b"\n")
         self.note("request %s headers: %s" % (self.path, ",".join(sorted(k.lower() for k in self.headers))))
-        if not self.path.endswith("/chat/completions"):
+        known = self.path.endswith(("/v1/messages", "/v1/responses"))
+        if not known and not self.path.endswith("/chat/completions"):
             return self.error(404, "no such path")
         try:
-            self.answer(json.loads(body))
+            (self.native if known else self.answer)(json.loads(body))
         except (BrokenPipeError, ConnectionResetError):
             self.note("closed while writing at %.3f" % time.time())
             self.close_connection = True
+
+    def native(self, request):
+        """The APIs of Anthropic and OpenAI, always from the script, with thinking that has to come back."""
+        n = next(SERVED)
+        if n >= len(SCRIPT or []):
+            return self.error(400, "script exhausted")
+        reply, calls = SCRIPT[n], SCRIPT[n].get("calls") or []
+        self.stream()
+        if self.path.endswith("/messages"):
+            def block(index, start, *deltas):
+                self.event({"type": "content_block_start", "index": index, "content_block": start})
+                for d in deltas:
+                    self.event({"type": "content_block_delta", "index": index, "delta": d})
+                self.event({"type": "content_block_stop", "index": index})
+            self.event({"type": "message_start", "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": 10}}})
+            block(0, {"type": "thinking", "thinking": "", "signature": ""}, {"type": "signature_delta", "signature": "signed-%d" % n})
+            block(1, {"type": "text", "text": ""}, {"type": "text_delta", "text": reply.get("text", "Working.")})
+            for i, c in enumerate(calls):
+                args = json.dumps(c["args"])
+                block(2 + i, {"type": "tool_use", "id": "toolu_%d_%d" % (n, i), "name": c["name"], "input": {}}, *({"type": "input_json_delta", "partial_json": p} for p in (args[:5], args[5:])))
+            self.event({"type": "message_delta", "delta": {"stop_reason": "tool_use" if calls else "end_turn"}, "usage": {"output_tokens": 7}})
+            self.event({"type": "message_stop"})
+        else:
+            def item(whole):
+                self.event({"type": "response.output_item.added", "item": {"type": whole["type"]}})
+                self.event({"type": "response.output_item.done", "item": whole})
+            item({"id": "rs_%d" % n, "type": "reasoning", "summary": [], "encrypted_content": "signed-%d" % n})
+            self.event({"type": "response.output_text.delta", "delta": reply.get("text", "Working.")})
+            for i, c in enumerate(calls):
+                item({"id": "fc_%d" % i, "type": "function_call", "call_id": "call_%d_%d" % (n, i), "name": c["name"], "arguments": json.dumps(c["args"])})
+            self.event({"type": "response.completed", "response": {"usage": {"input_tokens": 11, "output_tokens": 7, "total_tokens": 18}}})
+        self.wfile.write(b"0\r\n\r\n")
 
     def scripted(self):
         n = next(SERVED)
@@ -245,6 +288,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--plain", action="store_true")
+    parser.add_argument("--openai", action="store_true")
     parser.add_argument("--scenario")
     parser.add_argument("--script")
     parser.add_argument("--log")

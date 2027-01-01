@@ -49,3 +49,26 @@ test "OpenRouter is OpenRouter however it is written" {
     for given in ["https://OpenRouter.ai/api/v1", "https://openrouter.ai:443/api/v1/"] { assert server_at(given).openrouter }
     assert server_at("http://127.0.0.1:80/v1").base == "http://127.0.0.1/v1"
 }
+
+priv fn known_server(id: str) -> Server { Server.named(id) ?? Server { base: "", name: "unknown" } }
+
+test "known services, by name or address" {
+    for k in providers() {
+        for given in [k.id.clone(), k.name.clone(), std.text.ascii_upper_str(k.name)] { assert known_server(given).id == k.id }
+        let .Some(s) = Server.at("${k.base}/") else { assert false; return }
+        assert s.id == k.id && s.name == k.name && s.dialect == k.dialect
+        // A key can only be asked for a service that is out there, and goes encrypted to a public address.
+        assert s.needs_key() == !s.local && s.needs_key() == (k.keys.starts_with("https://")) && s.takes_key()
+        if s.needs_key() { let c = client_config(s); assert s.base.starts_with("https://") && !c.allow_http && !c.allow_private_ips }
+        for other in providers() { assert other.id == k.id || (other.base != k.base && other.name != k.name) }
+    }
+    assert Server.named("") is .None && Server.named("evil") is .None
+}
+
+test "a look-alike of a known service is only another server" {
+    for bad in ["https://api.anthropic.com.evil.test/v1", "https://api.openai.com/v2", "https://api.openai.com:8443/v1", "https://api-openai.com/v1", "https://evil.test/api.openai.com/v1"] {
+        let s = server_at(bad)
+        assert s.base == bad && s.id == "" && !s.needs_key() && s.dialect == .Chat && s.name != "OpenAI" && s.name != "Anthropic"
+    }
+    assert server_at("https://API.openai.com:443/v1").id == "openai"
+}

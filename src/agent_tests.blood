@@ -1,7 +1,7 @@
 namespace bloodthrall
 
 /// A model and a user that follow a script, and remember what they were told.
-priv struct Script {
+pub struct Script {
     replies: Vec<Reply> = [],
     answers: Vec<Answer> = [],
     bodies: Vec<str> = [],
@@ -15,7 +15,7 @@ priv struct Script {
 }
 
 
-layer Brain.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Brain {
+pub layer Brain.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Brain {
     fn complete(body: str) -> Reply fails { ApiError, Stopped } {
         let next: Option<Reply> = book.with_mutex { mut s =>
             s.bodies.push(body.clone())
@@ -29,7 +29,7 @@ layer Brain.Script(book: view std.sync.Shared<std.sync.Mutex<Script>>): Brain {
         let plain = book.with_mutex { mut s => s.plain.clone() }
         if plain.len() > 0 { return plain }
         [
-            ModelInfo { id: "cheap/one", name: "Cheap One", input: 0.1, output: 0.5, context: 1000 },
+            ModelInfo { id: "cheap/one", name: "Cheap One", input: 0.1, output: 0.5, context: 1000, efforts: ["none", "low", "high"], usual: "high" },
             ModelInfo { id: "dear/two", name: "Dear Two", input: 10.0, output: 50.0, context: 200000 },
         ]
     }
@@ -196,6 +196,24 @@ test "the model is chosen seeing its price first" {
     }
 }
 
+test "the effort is one the model takes, is sent and remembered, and goes with another model" {
+    provide { std.sys.Host } {
+        play(Script { replies: [says("a"), says("b"), says("c"), says("d")], answers: [.Yes, .Yes] },
+            ["/effort", "/model cheap/one", "one", "/effort", "/effort max", "/effort LOW", "two", "/new", "three", "/effort off", "/model dear/two", "four", "/effort low"]) { w, s =>
+            assert shows(s, "${DEFAULT_MODEL} does not let you") && shows(s, "Effort: default (high)\nLevels: default, none, low, high") && shows(s, "no \"max\" effort")
+            assert !s.bodies[0].contains("\"reasoning\"")
+            for i in [1u64, 2] { assert s.bodies[i].contains("\"reasoning\":{\"effort\":\"low\"}") }
+            assert shows(s, "Now using dear/two, with its usual effort") && !s.bodies[3].contains("\"reasoning\"")
+            assert w.status().effort == "" && load_settings(w.desk.settings).choice(w.server).effort == ""
+        }?
+        play(Script { replies: [says("a"), says("b")], plain: [unpriced("qwen3")] }, ["one", "/effort high", "two"], { w, s =>
+            assert s.bodies[1].contains("\"reasoning_effort\":\"high\"") && !s.bodies[1].contains("\"reasoning\":")
+            let saved = load_settings(w.desk.settings)
+            assert saved.choice(w.server).effort == "high" && saved.choice(Server.official()).effort == ""
+        }, "", OLLAMA)?
+    }
+}
+
 test "compact keeps only the summary, and a failure keeps everything" {
     provide { std.sys.Host } {
         play(Script { replies: [says("one"), says("THE SUMMARY"), says("two")] }, ["a", "/compact", "b"]) { w, s =>
@@ -234,6 +252,25 @@ test "resume, new, project, skills, cost and unknown orders" {
     }
 }
 
+test "permissions can be changed one by one" {
+    provide { std.sys.Host } {
+        play(Script { replies: [writes(), says("ok")], answers: [.Always] }, ["/permissions files allow", "/permissions run always", "/permissions run sometimes", "/permissions keys allow"]) { w, s =>
+            assert w.desk.edits_ok && w.desk.runs_ok && !w.desk.deletes_ok
+            assert shows(s, "files: allowed in this session") && shows(s, "run: always allowed") && shows(s, "can restore: asks") && shows(s, "not known")
+        }?
+        // Only what is always allowed stays for the next conversation, until it is taken back.
+        play(Script { replies: [] }, ["/permissions files allow", "/permissions run always", "/new"]) { w, _ => assert !w.desk.edits_ok && w.desk.runs_ok }?
+        play(Script { replies: [] }, ["/permissions run always", "/permissions run ask", "/new"]) { w, _ => assert !w.desk.runs_ok }?
+        play(Script { replies: [] }, ["/permissions delete always", "/permissions reset", "/new"]) { w, _ => assert !w.desk.deletes_ok }?
+    }
+}
+
+test "names of permissions" {
+    assert Grants.named("files,run") == Grants { files: true, run: true }
+    assert Grants.named("delete") == Grants { delete: true }
+    assert Grants.named("") == Grants {} && Grants.named("FILES,all,*") == Grants {}
+}
+
 test "what was allowed does not outlive the conversation" {
     provide { std.sys.Host } {
         play(Script { replies: [writes(), says("ok")], answers: [.Always] }, ["go", "/new"]) { w, _ =>
@@ -244,7 +281,7 @@ test "what was allowed does not outlive the conversation" {
 
 // Other servers
 
-priv fn unpriced(id: str, context: u64 = 0) -> ModelInfo { ModelInfo { id: id.clone(), name: id.clone(), input: 0.0, output: 0.0, context, priced: false } }
+priv fn unpriced(id: str, context: u64 = 0) -> ModelInfo { ModelInfo { id: id.clone(), name: id.clone(), input: 0.0, output: 0.0, context, priced: false, efforts: ["none", "low", "medium", "high"] } }
 
 priv const OLLAMA: str = "http://localhost:11434/v1"
 

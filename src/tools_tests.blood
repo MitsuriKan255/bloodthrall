@@ -157,9 +157,8 @@ test "what is asked every time" {
                 ("write_file", args_of(["path", "demo/package.lock", "content", "x"])),
                 ("write_file", args_of(["path", "demo/workspace.blood", "content", "x"])),
                 ("edit_file", args_of(["path", "demo/package.blood", "old", "demo", "new", "x"])),
-                ("delete_file", args_of(["path", "demo/notes.md"])),
                 ("delete_file", args_of(["path", "demo/picture.png"])),
-                ("delete_file", args_of(["path", "demo/empty"])),
+                ("delete_file", args_of(["path", "demo/package.blood"])),
             ] {
                 let r = run_tool(mut desk, name, args)?
                 assert !r.ok
@@ -174,14 +173,28 @@ test "what is asked every time" {
             assert desk.undo.is_empty()
             assert desk.dirty.is_empty()
 
+            // What `/undo` can restore may be allowed for the session, but not by allowing changes.
+            for path in ["demo/notes.md", "demo/empty"] {
+                assert !(run_tool(mut desk, "delete_file", args_of(["path", path]))?).ok
+                assert take_seen(script).any({ line => line.starts_with("ask ") && line.ends_with("|true") })
+            }
+
             // With a yes: the file can come back.
-            script.with { mut s => s.answers = [.Yes, .Yes, .Always] }
+            script.with { mut s => s.answers = [.Yes, .Always] }
             assert (run_tool(mut desk, "delete_file", args_of(["path", "demo/notes.md"]))?).ok
             assert !std.sys.Fs.exists("${desk.root}/demo/notes.md")?
             assert (run_tool(mut desk, "delete_file", args_of(["path", "demo/empty"]))?).ok
             assert !std.sys.Fs.exists("${desk.root}/demo/empty")?
             assert undo(mut desk) == ["demo/notes.md"]
             assert std.sys.Fs.read_text("${desk.root}/demo/notes.md")? == "hello\n"
+
+            // Once allowed, only what cannot come back is asked.
+            assert desk.deletes_ok
+            let _ = take_seen(script)
+            assert (run_tool(mut desk, "delete_file", args_of(["path", "demo/notes.md"]))?).ok
+            assert questions(take_seen(script)) == 0
+            assert !(run_tool(mut desk, "delete_file", args_of(["path", "demo/picture.png"]))?).ok
+            assert !(run_tool(mut desk, "delete_file", args_of(["path", "demo/package.blood"]))?).ok
 
             // Not even asked.
             let _ = take_seen(script)

@@ -1,6 +1,6 @@
 Package {
     name: "bloodthrall"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "bloodthrall.main"
     src: "src"
     toolchain: "0.0.30"

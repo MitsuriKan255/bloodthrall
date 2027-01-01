@@ -1,10 +1,55 @@
-/// Where the model is: OpenRouter, a server on this computer or its network, or any other service with
-/// an API like OpenAI's.
+/// Where the model is: one of the services known here, a server on this computer or its network, or
+/// any other one with an API like OpenAI's.
 namespace bloodthrall
 
 pub const OPENROUTER_BASE: str = "https://openrouter.ai/api/v1"
 
+/// The API a server speaks. The conversation is kept in the first one, and `wire.blood` translates.
+@derive(Copy, std.Eq)
+pub enum Dialect {
+    /// Chat Completions, of OpenAI, which most of the others copy.
+    Chat,
+    /// Messages.
+    Anthropic,
+    /// Responses. The newest models of OpenAI only use tools there.
+    Responses,
+}
+
+/// A service with a name. The launcher and the window get this list from the program.
+pub struct Known {
+    pub id: str,
+    pub name: str,
+    pub base: str,
+    pub about: str,
+    /// Where its keys are made, or empty if it needs none.
+    pub keys: str,
+    pub dialect: Dialect = .Chat,
+}
+
+/// In the order they are offered.
+pub fn providers() -> Vec<Known> {
+    [
+        Known { id: "openrouter", name: "OpenRouter", base: OPENROUTER_BASE, about: "Hundreds of models with one key, paid by use", keys: "https://openrouter.ai/settings/keys" },
+        Known { id: "anthropic", name: "Anthropic", base: "https://api.anthropic.com/v1", about: "Claude models, paid by use and apart from a Claude subscription", keys: "https://platform.claude.com/settings/keys", dialect: .Anthropic },
+        Known { id: "openai", name: "OpenAI", base: "https://api.openai.com/v1", about: "GPT models, paid by use and apart from a ChatGPT subscription", keys: "https://platform.openai.com/settings/organization/api-keys", dialect: .Responses },
+        Known { id: "gemini", name: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", about: "Gemini models", keys: "https://aistudio.google.com/apikey" },
+        Known { id: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com", about: "DeepSeek models", keys: "https://platform.deepseek.com/api_keys" },
+        Known { id: "xai", name: "xAI", base: "https://api.x.ai/v1", about: "Grok models", keys: "https://console.x.ai/team/default/api-keys" },
+        Known { id: "mistral", name: "Mistral", base: "https://api.mistral.ai/v1", about: "Mistral models", keys: "https://console.mistral.ai/api-keys" },
+        Known { id: "groq", name: "Groq", base: "https://api.groq.com/openai/v1", about: "Open models, answered fast", keys: "https://console.groq.com/keys" },
+        Known { id: "moonshot", name: "Moonshot AI", base: "https://api.moonshot.ai/v1", about: "Kimi models", keys: "https://platform.kimi.ai/console/api-keys" },
+        Known { id: "zai", name: "Z.ai", base: "https://api.z.ai/api/paas/v4", about: "GLM models", keys: "https://z.ai/manage-apikey/apikey-list" },
+        Known { id: "cerebras", name: "Cerebras", base: "https://api.cerebras.ai/v1", about: "Open models, answered fast", keys: "https://cloud.cerebras.ai" },
+        Known { id: "together", name: "Together AI", base: "https://api.together.ai/v1", about: "Many open models", keys: "https://api.together.ai/settings/projects/~current/api-keys" },
+        Known { id: "fireworks", name: "Fireworks AI", base: "https://api.fireworks.ai/inference/v1", about: "Many open models", keys: "https://app.fireworks.ai/settings/users/api-keys" },
+        Known { id: "ollama", name: "Ollama", base: "http://127.0.0.1:11434/v1", about: "Models on this computer, without a key or cost", keys: "" },
+        Known { id: "lmstudio", name: "LM Studio", base: "http://127.0.0.1:1234/v1", about: "Models on this computer, without a key or cost", keys: "" },
+    ]
+}
+
 pub struct Server {
+    /// Which of `providers` it is, or empty. Only its exact address counts.
+    pub id: str = "",
     /// Address without a final slash, like `http://127.0.0.1:11434/v1`.
     pub base: str,
     /// How it is called on the screen.
@@ -14,9 +59,24 @@ pub struct Server {
     pub local: bool = false,
     /// On this computer.
     pub here: bool = false,
+    pub dialect: Dialect = .Chat,
+    pub keys: str = "",
 }
 
-pub fn Server.official() -> Server { Server { base: OPENROUTER_BASE, name: "OpenRouter", openrouter: true } }
+pub fn Server.official() -> Server { Server.named("openrouter") ?? Server { base: OPENROUTER_BASE, name: "OpenRouter" } }
+
+/// A known service by its name, however it is written: `xai`, `LM Studio`, `z.ai`.
+pub fn Server.named(name: str) -> Option<Server> {
+    let wanted = letters(name)
+    for k in providers() { if k.id == wanted || letters(k.name) == wanted { return Server.at(k.base) } }
+    .None
+}
+
+priv fn letters(name: str) -> str {
+    let out = std.text.ascii_lower_str(name.trim())
+    for mark in [" ", "-", "."] { out = out.replace(mark, "") }
+    out
+}
 
 /// Checks an address. Outside the local network it has to be encrypted.
 pub fn Server.at(address: str) -> Option<Server> {
@@ -50,10 +110,13 @@ pub fn Server.at(address: str) -> Option<Server> {
     let local = is_local(host)
     if !secure && !local { return .None }
     let place = if port.len() > 0 { "${host}:${port}" } else { host.clone() }
+    let base = "${scheme}${place}${path}"
     // However it is written, its rules are the same.
-    if "${scheme}${place}${path}" == OPENROUTER_BASE { return .Some(Server.official()) }
+    for k in providers() {
+        if k.base == base { return .Some(Server { id: k.id.clone(), base, name: k.name.clone(), openrouter: k.id == "openrouter", local, here, dialect: k.dialect, keys: k.keys.clone() }) }
+    }
     let name = if local && port == "11434" { "Ollama" } else if local && port == "1234" { "LM Studio" } else { place.clone() }
-    .Some(Server { base: "${scheme}${place}${path}", name, local, here })
+    .Some(Server { base, name, local, here })
 }
 
 /// An IPv4 address of this computer or of a private network.
@@ -73,10 +136,13 @@ priv fn is_local(host: str) -> bool {
 /// A key never travels unencrypted, except inside this computer.
 pub fn Server.takes_key(s: Server) -> bool { s.here || s.base.starts_with("https://") }
 
+/// A known service that does nothing without a key.
+pub fn Server.needs_key(s: Server) -> bool { s.keys.len() > 0 }
+
 /// Context used when nothing says how much the model takes.
 pub fn Server.usual_context(s: Server) -> u64 { if s.openrouter { 1_000_000 } else if s.local { 32_000 } else { 128_000 } }
 
-/// Plain HTTP only for addresses that start with it, and OpenRouter must be a public address.
+/// Plain HTTP only for addresses that start with it, and known services must be at a public address.
 pub fn client_config(s: Server) -> http.ClientReactorConfig {
-    http.ClientReactorConfig { allow_http: s.base.starts_with("http://"), allow_private_ips: !s.openrouter || s.here }
+    http.ClientReactorConfig { allow_http: s.base.starts_with("http://"), allow_private_ips: !s.needs_key() || s.here }
 }

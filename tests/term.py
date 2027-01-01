@@ -1,5 +1,5 @@
 """A terminal for tests: runs Bloodthrall inside its sandbox, types, and reads the screen."""
-import fcntl, os, pty, re, select, signal, struct, termios, time, unicodedata
+import fcntl, json, os, pty, re, select, signal, struct, subprocess, termios, time, unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAM = os.path.dirname(HERE)
@@ -29,7 +29,8 @@ class Term:
             os.close(pipe[0])
         self.size(cols, rows, False)
 
-    def command(self, work, settings, api, args, sandbox, plain):
+    @staticmethod
+    def command(work, settings, api, args, sandbox=True, plain=False):
         env = {"HOME": HOME, "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "TERM": "xterm-256color",
                "COLORTERM": "truecolor", "LANG": "en_US.UTF-8", "TMPDIR": settings + "/tmp",
                "XDG_CACHE_HOME": settings + "/cache", "BLOODTHRALL_WORK": work, "BLOODTHRALL_HOME": settings}
@@ -37,6 +38,8 @@ class Term:
             env["BLOODTHRALL_API"] = api
             if not plain:
                 env["BLOODTHRALL_FAKE_OPENROUTER"] = "1"
+            elif plain is not True:
+                env["BLOODTHRALL_FAKE_PROVIDER"] = plain
         cmd = [PROGRAM + "/bloodthrall", *args]
         real = os.path.realpath(work)
         if sandbox and LINUX:
@@ -203,3 +206,70 @@ class Term:
             except (ProcessLookupError, ChildProcessError):
                 pass
             self.code = -9
+
+
+class Pipe:
+    """The same program as `Term`, with `--app` and pipes instead of a terminal: reads JSON lines."""
+    def __init__(self, work, settings, api=None, args=(), plain=False, cmd=None, env=None):
+        if cmd is None:
+            cmd, env = Term.command(work, settings, api, ("--app", *args), plain=plain)
+        self.p = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.pid, self.raw, self.rest, self.messages, self.at, self.ended = self.p.pid, b"", b"", [], 0, False
+
+    def write(self, data):
+        self.p.stdin.write(data)
+        self.p.stdin.flush()
+
+    def send(self, do, **fields):
+        self.write((json.dumps({"do": do, **fields}) + "\n").encode())
+
+    def pump(self, seconds=0.05):
+        """Reads what arrives. Every line has to be one message."""
+        end = time.time() + seconds
+        while not self.ended:
+            if not select.select([self.p.stdout], [], [], max(0, end - time.time()))[0]:
+                return True
+            data = os.read(self.p.stdout.fileno(), 1 << 16)
+            self.ended = not data
+            self.raw += data
+            *lines, self.rest = (self.rest + data).split(b"\n")
+            self.messages += [json.loads(line) for line in lines]
+        return False
+
+    def wait(self, what, seconds=30, **fields):
+        """The next message of this kind, with these values. The ones before it are left behind."""
+        end = time.time() + seconds
+        while True:
+            while self.at < len(self.messages):
+                m = self.messages[self.at]
+                self.at += 1
+                if m["is"] == what and all(m.get(k) == v for k, v in fields.items()):
+                    return m
+            if time.time() > end or self.ended:
+                raise AssertionError("no %r %r\n%s" % (what, fields, self.text()))
+            self.pump(0.03)
+
+    def text(self):
+        return "\n".join(json.dumps(m, ensure_ascii=False)[:300] for m in self.messages[-20:])
+
+    def finish(self, seconds=5):
+        """Waits for the program to end and returns its exit code."""
+        end = time.time() + seconds
+        while self.p.poll() is None and time.time() < end:
+            self.pump(0.05)
+            time.sleep(0.01)
+        if self.p.poll() is None:
+            self.kill()
+            raise AssertionError("did not exit\n" + self.text())
+        self.pump(0.2)
+        return self.p.returncode
+
+    def close(self, seconds=2.5):
+        """Closes its input, as a window that goes away, and returns the exit code."""
+        self.p.stdin.close()
+        return self.finish(seconds)
+
+    def kill(self):
+        if self.p.poll() is None:
+            self.p.kill()
+        self.p.wait()

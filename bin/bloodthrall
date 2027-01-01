@@ -15,6 +15,15 @@ site=https://github.com/MitsuriKan255/bloodthrall
 system=$(uname -s)
 # The key typed in this session, when the system has nowhere to keep it.
 typed=
+# The desktop window runs this without a terminal. Its pipes are kept aside until the program
+# starts, so that nothing here reads its orders or writes among its messages, and whatever stops
+# the start ends with code 3.
+app=
+if [[ ${1-} == --app ]]; then
+  app=1
+  exec 4<&0 5>&1 </dev/null >&2
+  trap 'exit 3' EXIT
+fi
 
 red=$'\e[1;38;2;255;45;60m' dim=$'\e[38;2;170;105;110m' off=$'\e[0m'
 [[ -z ${NO_COLOR-} && -t 1 ]] || red= dim= off=
@@ -76,18 +85,20 @@ ask_folder() {
   done
 }
 
-# Sets `api`, `name` and `wants` (a key: required, optional, no or never) for an address. The
-# program checks it, so the rules are in one place.
+# Sets what there is to know about a provider, from its name or its address: `api`, `name`, `wants`
+# (a key: required, optional, no or never), `version` (only for Anthropic, which has its own way to
+# send the key) and `page`, where its keys are made. The program says it, so the rules are in one place.
 use_server() {
   local said
   if ! said=$("$program/bloodthrall" --server "$1" 2>/dev/null) || [[ -z $said ]]; then
-    warn "   This address cannot be used. It must start with https://, or with http:// for a server"
-    warn "   on this computer or on a private IPv4 address, for example http://127.0.0.1:8000/v1."
+    warn "   This provider cannot be used. Type one of the names, or an address that starts with https://,"
+    warn "   or with http:// for a server on this computer or on a private IPv4 address, for example"
+    warn "   http://127.0.0.1:8000/v1."
     return 1
   fi
-  { read -r api; read -r name; read -r wants; } <<< "$said"
+  { read -r api; read -r name; read -r wants; read -r version; read -r page; } <<< "$said"
   account=$api
-  [[ $wants != required ]] || account=openrouter
+  [[ $api != "$openrouter" ]] || account=openrouter
 }
 
 save_provider() {
@@ -95,35 +106,31 @@ save_provider() {
 }
 
 ask_provider() {
-  local answer address
+  local answer id called about rest ids=()
   say "${red}$1Model provider${off}"
-  say "   1  OpenRouter   hundreds of models, paid by use ${dim}(recommended)${off}"
-  say "   2  Ollama       models on this computer, without a key or cost"
-  say "   3  LM Studio    models on this computer, without a key or cost"
-  say "   4  Other        any service with an OpenAI-compatible API"
+  while IFS='|' read -r id called about rest; do
+    ids+=("$id")
+    [[ $id != openrouter ]] || about="$about ${dim}(recommended)${off}"
+    printf '   %2d  %-14s %s\n' ${#ids[@]} "$called" "$about"
+  done < <("$program/bloodthrall" --providers)
+  printf '   %2d  %-14s %s\n' $((${#ids[@]} + 1)) Other "Any service with an OpenAI-compatible API"
   while true; do
     read -r -p "   Provider [1]: " answer || exit 1
-    case ${answer:-1} in
-      1) address=openrouter ;;
-      2) address=ollama ;;
-      3) address=lmstudio ;;
-      4) read -r -p "   Address, ending in /v1 in most services: " address || exit 1 ;;
-      *) say "   Type a number from 1 to 4."; continue ;;
-    esac
-    choose_provider "$address" && break
+    answer=${answer:-1}
+    if [[ $answer == *[^0-9]* ]]; then :
+    elif (( ${#answer} < 3 && 10#$answer >= 1 && 10#$answer <= ${#ids[@]} )); then answer=${ids[10#$answer - 1]}
+    elif (( ${#answer} < 3 && 10#$answer == ${#ids[@]} + 1 )); then
+      read -r -p "   Address, ending in /v1 in most services: " answer || exit 1
+    else
+      say "   Type a number from 1 to $((${#ids[@]} + 1)), or a name."
+      continue
+    fi
+    choose_provider "$answer" && break
   done
 }
 
-# One of the known names or an address.
-choose_provider() {
-  local address=$1
-  case $(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') in
-    openrouter) address=$openrouter ;;
-    ollama) address=http://127.0.0.1:11434/v1 ;;
-    lmstudio|lm-studio) address=http://127.0.0.1:1234/v1 ;;
-  esac
-  use_server "$address" && save_provider
-}
+# A name or an address.
+choose_provider() { use_server "$1" && save_provider; }
 
 takes_key() { [[ $wants == required || $wants == optional ]]; }
 
@@ -154,12 +161,36 @@ else
   keep_key() { printf '%s' "$1" | /usr/bin/secret-tool store --label="Bloodthrall ($name)" service $service account "$account" 2>/dev/null; }
 fi
 
+# Validates and saves a key. Status 1 if it has to be typed again.
+save_key() {
+  local key=$1 code check=$api/models header="Authorization: Bearer $1"
+  # The list of OpenRouter is public, so it says nothing about a key.
+  [[ $api != "$openrouter" ]] || check=$api/key
+  [[ -z $version ]] || header="x-api-key: $1"
+  [[ $key != *[^A-Za-z0-9._~+/=-]* && $key != -* ]] || { say "   Invalid key format: unexpected characters."; return 1; }
+  printf '   Validating… '
+  code=$(printf '%s\n' "header = \"$header\"" ${version:+"header = \"anthropic-version: $version\""} | /usr/bin/curl -q -s -m 15 -o /dev/null -w '%{http_code}' -K - "$check")
+  # Google and xAI answer 400 to a wrong key. A 403 may be a key with few permissions, or a network
+  # that the service does not accept.
+  case $wants-$code in
+    *-200) say "valid." ;;
+    *-401|required-400|optional-403) say "$name rejected the key. Try again."; return 1 ;;
+    *-000|*-) say "$name could not be reached, so the key was not validated." ;;
+    *) say "$name did not confirm it (HTTP $code), so the key was not validated." ;;
+  esac
+  if ! can_keep; then typed=$key
+  elif ! keep_key "$key"; then
+    [[ $system != Darwin ]] || die "the key could not be saved in $vault."
+    say "   It could not be saved in $vault, so it is only used this time."
+    typed=$key
+  fi
+}
+
 ask_key() {
-  local key code check=$api/models
+  local key
   say "${red}$1$name key${off}"
   if [[ $wants == required ]]; then
-    check=$api/key
-    say "   Create a key at ${red}https://openrouter.ai/settings/keys${off}. Setting a spending limit is recommended."
+    say "   Create a key at ${red}$page${off}. Setting a spending limit is recommended."
   else
     say "   It is only sent to $api. Press Enter if the server does not need one."
   fi
@@ -177,26 +208,34 @@ ask_key() {
       [[ $wants == required ]] && continue
       return
     fi
-    [[ $key != *[^A-Za-z0-9._~+/=-]* && $key != -* ]] || { say "   Invalid key format: unexpected characters."; continue; }
-    printf '   Validating… '
-    code=$(printf '%s\n' "header = \"Authorization: Bearer $key\"" | /usr/bin/curl -q -s -m 15 -o /dev/null -w '%{http_code}' -K - "$check")
-    case $code in
-      200) say "valid." ;;
-      401|403) say "$name rejected the key. Try again."; continue ;;
-      000|"") say "$name could not be reached, so the key was not validated." ;;
-      *) say "$name did not confirm it (HTTP $code), so the key was not validated." ;;
-    esac
-    if ! can_keep; then typed=$key
-    elif ! keep_key "$key"; then
-      [[ $system != Darwin ]] || die "the key could not be saved in $vault."
-      say "   It could not be saved in $vault, so it is only used this time."
-      typed=$key
-    fi
-    return
+    save_key "$key" && return
   done
 }
 
+# For the desktop window: what is set up, without the key. It works with anything missing or broken.
+show_status() {
+  local folder= address= called= key=missing saved= version= page=
+  [[ ! -r $choice ]] || folder=$(<"$choice")
+  [[ ! -r $provider ]] || saved=$(<"$provider")
+  if use_server "${saved:-$openrouter}" 2>/dev/null; then
+    address=$api called=$name
+    if [[ $wants == never ]]; then key=unneeded
+    elif has_key; then key=saved
+    elif [[ $wants == optional ]]; then key=optional
+    elif [[ $wants == no ]]; then key=unneeded
+    fi
+  fi
+  say "folder $folder"
+  say "address $address"
+  say "provider $called"
+  say "key $key"
+  say "keys $page"
+  say "version $("$program/bloodthrall" --version)"
+  "$program/bloodthrall" --providers | sed 's/^/known /'
+}
+
 [[ -x $program/bloodthrall ]] || die "the program is not installed correctly. Install it again: $site#installation"
+if [[ ${1-} == status ]]; then show_status; exit 0; fi
 # Until another one is chosen, it is OpenRouter.
 if [[ -r $provider ]]; then
   if ! use_server "$(<"$provider")" 2>/dev/null; then
@@ -211,9 +250,19 @@ fi
 
 case ${1-} in
   key)
-    [[ -t 0 ]] || die "this command requires an interactive terminal."
+    [[ ${2-} == --stdin || -t 0 ]] || die "this command requires an interactive terminal."
     [[ $wants != never ]] || die "$name has no encryption (http), so a key cannot be sent to it."
     can_keep || die "there is no keyring here to store a key. Run bloodthrall, and it requests the key each time."
+    if [[ ${2-} == --stdin ]]; then
+      # From a pipe, never from an argument. Not a variable that could come exported.
+      unset key
+      IFS= read -r key || [[ -n $key ]] || die "no key was received."
+      key=${key//[[:space:]]/}
+      [[ -n $key ]] || die "no key was received."
+      save_key "$key" || exit 1
+      [[ -z $typed ]] || exit 1
+      exit 0
+    fi
     ask_key ""
     say "   Done. Run: bloodthrall"
     exit ;;
@@ -235,7 +284,7 @@ case ${1-} in
   --version|--help|-h) exec "$program/bloodthrall" "$1" ;;
 esac
 
-[[ -t 0 && -t 1 ]] || die "an interactive terminal is required; input and output cannot be redirected."
+[[ -n $app || -t 0 && -t 1 ]] || die "an interactive terminal is required; input and output cannot be redirected."
 
 if [[ $system != Darwin ]]; then
   [[ -x /usr/bin/bwrap ]] || die "bubblewrap is missing, and Bloodthrall does not run without its sandbox. Install the bubblewrap package."
@@ -244,8 +293,11 @@ if [[ $system != Darwin ]]; then
     || die "this system does not let bubblewrap create a sandbox, and Bloodthrall does not run without it. See $site#sandbox-on-linux"
 fi
 
-# The first time, it asks for what is missing.
-if [[ ! -r $choice ]] || { [[ $wants == required ]] && can_keep && ! has_key; }; then
+# The first time, it asks for what is missing. The desktop window is only told.
+if [[ -n $app ]]; then
+  [[ -r $choice ]] || die "no work folder has been chosen. Choose one with: bloodthrall folder <path>"
+  [[ $wants != required ]] || has_key || die "there is no $name key. Save it with: bloodthrall key"
+elif [[ ! -r $choice ]] || { [[ $wants == required ]] && can_keep && ! has_key; }; then
   say $'\n'"${red}BLOODTHRALL${off} ${dim}· the coding agent for the Blood language${off}"$'\n'
   if [[ ! -r $choice ]]; then ask_folder; say; fi
   if [[ ! -r $provider ]] && ! has_key; then ask_provider "2. "; say; fi
@@ -310,4 +362,6 @@ else
   box=("$program/share/sandbox-linux" "$work" "$settings" "$program")
 fi
 cd -- "$work" || exit 1
+# The program gets back the pipes of the window.
+[[ -z $app ]] || exec <&4 >&5 4<&- 5>&-
 exec /usr/bin/env -i "${clean[@]}" "${box[@]}" "$program/bloodthrall" "$@" 3< <(printf '%s' "$key")

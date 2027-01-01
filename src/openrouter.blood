@@ -1,5 +1,5 @@
-/// The real model behind the agent, over HTTP with streamed replies. It speaks the API of OpenAI,
-/// and OpenRouter's additions when the server is OpenRouter.
+/// The real model behind the agent, over HTTP with streamed replies. It speaks Chat Completions, with
+/// OpenRouter's additions when the server is OpenRouter. `wire.blood` has the other two APIs.
 ///
 /// Main nests the `provide`s, because `std.sys.Host` cannot share one with its parts:
 ///
@@ -15,7 +15,7 @@ namespace bloodthrall
 /// Of the stream, where the JSON around each piece of text takes far more than the text.
 priv const MAX_REPLY_BYTES: u64 = 67_108_864u64
 priv const MAX_ERROR_BYTES: u64 = 65_536u64
-priv const MAX_CALLS: u64 = 64u64
+pub const MAX_CALLS: u64 = 64u64
 priv const ATTEMPTS: u64 = 4u64
 pub const TOO_LONG: str = "The conversation is too long for this model. Use /compact or /new."
 
@@ -79,8 +79,8 @@ priv fn retry_or_fail(f: Failure, attempt: u64, key: str) needs { Front, std.tas
 
 priv fn ask_model(key: str, s: Server, body: str) -> Reply
     needs { http.Client, Front, std.tasks.Tasks } fails { ApiError, Stopped } {
-    let .Some(payload) = stream_body(body, s.openrouter) else { fail ApiError { text: "Internal error: the request is not a JSON object." } }
-        loop (attempt: u64 = 1u64) {
+    let .Some(payload) = payload_for(s, body) else { fail ApiError { text: "Internal error: the request is not a JSON object." } }
+    loop (attempt: u64 = 1u64) {
         stop_check()?
         let done: Option<Reply> = try {
             Option.Some(stream_once(key, s, payload)?)
@@ -96,18 +96,32 @@ priv fn ask_model(key: str, s: Server, body: str) -> Reply
     }
 }
 
-priv fn stream_body(body: str, openrouter: bool) -> Option<str> {
+/// The request in the API of this server.
+priv fn payload_for(s: Server, body: str) -> Option<str> {
+    match s.dialect {
+        .Chat => stream_body(body, s),
+        .Anthropic => try { to_anthropic(body)? },
+        .Responses => try { to_responses(body)? },
+    }
+}
+
+priv fn stream_body(body: str, s: Server) -> Option<str> {
     let trimmed = body.trim()
     if !trimmed.starts_with("{") || !trimmed.ends_with("}") || trimmed.len() < 3u64 { return .None }
     let open = trimmed[0..trimmed.len() - 1u64]
-    let more = if openrouter { "\"usage\":{\"include\":true},\"provider\":{\"data_collection\":\"deny\"}" } else { "\"stream_options\":{\"include_usage\":true}" }
-    .Some("${open},\"stream\":true,${more}}")
+    let more = if s.openrouter { ",\"usage\":{\"include\":true},\"provider\":{\"data_collection\":\"deny\"}" }
+        // These two always say it, and refuse what they do not know.
+        else if s.id == "mistral" || s.id == "fireworks" { "" }
+        else { ",\"stream_options\":{\"include_usage\":true}" }
+    .Some("${open},\"stream\":true${more}}")
 }
 
 /// The request with the key, if there is one and this server may get it.
 priv fn signed(move req: http.ClientRequest, s: Server, key: str) -> http.ClientRequest fails { Failure } {
     if key == "" || !s.takes_key() { return req }
-    try { req.with_bearer(key)? } catch {
+    try {
+        if s.dialect == .Anthropic { req.with_header("x-api-key", key)?.with_header("anthropic-version", ANTHROPIC_VERSION)?.with_header("anthropic-beta", ANTHROPIC_BETA)? } else { req.with_bearer(key)? }
+    } catch {
         e => fail Failure { text: "The API key has characters that are not allowed. Run `bloodthrall key`." },
     }
 }
@@ -116,7 +130,8 @@ priv fn stream_once(key: str, s: Server, payload: str) -> Reply
     needs { http.Client, Front } fails { Failure, Stopped } {
     // A model on this computer may have to load first, and reads a long request slowly.
     let quiet: u64 = if s.local { 900_000 } else { 120_000 }
-    let plain = http.ClientRequest.post("${s.base}/chat/completions")
+    let path = match s.dialect { .Chat => "chat/completions", .Anthropic => "messages", .Responses => "responses" }
+    let plain = http.ClientRequest.post("${s.base}/${path}")
         .with_json_body(payload)
         .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: quiet, idle_ms: quiet, total_ms: 3_600_000 })
         .with_max_response_bytes(MAX_REPLY_BYTES)
@@ -191,11 +206,13 @@ priv fn stream_once(key: str, s: Server, payload: str) -> Reply
 /// `feed`, with what to do when it fails.
 pub fn Reply.take(mut r: Reply, data: str, s: Server) -> str fails { Failure } {
     let waiting = r.text == "" && r.calls.len() == 0u64
-    try { r.feed(data)? } catch {
+    try {
+        match s.dialect { .Chat => r.feed(data)?, .Anthropic => r.feed_anthropic(data)?, .Responses => r.feed_responses(data)? }
+    } catch {
         std.json.Bad { .. } => fail unreadable(s),
         ApiError { text } => {
             let status = error_code(data)
-            fail Failure { text, status, retry: waiting && is_passing(status, s) }
+            fail Failure { text: if is_too_long(text) { TOO_LONG } else { text }, status, retry: waiting && is_passing(status, s) }
         },
     }
 }
@@ -204,12 +221,34 @@ pub fn Reply.take(mut r: Reply, data: str, s: Server) -> str fails { Failure } {
 priv fn error_code(data: str) -> u16 {
     let found: Option<u64> = try {
         let root = std.json.Cursor.new(data)
-        if root.opt_field("error")? is .Some(error) { return std.num.min<u64>(count(error, "code") ?? 0u64, 999u64).to_u16() }
+        if root.opt_field("response")? is .Some(whole) { return code_of(whole.field("error")?) }
+        if root.opt_field("error")? is .Some(error) { return code_of(error) }
+        if root.opt_field("choices")? is .None { return code_of(root) }
         let choices = root.field("choices")?
         let .Some(choice) = choices.next_elem()? else { return 0u16 }
-        count(choice.field("error")?, "code") ?? 0u64
+        code_of(choice.field("error")?).to_u64()
     }
-    std.num.min<u64>(found ?? 0u64, 999u64).to_u16()
+    (found ?? 0u64).to_u16()
+}
+
+/// A number, or a name that is in `code` or in `type`.
+priv fn code_of(error: std.json.Cursor) -> u16 {
+    let n = std.num.min<u64>(count(error, "code") ?? 0u64, 999u64).to_u16()
+    if n > 0u16 { return n }
+    for field in ["code", "type"] {
+        let name: Option<str> = try error.str_or(field, "")
+        let status = status_named(name ?? "")
+        if status > 0u16 { return status }
+    }
+    0u16
+}
+
+/// Each server says in its own way that the conversation does not fit.
+priv fn is_too_long(said: str) -> bool {
+    for words in ["context length", "context_length", "context window", "context limit", "too long", "maximum prompt length", "exceeds the maximum number of tokens"] {
+        if said.contains(words) { return true }
+    }
+    false
 }
 
 /// Whether the same request may work in a moment. What fails in a server on this computer stays failing.
@@ -280,8 +319,10 @@ priv fn shorten(s: str, limit: u64) -> str {
 priv fn provider_message(body: str) -> str {
     try {
         let src = std.bytes.of_str(body)
-        let error = std.json.Cursor.new(src[..]).field("error")?
-        error_text(error)?
+        let root = std.json.Cursor.new(src[..])
+        // Google puts it in a list.
+        if root.kind()? is .Array { root = root.index(0u64)? }
+        error_text(root.field("error")?)?
     } catch {
         std.json.Bad { at, field, expected, found } => body.clone(),
     }
@@ -305,12 +346,20 @@ priv fn status_failure(status: u16, body: str, s: Server, key: str, after: u64) 
     let full = terminal.sanitize(scrub(provider_message(body), key))
     let said = full.trim()
     let detail = if said == "" { "" } else { " (${shorten(said, 300u64)})" }
-    let long = said.contains("context length") || said.contains("context_length") || said.contains("context window") || said.contains("too long")
-    let text = if status == 413u16 || (status == 400u16 && long) {
+    let strained = said.contains("effort") || said.contains("does not support thinking")
+    // Without credit, some servers say there were too many requests. Waiting does not help.
+    let broke = (status == 429u16 && said.contains("quota") && !said.contains("retry in")) || said.contains("credit balance is too low")
+    let text = if status == 413u16 || (status == 400u16 && is_too_long(said)) {
         TOO_LONG
     } else if status == 400u16 && said.contains("does not support tools") {
         "This model cannot use tools, which Bloodthrall needs to work. Pick another with /model."
-    } else if status == 400u16 {
+    } else if broke {
+        "${s.name} asks for payment${detail}. Check your account."
+    } else if status == 400u16 && strained {
+        "This model does not accept that effort${detail}. Type /effort default, or pick another model with /model."
+    } else if s.needs_key() && status == 400u16 && std.text.ascii_lower_str(said).contains("api key") {
+        "${s.name} refused the API key. Run `bloodthrall key` to set a new one."
+    } else if status == 400u16 || status == 422u16 {
         "${s.name} rejected the request${detail}. Try /new or another model with /model."
     } else if status == 401u16 {
         "${s.name} refused the API key. Run `bloodthrall key` to set a new one."
@@ -329,10 +378,11 @@ priv fn status_failure(status: u16, body: str, s: Server, key: str, after: u64) 
     } else {
         "${s.name} answered HTTP ${status}${detail}."
     }
-    Failure { text, status, after, retry: is_passing(status, s) }
+    Failure { text, status, after, retry: is_passing(status, s) && !broke }
 }
 
 /// Applies one `data:` payload of the stream and returns the new visible text.
+/// Of Chat Completions.
 pub fn Reply.feed(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError } {
     let out = ""
     if data == "[DONE]" { return out }
@@ -348,7 +398,7 @@ pub fn Reply.feed(mut r: Reply, data: str) -> str fails { std.json.Bad, ApiError
     let choices = found
     let .Some(choice) = choices.next_elem()? else { return out }
     if choice.opt_field("error")? is .Some(error) { fail model_error(error)? }
-    if choice.opt_str("finish_reason")? is .Some(reason) { r.finish = reason.clone() }
+    if choice.opt_str("finish_reason")? is .Some(reason) { r.finish = if reason == "model_length" { "length" } else { reason.clone() } }
     let piece = choice.opt_field("delta")?
     // A server that does not stream sends the whole message.
     if piece is .None { piece = choice.opt_field("message")? }
@@ -392,7 +442,7 @@ priv fn number(c: std.json.Cursor, key: str) -> Option<f64> {
     } catch { std.json.Bad { .. } => .None }
 }
 
-priv fn count(c: std.json.Cursor, key: str) -> Option<u64> {
+pub fn count(c: std.json.Cursor, key: str) -> Option<u64> {
     let .Some(n) = number(c, key) else { return .None }
     if n >= 0.0 && n < 1_000_000_000_000.0 { .Some(n.to_u64()) } else { .None }
 }
@@ -409,7 +459,7 @@ priv fn visible_text(content: std.json.Cursor) -> str fails { std.json.Bad } {
     out
 }
 
-priv fn model_error(error: std.json.Cursor) -> ApiError fails { std.json.Bad } {
+pub fn model_error(error: std.json.Cursor) -> ApiError fails { std.json.Bad } {
     let said = error_text(error)?
     let message = terminal.sanitize(if said == "" { "unknown error" } else { said })
     ApiError { text: "The model stopped with an error: ${shorten(message, 300u64)}. Try again or use /model." }
@@ -463,11 +513,16 @@ pub fn Reply.seal(mut r: Reply) {
     let calls: Vec<Call> = []
     for c in r.calls {
         if c.name != "" && (!cut || is_object(c.args)) {
+            // One without arguments may come without even the braces.
             let id = if c.id == "" { "call_${std.sync.next_unique_id()}" } else { c.id.clone() }
-            calls.push(Call { id, name: c.name.clone(), args: c.args.clone(), extra: c.extra.clone() })
+            calls.push(Call { id, name: c.name.clone(), args: if !cut && c.args.trim_view().len == 0 { "{}" } else { c.args.clone() }, extra: c.extra.clone() })
         }
     }
+    let whole = (r.finish == "stop" || r.finish == "tool_calls") && calls.len() == r.calls.len()
     r.calls = calls
+    if r.parts.len() > 0u64 { r.native = r.parts_again() }
+    // Half a reply goes back as plain text.
+    if !whole { r.native = "" }
     r.details = signed_details(r.details) ?? ""
 }
 
@@ -558,9 +613,16 @@ pub fn Reply.to_message(r: Reply) -> str {
         }
         out.push("]")
     }
+    // The last one, for `weight`.
+    if r.native != "" { out.push("${NATIVE}[${r.native}]") }
     out.push("}")
     out
 }
+
+priv const NATIVE: str = ",\"native\":"
+
+/// The length of a message, without what it repeats. Inside a text, the quotes would have a bar.
+pub fn weight(message: str) -> u64 { message.find(NATIVE) ?? message.len() }
 
 /// A message without what only the model that wrote it can take back.
 pub fn without_thinking(message: str) -> str {
@@ -577,11 +639,12 @@ priv fn push_plain(mut out: str, value: std.json.Value) {
             out.push("{")
             let first = true
             for i in 0..keys.len() {
-                if keys[i].starts_with("reasoning") || keys[i] == "extra_content" { continue }
+                if keys[i].starts_with("reasoning") || keys[i] == "extra_content" || keys[i] == "native" { continue }
                 if !first { out.push(",") }
                 first = false
                 out.push("${std.json.encode(keys[i])}:")
-                push_plain(mut out, values[i])
+                // Every server takes an id like this one, and some no other.
+                if (keys[i] == "id" || keys[i] == "tool_call_id") && values[i] is .Str { value: id } { out.push(std.json.encode(short_id(id))) } else { push_plain(mut out, values[i]) }
             }
             out.push("}")
         },
@@ -595,6 +658,19 @@ priv fn push_plain(mut out: str, value: std.json.Value) {
         },
         _ => out.push("$value"),
     }
+}
+
+/// Nine letters or digits, always the same ones for the same id.
+priv fn short_id(id: str) -> str {
+    let plain = id.len() == 9u64
+    let sum = 5381u64
+    for i in 0..id.len() {
+        if !std.text.is_ascii_alnum(id.byte(i)) { plain = false }
+        sum = (sum * 33u64 + id.byte(i).to_u64()) % 1_000_000_007u64
+    }
+    if plain { return id.clone() }
+    let digits = "${1_000_000_000u64 + sum}"
+    "c${digits[2..10]}"
 }
 
 priv fn list_models(key: str, s: Server) -> Vec<ModelInfo>
@@ -618,7 +694,7 @@ priv fn list_models(key: str, s: Server) -> Vec<ModelInfo>
 /// OpenRouter's list is public, so the key is not sent there.
 priv fn models_once(key: str, s: Server) -> Vec<ModelInfo>
     needs { http.Client } fails { Failure, Stopped } {
-    let plain = http.ClientRequest.get("${s.base}/models")
+    let plain = http.ClientRequest.get(if s.dialect == .Anthropic { "${s.base}/models?limit=1000" } else { "${s.base}/models" })
         .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 30_000, idle_ms: 30_000, total_ms: 90_000 })
     let req = if s.openrouter { plain } else { signed(move plain, s, key)? }
     let r = try { http.Client.execute(req)? } catch { e => {
@@ -630,7 +706,7 @@ priv fn models_once(key: str, s: Server) -> Vec<ModelInfo>
         fail status_failure(r.status, raw, s, key, r.retry_after_secs() ?? 0u64)
     }
     let text = std.text.from_utf8_lossy(r.body[..])
-    try { if s.openrouter { parse_models(text)? } else { parse_plain_models(text)? } } catch { e => fail unreadable(s) }
+    try { if s.openrouter { parse_models(text)? } else { parse_plain_models(text, s)? } } catch { e => fail unreadable(s) }
 }
 
 /// The context a local server gave the model when it loaded it, or 0 if it does not say. The API of
@@ -668,9 +744,11 @@ priv fn parse_loaded(body: str, model: str) -> u64 fails { std.json.Bad } {
 
 /// The list of any other server: it has names, and sometimes the context. Each one writes it in
 /// its own way, and what cannot be read is left out.
-priv fn parse_plain_models(body: str) -> Vec<ModelInfo> fails { std.json.Bad } {
+priv fn parse_plain_models(body: str, s: Server) -> Vec<ModelInfo> fails { std.json.Bad } {
     let root = std.json.Cursor.new(body)
     let models: Vec<ModelInfo> = []
+    // With when each one came out, where that is known: the newest go first.
+    let dated: Vec<(u64, ModelInfo)> = []
     let list = root
     if root.kind()? is .Object {
         let .Some(data) = root.opt_field("data")? else { return models }
@@ -679,14 +757,77 @@ priv fn parse_plain_models(body: str) -> Vec<ModelInfo> fails { std.json.Bad } {
     while list.next_elem()? is .Some(item) {
         let named: Option<str> = try item.str_or("id", "")
         let id = terminal.sanitize(named ?? "")
-        if id == "" || id.contains("embed") { continue }
+        // Google writes them with the folder they are in.
+        if id.starts_with("models/") { id = id[7..id.len()].clone() }
+        if id == "" || id.contains("embed") || (s.needs_key() && !is_for_chat(id, item, s)) { continue }
         let context = 0u64
-        for name in ["context_length", "context_window", "max_model_len", "max_context_length"] {
+        for name in ["context_length", "context_window", "max_model_len", "max_context_length", "max_input_tokens"] {
             if context == 0u64 { context = count(item, name) ?? 0u64 }
         }
-        models.push(ModelInfo { id: id.clone(), name: id, input: 0.0, output: 0.0, context, priced: false })
+        // OpenAI does not say it: all the ones left take at least this.
+        if s.id == "openai" && !id.starts_with("gpt-4o") { context = std.num.max<u64>(context, 200_000) }
+        let stated: Option<Option<Vec<str>>> = try { stated_efforts(item, s)? }
+        let efforts = (stated ?? .None) ?? guessed_efforts(id, s)
+        dated.push((count(item, "created") ?? 0u64, ModelInfo { id: id.clone(), name: id, input: 0.0, output: 0.0, context, priced: false, efforts }))
     }
+    if s.needs_key() { dated.sort_by { a, b => b.0.cmp(a.0) } }
+    for (_, m) in dated { models.push(m.clone()) }
     models
+}
+
+/// The lists of some services also have models for images, voice and other things.
+priv fn is_for_chat(id: str, item: std.json.Cursor, s: Server) -> bool {
+    let low = std.text.ascii_lower_str(id)
+    for word in ["whisper", "tts", "audio", "speech", "voice", "image", "imagen", "imagine", "video", "veo", "realtime", "transcribe", "moderation", "guard", "rerank", "dall-e", "sora", "ocr", "-live", "lyria", "robotics"] {
+        if low.contains(word) { return false }
+    }
+    if s.id == "openai" {
+        let digit = low.len() > 1u64 && low.byte(0) == 'o' && std.text.is_ascii_digit(low.byte(1))
+        if !low.starts_with("gpt-") && !digit { return false }
+        // The first ones are too small, and these have no tools.
+        for word in ["gpt-3", "gpt-4-", "search", "instruct", "chat", "deep-research"] { if low.contains(word) { return false } }
+        if low == "gpt-4" { return false }
+    }
+    // What Mistral and Together say of each one.
+    let says: Option<bool> = try {
+        let kind = if item.opt_field("type")? is .Some(t) && t.kind()? is .Str { t.as_str()? } else { "" }
+        if s.id == "together" && kind != "" && kind != "chat" && kind != "language" && kind != "code" { return false }
+        let .Some(can) = item.opt_field("capabilities")? else { return true }
+        if !(can.kind()? is .Object) { return true }
+        (can.opt_bool("completion_chat")? ?? true) && (can.opt_bool("function_calling")? ?? true)
+    }
+    says ?? true
+}
+
+/// The levels a server says its model takes, if it says it. Each one has its own place.
+priv fn stated_efforts(item: std.json.Cursor, s: Server) -> Option<Vec<str>> fails { std.json.Bad } {
+    let can = item.opt_field("capabilities")?
+    if s.dialect == .Anthropic {
+        let .Some(all) = can else { return .None }
+        let .Some(levels) = all.opt_field("effort")? else { return .Some([]) }
+        let out: Vec<str> = []
+        for e in EFFORTS {
+            if levels.opt_field(e)? is .Some(level) { if level.bool_or("supported", false)? { out.push(e.clone()) } }
+        }
+        return .Some(out)
+    }
+    let found = item.opt_field("reasoning_efforts")?
+    if found is .None && item.opt_field("effort")? is .Some(effort) { found = effort.opt_field("supported_levels")? }
+    if found is .None && can is .Some(all) && all.kind()? is .Object { found = all.opt_field("reasoning_effort")? }
+    let .Some(said) = found else { return .None }
+    if said.kind()? is .Bool { return if said.as_bool()? { .None } else { .Some([]) } }
+    if !(said.kind()? is .Array) { return .None }
+    let names: Vec<str> = []
+    let list = said
+    while list.next_elem()? is .Some(e) { names.push(e.as_str()?) }
+    .Some([e.clone() for e in EFFORTS if names.contains(e)])
+}
+
+/// The usual levels, when nobody says them. A server refuses the ones its model does not take.
+pub fn guessed_efforts(id: str, s: Server) -> Vec<str> {
+    if s.openrouter || s.dialect == .Anthropic { return [] }
+    if s.id != "openai" { return ["none", "low", "medium", "high"] }
+    if id.starts_with("gpt-4") { [] } else if id.starts_with("o") { ["low", "medium", "high"] } else { ["low", "medium", "high", "xhigh"] }
 }
 
 /// Models that can use tools and have a fixed price.
@@ -709,9 +850,26 @@ priv fn parse_models(body: str) -> Vec<ModelInfo> fails { std.json.Bad } {
         let id = item.field("id")?.as_str()?
         let name = terminal.sanitize(item.str_or("name", id)?)
         let context = item.opt_u64("context_length")? ?? 0u64
-        models.push(ModelInfo { id: terminal.sanitize(id), name, input, output, context })
+        let m = ModelInfo { id: terminal.sanitize(id), name, input, output, context }
+        // A model whose levels cannot be read is still a model.
+        let levels: Option<(Vec<str>, str)> = try { parse_efforts(item)? }
+        if levels is .Some(found) { let (efforts, usual) = found; m.efforts = efforts.clone(); m.usual = usual.clone() }
+        models.push(move m)
     }
     models
+}
+
+/// The levels a model takes, in the order of `EFFORTS`, and its usual one. `null` stands for all.
+priv fn parse_efforts(item: std.json.Cursor) -> (Vec<str>, str) fails { std.json.Bad } {
+    let none: Vec<str> = []
+    let .Some(about) = item.opt_field("reasoning")? else { return (none, "") }
+    let said: Vec<str> = []
+    if about.opt_field("supported_efforts")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(e) { said.push(e.as_str()?) }
+    }
+    let efforts = [e.clone() for e in EFFORTS if said.contains(e)]
+    (efforts, known_effort(about.str_or("default_effort", "")?))
 }
 
 /// Dollars per token as text to dollars per million; routers say `-1`.

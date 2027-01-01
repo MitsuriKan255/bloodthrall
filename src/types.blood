@@ -1,8 +1,17 @@
 /// Types and services shared by every part of Bloodthrall.
 namespace bloodthrall
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
+
+/// How long a model may think, from least to most. Servers use these names.
+pub const EFFORTS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+/// Only names that are known: anything else counts as the model's own choice, which is empty.
+pub fn known_effort(name: str) -> str {
+    for e in EFFORTS { if e == name { return name.clone() } }
+    ""
+}
 
 /// The user pressed Esc, or the program is closing.
 @derive(Copy, std.Eq)
@@ -62,6 +71,8 @@ pub enum Answer { Yes, Always, No }
 
 pub struct Status {
     pub model: str,
+    /// One of `EFFORTS`, or empty for the model's own choice.
+    pub effort: str = "",
     /// Folder of the current project, or empty.
     pub project: str,
     /// Dollars spent in this session.
@@ -74,6 +85,23 @@ pub struct Status {
     pub blood: str = "",
     /// Tokens the last request took.
     pub tokens: u64,
+    /// The conversation: its id and title.
+    pub id: str = "",
+    pub title: str = "",
+    /// "Yes, for this session" given for file changes and for running code.
+    pub edits_ok: bool = false,
+    pub runs_ok: bool = false,
+    pub deletes_ok: bool = false,
+}
+
+/// What does not need to be asked.
+@derive(Copy, std.Eq)
+pub struct Grants { pub files: bool = false, pub run: bool = false, pub delete: bool = false }
+
+/// From names with commas, like `files,run`. Other names count for nothing.
+pub fn Grants.named(text: str) -> Grants {
+    let names = text.split(",")
+    Grants { files: names.contains("files"), run: names.contains("run"), delete: names.contains("delete") }
 }
 
 /// The screen, seen from the worker.
@@ -101,6 +129,10 @@ pub struct Reply {
     pub thinks_as: str = "reasoning",
     /// Raw `reasoning_details` items joined with commas, only when they carry a signature.
     pub details: str = "",
+    /// The reply as its API wrote it, joined with commas, when it has to go back exactly like that.
+    pub native: str = "",
+    /// Its parts, while they arrive, in the API of Anthropic.
+    pub parts: Vec<Part> = [],
     pub calls: Vec<Call> = [],
     /// Which call the last piece at each stream index went to.
     pub slots: Vec<(u64, u64)> = [],
@@ -109,6 +141,19 @@ pub struct Reply {
     pub cost: f64 = 0.0,
     pub prompt_tokens: u64 = 0,
     pub total_tokens: u64 = 0,
+}
+
+/// A part of a reply in the API of Anthropic.
+pub struct Part {
+    pub index: u64,
+    /// `text`, `thinking`, `tool_use`…
+    pub kind: str,
+    pub text: str = "",
+    pub signature: str = "",
+    /// As it started.
+    pub raw: str = "",
+    /// Its place among the calls.
+    pub call: u64 = 0,
 }
 
 /// A failed request, explained for the user.
@@ -124,6 +169,9 @@ pub struct ModelInfo {
     pub context: u64,
     /// Whether the server gives prices.
     pub priced: bool = true,
+    /// The `EFFORTS` it takes, and the one it uses by itself. Empty when it has none or nobody says.
+    pub efforts: Vec<str> = [],
+    pub usual: str = "",
 }
 
 /// The model behind the agent. Tests use a scripted one: they never spend money.
@@ -167,6 +215,10 @@ pub struct Desk {
     pub edits_ok: bool = false,
     /// "Yes, for this session" given for running code.
     pub runs_ok: bool = false,
+    /// "Yes, for this session" given for deleting what `/undo` can restore.
+    pub deletes_ok: bool = false,
+    /// What the user allows in every conversation until the program closes.
+    pub always: Grants = Grants {},
     /// Projects with changes that have not passed `check` and `test` yet.
     pub dirty: Vec<str> = [],
     pub undo: Vec<Saved> = [],

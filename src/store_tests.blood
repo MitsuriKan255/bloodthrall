@@ -59,10 +59,11 @@ test "the chosen model is remembered" {
             let s = load_settings(dir)
             s.learn = true
             s.save(dir)?
-            save_choice(dir, Choice { api: OPENROUTER_BASE, model: "a/c", context: 2000 })?
+            save_choice(dir, Choice { api: OPENROUTER_BASE, model: "a/c", context: 2000, effort: "high" })?
             let back = load_settings(dir)
             let c = back.choice(official)
             assert c.model == "a/c" && c.context == 2000 && back.learn && back.choices.len() == 2
+            assert c.effort == "high" && back.choice(mine).effort == ""
             assert back.choice(mine).model == "qwen" && back.choice(mine).context == 32_000
         }?
     }

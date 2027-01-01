@@ -1,0 +1,183 @@
+/// The look that the user has chosen: colours, letters and spaces. Every colour of the window comes
+/// from three: the background, the text and the accent.
+namespace desktop
+
+@derive(Copy, std.Eq)
+pub struct Seeds { pub ground: u32, pub ink: u32, pub accent: u32, pub tinted: bool }
+
+pub const THEMES: [(str, u32, u32, u32, bool); 11] = [
+    ("Bloodthrall", 0x000000, 0xe8e0e0, 0xff2a3c, true), ("Graphite", 0x1b1b1d, 0xe4e4e6, 0xff5c68, false), ("Abyss", 0x07101c, 0xdde7f3, 0x4fa3ff, true), ("Moss", 0x0b120d, 0xdfeade, 0x63cf86, true),
+    ("Amethyst", 0x110b1a, 0xe9e2f4, 0xb487ff, true), ("Ember", 0x140c07, 0xf1e5da, 0xff8136, true), ("Phosphor", 0x000000, 0xb4f0bf, 0x2fe06a, true), ("Slate", 0x38414f, 0xecf1f6, 0x86cbff, false),
+    ("Paper", 0xffffff, 0x1d1d20, 0xc8102a, false), ("Sepia", 0xefe2c9, 0x3c2e1f, 0xa63f1c, true), ("Glacier", 0xe9f1f7, 0x15242f, 0x0a68c4, true),
+]
+pub fn theme(at: u64) -> Seeds { let (_, ground, ink, accent, tinted) = THEMES[at]; Seeds { ground, ink, accent, tinted } }
+
+/// Faces of the window besides `MONO`: the one for reading, its bold, and one for each name in the lists.
+const READ: u8 = 17
+const READ_BOLD: u8 = 18
+const FIRST_LETTER: u8 = 20
+const FIRST_CODE: u8 = 30
+/// What the user sees, and its family. Empty is the font of the system.
+pub const LETTERS: [(str, str); 6] = [("System", ""), ("Avenir Next", "Avenir Next"), ("Helvetica Neue", "Helvetica Neue"), ("Verdana", "Verdana"), ("Charter", "Charter"), ("Georgia", "Georgia")]
+pub const CODES: [(str, str); 6] = [("Menlo", "Menlo"), ("SF Mono", ""), ("Monaco", "Monaco"), ("Courier New", "Courier New"), ("Andale Mono", "Andale Mono"), ("PT Mono", "PT Mono")]
+/// Where a font is. One that is not in the lists is looked for by its name.
+fn source_of(list: [(str, str)], name: str) -> str {
+    for (shown, from) in list { if shown == name { return from.clone() } }
+    name.replace("/", "").clone()
+}
+
+pub const SIZES: [(str, u64); 4] = [("Small", 900), ("Standard", 1000), ("Large", 1150), ("Larger", 1300)]
+const TEXTS: [(str, f32); 4] = [("Small", 0.93), ("Standard", 1.0), ("Large", 1.1), ("Larger", 1.25)]
+const WIDTHS: [(str, f32); 4] = [("Narrow", 600.0), ("Standard", 720.0), ("Wide", 920.0), ("Full", 9000.0)]
+const SPACES: [(str, f32); 3] = [("Compact", 0.65), ("Standard", 1.0), ("Roomy", 1.4)]
+const CORNERS: [(str, f32); 3] = [("Square", 0.0), ("Soft", 1.0), ("Round", 1.7)]
+
+/// The choices that are one of a few.
+@derive(Copy, std.Eq)
+pub enum Knob { Size, Text, Code, Width, Space, Corner, Diff }
+pub fn Knob.names(k: Knob) -> Vec<str> {
+    match k { .Size => [n.clone() for (n, _) in SIZES], .Width => labels(WIDTHS[..]), .Space => labels(SPACES[..]), .Corner => labels(CORNERS[..]), .Diff => ["Theme", "Green and red"], _ => labels(TEXTS[..]) }
+}
+fn labels(list: [(str, f32)]) -> Vec<str> { [n.clone() for (n, _) in list] }
+
+fn part(c: u32, shift: u32) -> f32 { ((c >> shift) & 255).to_f32() }
+fn join(r: f32, g: f32, b: f32) -> u32 { ((r + 0.5).to_u32() << 16) | ((g + 0.5).to_u32() << 8) | (b + 0.5).to_u32() }
+pub fn mix(a: u32, b: u32, t: f32) -> u32 { join(part(a, 16) + (part(b, 16) - part(a, 16)) * t, part(a, 8) + (part(b, 8) - part(a, 8)) * t, part(a, 0) + (part(b, 0) - part(a, 0)) * t) }
+fn linear(x: f32) -> f32 { let c = x / 255.0; if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+/// How much light a colour gives, as WCAG measures it.
+fn light(c: u32) -> f32 { 0.2126 * linear(part(c, 16)) + 0.7152 * linear(part(c, 8)) + 0.0722 * linear(part(c, 0)) }
+pub fn contrast(a: u32, b: u32) -> f32 { let (x, y) = (light(a) + 0.05, light(b) + 0.05); if x > y { x / y } else { y / x } }
+fn is_dark(c: u32) -> bool { light(c) < 0.179 }
+/// The nearest colour to `c` that can be read on `on`.
+pub fn readable(c: u32, on: u32, least: f32) -> u32 {
+    let far = far_from(on)
+    for i in 0..20u64 { let m = mix(c, far, i.to_f32() * 0.05); if contrast(m, on) >= least { return m } }
+    far
+}
+fn channel(h: f32, a: f32, l: f32, n: f32) -> f32 {
+    let k = (n + h * 12.0) % 12.0
+    let m = std.num.min<f32>(std.num.min<f32>(k - 3.0, 9.0 - k), 1.0)
+    (l - a * std.num.max<f32>(m, -1.0)) * 255.0
+}
+/// A colour from its hue, in turns.
+pub fn hue(h: f32, full: f32, l: f32) -> u32 {
+    let a = full * if l < 0.5 { l } else { 1.0 - l }
+    join(channel(h, a, l, 0.0), channel(h, a, l, 8.0), channel(h, a, l, 4.0))
+}
+pub fn hex(c: u32) -> str {
+    let out = "#"
+    let digits = "0123456789ABCDEF"
+    for i in 0..6u32 { let d = ((c >> ((5 - i) * 4)) & 15).to_u64(); out.push(digits[d..d + 1]) }
+    out
+}
+/// `#1a2b3c`, `1a2b3c` or `#abc`.
+pub fn read_hex(text: str) -> Option<u32> {
+    let t = text.trim()
+    let d = if t.starts_with("#") { t[1..t.len()].clone() } else { t.clone() }
+    if d.len() != 6 && d.len() != 3 { return .None }
+    let out = 0u32
+    for i in 0..d.len() {
+        let b = d.byte(i)
+        let n: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { return .None }
+        out = if d.len() == 3 { out * 256 + n * 17 } else { out * 16 + n }
+    }
+    .Some(out)
+}
+
+pub struct Skin {
+    pub ground: u32, pub panel: u32, pub raised: u32, pub over: u32, pub quiet: u32, pub quiet_over: u32, pub held: u32, pub hair: u32, pub edge: u32, pub alert: u32, pub off: u32,
+    pub strong: u32, pub bone: u32, pub soft: u32, pub dim: u32,
+    /// The accent, and a softer one for text.
+    pub mark: u32, pub rose: u32, pub code_ink: u32,
+    /// The main button.
+    pub fill: u32, pub bright: u32, pub on_fill: u32, pub on_fill_soft: u32,
+    /// What failed is red in any theme.
+    pub bad: u32, pub bad_soft: u32,
+    pub more: u32, pub more_ink: u32, pub less: u32, pub less_ink: u32, pub line_over: u32,
+    pub logo: [u32; 5],
+    /// The background is not light.
+    pub dark: bool,
+    pub read: u8 = 0, pub read_bold: u8 = ui.FACE_SEMIBOLD, pub mono: u8 = MONO,
+    /// How much wider than the system's these fonts are.
+    pub girth: f32 = 1.0, pub cell: f32 = 1.0,
+    pub text: f32 = 1.0, pub code: f32 = 1.0, pub corner: f32 = 1.0, pub air: f32 = 1.0, pub wide: f32 = 720.0,
+}
+
+fn original() -> Skin {
+    Skin {
+        ground: 0x000000, panel: 0x0b0304, raised: 0x160608, over: 0x1c0508, quiet: 0x260509, quiet_over: 0x3a080f, held: 0x2a060c, hair: 0x2c060b, edge: 0x4a0a13, alert: 0x8a0f1e, off: 0x3a1116,
+        strong: 0xffffff, bone: 0xe8e0e0, soft: 0xc9b6b8, dim: 0xbd7a81, mark: 0xff2a3c, rose: 0xff8d96, code_ink: 0xffb9bf,
+        fill: 0xc60818, bright: 0xe50e22, on_fill: 0xffffff, on_fill_soft: 0xffd0d3, bad: 0xff2a3c, bad_soft: 0xff8d96,
+        more: 0x33070e, more_ink: 0xffffff, less: 0x150306, less_ink: 0xff8d96, line_over: 0x3f0a13,
+        logo: [0xff4450, 0xff1a2c, 0xe50e22, 0xc60818, 0xa80412], dark: true,
+    }
+}
+
+/// A surface above the background.
+fn over(s: Seeds, t: f32) -> u32 {
+    let tint = if s.tinted { s.accent } else { s.ink }
+    let much: f32 = if s.tinted { 1.0 } else { 0.6 }
+    let far = far_from(s.ground)
+    // On a middle tone some would leave no room for text, so they go the other way.
+    let most = contrast(far, mix(s.ground, tint, 0.17 * much))
+    if most < 5.5 && most < contrast(far, s.ground) { mix(s.ground, 0xffffff - far, t) } else { mix(s.ground, tint, t * much) }
+}
+fn far_from(c: u32) -> u32 { if is_dark(c) { 0xffffff } else { 0x000000 } }
+/// The nearest colour to `c` that can be read on both.
+fn legible(c: u32, ground: u32, held: u32, least: f32) -> u32 {
+    let far = far_from(ground)
+    for i in 0..20u64 { let m = mix(c, far, i.to_f32() * 0.05); if contrast(m, ground) >= least && contrast(m, held) >= least { return m } }
+    far
+}
+/// The colours of a theme. Any three will do: what is not readable is brought to where it is.
+pub fn dye(s: Seeds) -> Skin {
+    if s == theme(0) { return original() }
+    let dark = is_dark(s.ground)
+    let far = far_from(s.ground)
+    let tint = if s.tinted { s.accent } else { s.ink }
+    let held = over(s, 0.17)
+    let accent = readable(s.accent, s.ground, 3.0)
+    let ink = legible(s.ink, s.ground, held, 7.0)
+    let red: u32 = if dark { 0xff4a59 } else { 0xb80d22 }
+    // Text on the main button is dark when the accent is light.
+    let pale = light(accent) > 0.3
+    let fill = accent
+    if !pale { for i in 0..20u64 { fill = mix(accent, 0x000000, i.to_f32() * 0.05); if contrast(fill, 0xffffff) >= 4.6 { break } } }
+    let on_fill = if pale { mix(accent, 0x000000, 0.88) } else { 0xffffff }
+    Skin {
+        ground: s.ground, panel: over(s, 0.045), raised: over(s, 0.08), over: over(s, 0.1), quiet: over(s, 0.15), quiet_over: over(s, 0.22), held, hair: over(s, 0.17), edge: over(s, 0.29), alert: mix(s.ground, accent, 0.6), off: over(s, 0.3),
+        strong: mix(ink, far, 0.7), bone: ink, soft: legible(mix(ink, s.ground, 0.14), s.ground, held, 4.5), dim: legible(mix(mix(ink, s.ground, 0.36), tint, 0.2), s.ground, held, 4.5),
+        mark: legible(accent, s.ground, held, 4.5), rose: legible(mix(accent, ink, 0.45), s.ground, held, 4.5), code_ink: legible(mix(accent, ink, 0.45), s.ground, held, 4.5),
+        fill, bright: mix(fill, if pale { 0xffffff } else { 0x000000 }, 0.14), on_fill, on_fill_soft: mix(on_fill, fill, 0.12),
+        bad: legible(red, s.ground, held, 4.5), bad_soft: legible(mix(red, ink, 0.4), s.ground, held, 4.5),
+        more: mix(s.ground, accent, 0.2), more_ink: readable(mix(ink, far, 0.7), mix(s.ground, accent, 0.2), 4.5), less: mix(s.ground, accent, 0.07), less_ink: readable(mix(accent, ink, 0.45), mix(s.ground, accent, 0.07), 4.5), line_over: mix(s.ground, accent, 0.26),
+        logo: [mix(accent, 0xffffff, 0.16), accent, mix(accent, 0x000000, 0.1), mix(accent, 0x000000, 0.22), mix(accent, 0x000000, 0.34)], dark,
+    }
+}
+
+/// Everything that the user chose.
+pub fn Skin.of(p: Prefs) -> Skin {
+    let k = dye(p.seeds)
+    if p.diff == 1 {
+        let (green, red): (u32, u32) = if k.dark { (0x2fbf5b, 0xff4a59) } else { (0x1a8f3c, 0xc8102a) }
+        k.more = mix(k.ground, green, 0.2); k.more_ink = readable(mix(green, k.bone, 0.45), k.more, 4.5)
+        k.less = mix(k.ground, red, 0.18); k.less_ink = readable(mix(red, k.bone, 0.45), k.less, 4.5)
+    }
+    if p.letters != "System" { k.read = READ; k.read_bold = READ_BOLD }
+    if p.coding == "SF Mono" { k.mono = ui.FACE_MONO }
+    let (_, text) = TEXTS[p.text]; k.text = text
+    let (_, code) = TEXTS[p.code]; k.code = code
+    let (_, wide) = WIDTHS[p.width]; k.wide = wide
+    let (_, air) = SPACES[p.space]; k.air = air
+    let (_, corner) = CORNERS[p.corner]; k.corner = corner
+    k
+}
+fn Skin.font(k: Skin, size: f32, face: u8 = 0, line: f32 = 0.0) -> ui.Font { let f = if face == 0 { k.read } else if face == MONO { k.mono } else { face }; ui.Font { size_pt: size, face: f, explicit_face: f != 0, line_height: line } }
+fn Skin.fit(k: Skin, text: str, wide: f32, size: f32, face: u8 = 0) -> str { fit(text, wide / if face == MONO { k.cell } else { k.girth }, size, face) }
+/// Names are cut by what a letter takes in the system's font, and others can be wider.
+fn Skin.gauge(mut k: Skin, mut v: ui.View<Msg>) {
+    let sample = "The quick brown fox jumps over 13 lazy dogs"
+    let plain = ui.Font { size_pt: 13.0, line_height: 0.0 }
+    if k.read != 0 { k.girth = std.num.max<f32>(1.0, v.measure_text(sample, k.font(13.0)) / std.num.max<f32>(1.0, v.measure_text(sample, plain))) }
+    k.cell = std.num.max<f32>(1.0, v.measure_text("mmmmmmmmmm", k.font(10.0, MONO)) / 60.3)
+}

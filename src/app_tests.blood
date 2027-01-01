@@ -1,0 +1,117 @@
+namespace bloodthrall
+
+priv fn msg_of(line: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(line)? }
+
+priv fn field(line: str, key: str) -> str {
+    let v: Option<str> = try std.json.Cursor.new(line).str_or(key, "")
+    v ?? "<not json>"
+}
+
+/// Quotes, a new line, an escape sequence, a tab and a bidi override.
+priv const NASTY: str = "say \"hi\"\n\u{1b}[31mred\u{1b}[0m\t\u{7}\u{202E}end"
+
+priv fn is_one_clean_line(line: str) -> bool {
+    !line.contains("\n") && !line.contains("\u{1b}") && !line.contains("\u{7}") && !line.contains("\t")
+}
+
+test "each message is one line of clean JSON" {
+    let all = [
+        encode_msg(.Text { text: NASTY }),
+        encode_msg(.Add { entry: Entry.new(.StepFailed, NASTY.clone()) }),
+        encode_msg(.Add { entry: Entry.new(.Diff, "a.blood\n+${NASTY}\n".clone()) }),
+        encode_msg(.Ask { ask: Ask { title: NASTY, detail: NASTY, session: true } }, 7),
+        encode_msg(.Replace { entries: [Entry.new(.User, NASTY.clone()), Entry.new(.Reply, "ok")] }),
+        encode_msg(.Status { status: Status { model: NASTY, project: NASTY, cost: 0.5, tokens: 3, id: "x", title: NASTY, edits_ok: true } }),
+        encode_msg(.Done),
+    ]
+    for line in all {
+        assert is_one_clean_line(line)
+        assert msg_of(line)?.is_object()
+    }
+    assert field(all[0], "is") == "text" && field(all[0], "text").contains("say \"hi\"\n")
+    assert field(all[1], "kind") == "failed"
+    // A change and a question show what is hidden.
+    assert field(all[2], "kind") == "diff" && field(all[2], "text").contains("<U+202E>")
+    assert field(all[3], "title").contains("<U+202E>") && all[3].contains("\"id\":7,") && all[3].contains("\"session\":true")
+    assert all[4].contains("\"entries\":[{\"kind\":\"user\"") && all[4].contains("{\"kind\":\"reply\",\"text\":\"ok\"}")
+    assert all[5].contains("\"cost\":0.5") && all[5].contains("\"priced\":true") && all[5].contains("\"edits_ok\":true,\"runs_ok\":false")
+    assert !field(all[5], "title").contains("\n")
+    assert all[6] == "{\"is\":\"done\"}"
+    let models = models_line([ModelInfo { id: "a/b", name: NASTY, input: 0.1, output: 2.0, context: 5 }], "")
+    assert is_one_clean_line(models) && msg_of(models)?.is_object() && field(models, "error") == ""
+}
+
+priv fn parsed(line: str) -> Option<Request> { parse_line(std.bytes.of_str(line)) }
+
+test "lines of the window, good and bad" {
+    assert parsed("{\"do\":\"send\",\"text\":\"a \\\"b\\\"\\nc\"}") == .Some(.Send { text: "a \"b\"\nc" })
+    assert parsed("{\"do\":\"answer\",\"id\":3,\"answer\":\"always\"}") == .Some(.Answer { id: 3, answer: .Always })
+    assert parsed("{\"do\":\"stop\"}\r") == .Some(.Stop)
+    assert parsed("{\"do\":\"lists\"}") == .Some(.Lists)
+    assert parsed("{\"do\":\"models\"}") == .Some(.Models)
+    for bad in [
+        "", "stop", "[]", "{", "{\"do\":\"stop\"} more", "{\"do\":\"run\"}", "{\"do\":1}", "{\"do\":\"send\"}", "{\"do\":\"send\",\"text\":5}",
+        "{\"do\":\"answer\",\"answer\":\"yes\"}", "{\"do\":\"answer\",\"id\":\"3\",\"answer\":\"yes\"}", "{\"do\":\"answer\",\"id\":-3,\"answer\":\"yes\"}",
+        "{\"do\":\"answer\",\"id\":3,\"answer\":\"YES\"}", "{\"do\":\"answer\",\"id\":3}", "[".repeat(100000),
+    ] {
+        assert parsed(bad) is .None
+    }
+    assert parsed("{\"do\":\"send\",\"text\":\"${"x".repeat(1_100_000)}\"}") is .None
+}
+
+test "input is cut into lines and a huge one is dropped whole" {
+    let lines = Lines.new()
+    assert lines.feed(std.bytes.of_str("{\"do\":")).len() == 0
+    let got = lines.feed(std.bytes.of_str("\"stop\"}\nab"))
+    assert got.len() == 1 && parse_line(got[0]) == .Some(.Stop)
+    assert lines.feed(std.bytes.of_str("x".repeat(700_000))).len() == 0
+    assert lines.feed(std.bytes.of_str("x".repeat(700_000))).len() == 0
+    let after = lines.feed(std.bytes.of_str("{\"do\":\"stop\"}\n{\"do\":\"lists\"}\n"))
+    assert after.len() == 1 && parse_line(after[0]) == .Some(.Lists)
+}
+
+test "a question is answered once and only by its number" {
+    let turn = Turn.new()
+    assert !turn.take(0) && !turn.take(1)
+    turn.open.store(2u64, .SeqCst)
+    assert !turn.take(1) && !turn.take(3)
+    assert turn.take(2)
+    assert !turn.take(2)
+}
+
+test "resume takes the id of a listed conversation, never a path" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let settings = "${t.path()}/settings"
+        std.sys.Fs.make_dir_all("${t.path()}/work")?
+        let old = Session.new(Choice { api: OPENROUTER_BASE, model: "a/b", context: 1000 })
+        old.id = "20270101-101010-000"
+        old.title = "the old one"
+        old.messages = [message("user", "remember this")]
+        old.save(settings)?
+        std.sys.Fs.write_atomic("${t.path()}/x.jsonl", "{\"id\":\"x\"}\n{\"role\":\"user\",\"content\":\"outside\"}\n")?
+
+        let out = std.sync.Channel.new<str>(64)
+        defer std.sync.Channel.release(out)
+        let book = std.sync.Shared.new_mutex(Script {})
+        defer std.sync.Shared.release_mutex(move book)
+        let turn = std.sync.Shared.new(Turn.new())
+        let answers = std.sync.Shared.new(std.sync.Channel.new<(u64, Answer)>(1))
+        defer std.sync.Shared.release_with(move answers) { move ch => std.sync.Channel.release(move ch) }
+        defer std.sync.Shared.release(move turn)
+        provide { Brain.Script(book), Front.App(out.sink(), turn.share(), answers.share()) } {
+            let w = Worker.new(Desk { root: "${t.path()}/work", home: "${t.path()}", settings: settings.clone() }, Server.official())
+            let first = w.chat.id.clone()
+            for bad in ["/resume ../../x", "/resume ../x", "/resume 20270101-101010-001", "/resume 0", "/resume 2"] {
+                let _ = w.handle(bad)
+                assert w.chat.id == first
+            }
+            let _ = w.handle("/resume 20270101-101010-000")
+            assert w.chat.id == "20270101-101010-000" && w.chat.title == "the old one"
+        }
+        let said = ""
+        while out.try_recv() is .Ok(line) { said.push(line) }
+        assert said.contains("\"is\":\"replace\"") && said.contains("remember this") && !said.contains("outside")
+    }
+}

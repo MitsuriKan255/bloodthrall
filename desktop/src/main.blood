@@ -1,0 +1,333 @@
+/// Bloodthrall for the desktop: the window. Each session is a `bloodthrall --app` of its own, in
+/// its sandbox; this program draws, and passes on what the user says. It never sees the key except
+/// while it is being saved, and it runs nothing that a model wrote.
+namespace desktop
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let skin = Skin.of(s.prefs)
+    skin.gauge(mut v)
+    let st = v.style(ui.Style { bg: .Some(rgb(skin.ground)) })
+    v.stack("window", ui.Box { h: .Fill, style: st }) { mut v =>
+        v.row("root", ui.Box { h: .Fill }) { mut v =>
+            if s.page == .Welcome { welcome(mut v, skin) }
+            else if s.page == .Looks { looks(mut v, skin, s) }
+            else if s.page == .Setup { first_steps(mut v, skin, s) }
+            else if s.page == .Settings { places(mut v, skin, s); line(mut v, skin, "l", true); settings(mut v, skin, s) }
+            else {
+                sidebar(mut v, skin, s)
+                line(mut v, skin, "l", true)
+                if s.front < s.tabs.len() {
+                    let t = s.tabs[s.front]
+                    if at_start(s) { start(mut v, skin, s, t) } else { work(mut v, skin, s, t) }
+                }
+            }
+        }
+        if s.finding { palette(mut v, skin, s) }
+    }
+    let cmd = ui.Mods { cmd: true }
+    if s.page == .Session || s.page == .Settings {
+        v.key(.Char { ch: 'n' }, cmd, .New)
+        v.key(.Char { ch: 'k' }, cmd, .Find { open: !s.finding })
+        v.key(.Char { ch: ',' }, cmd, .Page { page: .Settings })
+        v.key(.Char { ch: 'w' }, cmd, .CloseFront)
+        let digit: u32 = '1'
+        for i in 0..std.num.min<u64>(s.tabs.len(), 9) { v.key(.Char { ch: digit }, cmd, .Show { key: s.tabs[i].key }); digit += 1 }
+        v.key(.Escape, ui.Mods {}, .Stop)
+    }
+}
+
+/// Only the start screen: nothing has been said and there is no other session open.
+fn at_start(s: State) -> bool { s.tabs.len() == 1 && is_blank(s.tabs[0]) }
+
+/// The running program of a tab.
+struct Engine { key: u64, child: std.sys.IoChild, out: std.bytes.Bytes, err: std.bytes.Bytes }
+
+/// The launcher next to this program inside the app, or the one of the repository.
+fn launcher() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var_non_empty("BLOODTHRALL_BIN") is .Some(path) { return path }
+    let found: Option<str> = try std.sys.Process.self_path()
+    let me = found ?? ""
+    let at = me.rfind("/") ?? 0
+    "${me[0..at]}/../Resources/bloodthrall/bin/bloodthrall"
+}
+
+fn start_program(bin: str, args: Vec<str>) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let cmd = std.sys.command(bin)
+    for a in args { std.sys.arg(mut cmd, a) }
+    try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+}
+
+/// How a session is opened: with what the user always allows.
+fn opening(p: Prefs) -> Vec<str> {
+    let allowed = always_named(p)
+    if allowed.len() > 0 { ["--app", "--allow=${allowed}"] } else { ["--app"] }
+}
+
+/// Takes what a program has said so far. Returns false when it has closed its output.
+fn listen(mut e: Engine) -> bool {
+    for _ in 0..64 {
+        let got: Option<u64> = try e.child.read_stdout_within(mut e.out, 0)
+        match got { .Some(n) => if n == 0 { return false }, .None => break }
+    }
+    true
+}
+fn listen_errors(mut e: Engine) {
+    for _ in 0..8 {
+        let got: Option<u64> = try e.child.read_stderr_within(mut e.err, 0)
+        match got { .Some(n) => if n == 0 { break }, .None => break }
+        if e.err.len() > 65536 { e.err.clear() }
+    }
+}
+
+/// The whole lines received so far. What is left of the last one stays for the next time.
+fn lines(mut from: std.bytes.Bytes) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = 0u64
+    for i in 0..from.len() {
+        if from.byte(i) != '\n' { continue }
+        // One that is not text is skipped.
+        let line: Option<str> = try from.to_str_range(at, i)
+        if line is .Some(l) { out.push(move l) }
+        at = i + 1
+    }
+    from.consume(at)
+    out
+}
+
+/// Ends a program as it expects: closing its input. Only one that does not obey is killed.
+fn let_go(move e: Engine) needs { std.sys.Process } {
+    e.child.close_stdin()
+    let over: Option<Option<std.sys.Exit>> = try e.child.wait_within(3_000_000_000)
+    if over is .Some(.Some(_)) { let _ = try e.child.close_exit(); return }
+    e.child.abort()
+}
+
+/// An order for the launcher that is under way.
+struct Errand { job: Job, run: Engine }
+
+/// Keeps the end of the conversation in view, unless the user went up to read.
+struct Follow { on: bool = true, was: f32 = 0.0, most: f32 = 0.0 }
+fn Follow.step(mut f: Follow, y: f32, most: f32) -> Option<f32> {
+    if y < f.was - 1.0 && most >= f.most { f.on = false }
+    if y >= most - 8.0 { f.on = true }
+    f.was = y
+    f.most = most
+    if !f.on || most - y < 1.0 { return .None }
+    f.was = most
+    .Some(most)
+}
+
+/// The field that has to be ready to type in, and a mark that changes when it has to be again.
+fn ready_to_type(s: State) -> (str, ui.Id) {
+    let window = ui.Id.root().child("window")
+    if s.finding { return ("find", window.child("palette").child("card").child("q").child("f").child("query")) }
+    if s.page != .Session || s.front >= s.tabs.len() { return ("", ui.Id.none()) }
+    let t = s.tabs[s.front]
+    if t.ask is .Some(_) || t.dead.len() > 0 { return ("", ui.Id.none()) }
+    let root = window.child("root")
+    let (place, above) = if at_start(s) { ("home", root.child("home")) } else { ("talk", root.child("work").child("body").child("talk")) }
+    let draft = match t.draft { .Some(d) => d.key, .None => 0 }
+    ("$place $draft", above.child("composer").child("write").child("draft"))
+}
+
+/// What only the system can do.
+fn carry_out(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, home: str, wish: Wish) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+    match wish {
+        .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.clipboard_write(text) } } },
+        .Open { url } => { let _ = try ui.desktop.open_url(url) },
+        .Reveal { path } => {
+            let full = if path.starts_with("~/") { "$home/${path[2..path.len()]}" } else { path.clone() }
+            // What does not exist yet is shown by its folder.
+            let there: Option<bool> = try std.sys.Fs.exists(full)
+            if !(there ?? false) { full = full[0..full.rfind("/") ?? full.len()].clone() }
+            let _ = try ui.desktop.reveal_file(full)
+        },
+        .Notify { title, body, key } => { let _ = try ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: body.clone(), identifier: .Some("$key") }) },
+        .PickFolder => {
+            let got: Option<Option<Vec<str>>> = try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Work folder"), prompt: .Some("Use this folder"), can_choose_files: false, can_choose_directories: true })
+            if got is .Some(.Some(paths)) { if paths.len() > 0 { let _ = act(mut s, .Folder { path: paths[0].clone() }) } }
+        },
+    }
+}
+
+fn read_text(path: str) -> str needs { std.sys.Fs } {
+    let got: Option<str> = try std.sys.Fs.read_text(path)
+    got ?? ""
+}
+
+fn zoom(mut r: ui.app.Runner<ui.app.Main, Msg>, size: u64) needs { ui.WindowHost } {
+    let (_, scale) = SIZES[size]
+    let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.set_ui_scale(scale) } }
+    r.invalidate_all()
+}
+
+/// Changes a font and its bold. Returns whether it is installed.
+fn wear(mut r: ui.app.Runner<ui.app.Main, Msg>, face: u8, bold: u8, from: str) -> bool needs { ui.WindowHost } {
+    let there = false
+    let _ = r.with_window(ui.app.MAIN) { mut w => { if bold != face { let _ = w.font(bold, from, 2) }; there = w.font(face, from, 0) } }
+    there
+}
+
+pub fn main() -> u8 {
+    // No network here: only the programs in the sandbox have it.
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, ui.WindowHost, ui.desktop.DesktopSys } { provide { ui.desktop.Host.Live } { run() } }
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.WindowHost, ui.desktop.Host } {
+    // A program that closes must not take the window with it.
+    std.sys.Process.ignore_sigpipe()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let bin = launcher()
+    let saved = "$home/.config/bloodthrall/desktop.json"
+    let drive = Drive.new()
+    let prefs = read_prefs(read_text(saved))
+    let s = State { page: if prefs.met { .Session } else { .Welcome }, prefs: move prefs, jobs: [Job { args: ["status"] }] }
+    let kept = write_prefs(s.prefs)
+    let size = s.prefs.size
+    let letters = s.prefs.letters.clone()
+    let coding = s.prefs.coding.clone()
+    let engines: Vec<Engine> = []
+    // One at most.
+    let errands: Vec<Errand> = []
+    let follow = Follow {}
+    let watched = 0u64
+    let typing = ""
+    let thread = ui.Id.root().child("window").child("root").child("work").child("body").child("talk").child("thread")
+
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let fonts = ui.app.FontSet.new()
+    if coding != "SF Mono" { fonts.add(MONO, source_of(CODES[..], coding)) }
+    if letters != "System" { fonts.add(READ, source_of(LETTERS[..], letters)); fonts.add(READ_BOLD, source_of(LETTERS[..], letters), 2) }
+    // Each name of the lists is written in its own font.
+    for i in 1..LETTERS.len() { let (_, from) = LETTERS[i]; fonts.add(FIRST_LETTER + i.to_u8(), from) }
+    for i in 0..CODES.len() { let (_, from) = CODES[i]; if from.len() > 0 { fonts.add(FIRST_CODE + i.to_u8(), from) } }
+    r.set_fonts(move fonts)
+    letters = "System"
+    coding = ""
+    let opened = false
+    while r.next(mut s, { s, mut sh =>
+        sh.window_with(ui.app.MAIN, "Bloodthrall", ui.app.WindowSpec { theme: if is_dark(s.prefs.seeds.ground) { .Dark } else { .Light }, kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 820.0 }, min: .Some(ui.Size { w: 900.0, h: 560.0 }), toolbar: .Unified { sidebar_w: 248.0 } } })
+        sh.on_change { i => Msg.Info { focused: i.focused } }
+    }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut _c => { if act(mut s, move m) { s.to_end = true } } }) {
+        let changed = false
+        s.now_ns = r.now_ns()
+        if !opened { opened = true; if size != 1 { zoom(mut r, size) } }
+
+        // Orders for the launcher, one by one.
+        if errands.len() == 0 && s.jobs.len() > 0 {
+            let job = s.jobs.remove(0) ?? Job { args: [] }
+            match start_program(bin, job.args) {
+                .Some(child) => {
+                    let e = Engine { key: 0, child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+                    if job.input.len() > 0 { let _ = try e.child.write_all(std.bytes.of_str(job.input)) }
+                    e.child.close_stdin()
+                    job.input = ""
+                    errands.push(Errand { job: move job, run: move e })
+                },
+                .None => { finished(mut s, job, false, "Bloodthrall is not installed correctly: $bin does not open."); changed = true },
+            }
+        }
+        if errands.len() > 0 && !listen(mut errands[0].run) {
+            listen_errors(mut errands[0].run)
+            let done: Option<Errand> = try errands.pop()
+            if move done is .Some(x) {
+                let Errand { job, run: e } = move x
+                let said = e.out.to_str() ?? ""
+                let wrong = e.err.to_str() ?? ""
+                let end: Option<std.sys.Exit> = try e.child.close_exit()
+                let ok = end is .Some(.Code { code: 0 })
+                s.has_blood = std.sys.Fs.exists("$home/.blood/bin/blood") ?? false
+                finished(mut s, job, ok, if ok || wrong.trim().len() == 0 { said } else { wrong })
+                changed = true
+            }
+        }
+
+        // One program for each tab.
+        for i in 0..s.tabs.len() {
+            let key = s.tabs[i].key
+            if s.tabs[i].dead.len() > 0 { continue }
+            let at = match engines.find_index({ e => e.key == key }) {
+                .Some(at) => at,
+                .None => {
+                    match start_program(bin, opening(s.prefs)) {
+                        .Some(child) => engines.push(Engine { key, child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }),
+                        .None => { closed(mut s, key, "Bloodthrall is not installed correctly: $bin does not open."); changed = true; continue },
+                    }
+                    engines.len() - 1
+                },
+            }
+            if s.tabs[i].outbox.len() > 0 {
+                let _ = try engines[at].child.write_all(std.bytes.of_str(s.tabs[i].outbox))
+                s.tabs[i].outbox = ""
+            }
+        }
+        let i = 0u64
+        while i < engines.len() {
+            let open = listen(mut engines[i])
+            listen_errors(mut engines[i])
+            let key = engines[i].key
+            for l in lines(mut engines[i].out) { if understand(l) is .Some(said) { let _ = hear(mut s, key, move said); changed = true } }
+            let wanted = place_of(s, key) is .Some(_)
+            if open && wanted { i += 1; continue }
+            let why = engines[i].err.to_str() ?? ""
+            if wanted { closed(mut s, key, why); changed = true }
+            let gone: Option<Engine> = try engines.remove(i)
+            if move gone is .Some(e) { let_go(move e) }
+        }
+
+        let wishes = s.wishes.clone()
+        s.wishes.clear()
+        for w in wishes { carry_out(mut r, mut s, home, w); changed = true }
+        let clicked: Option<Option<str>> = try ui.desktop.poll_notification_click()
+        if clicked is .Some(.Some(which)) { let _ = act(mut s, .Show { key: std.num.parse_u64(which) ?? 0 }); changed = true }
+        // A font that is not installed goes back to the usual one. The first time all are looked at.
+        if s.prefs.letters != letters {
+            letters = s.prefs.letters.clone()
+            if letters != "System" && !wear(mut r, READ, READ_BOLD, source_of(LETTERS[..], letters)) { s.prefs.letters = "System"; s.no_letters = true }
+            changed = true
+        }
+        if s.prefs.coding != coding {
+            coding = s.prefs.coding.clone()
+            if coding != "SF Mono" && !wear(mut r, MONO, MONO, source_of(CODES[..], coding)) { s.prefs.coding = "Menlo"; s.no_code = true }
+            changed = true
+        }
+        let now = write_prefs(s.prefs)
+        if now != kept {
+            let _ = try std.sys.Fs.make_dir_all("$home/.config/bloodthrall")
+            let _ = try std.sys.Fs.write_atomic(saved, std.bytes.of_str(now))
+            kept = move now
+            if s.prefs.size != size { size = s.prefs.size; zoom(mut r, size) }
+            changed = true
+        }
+
+        // The end of the conversation.
+        let front = if s.front < s.tabs.len() { s.tabs[s.front].key } else { 0 }
+        if front != watched || s.to_end { watched = front; s.to_end = false; follow = Follow {} }
+        if r.find_slot(ui.app.MAIN) is .Some(ix) {
+            if r.take_slot(ix) is .Some(slot) {
+                if slot.session.scene.scroll_range_of(thread) is .Some(range) {
+                    if follow.step(slot.session.scene.scroll_of(thread), range.most) is .Some(to) { let _ = slot.session.scene.set_host_scroll(thread, to, .Settled, r.now_ns()) }
+                }
+                r.restore_slot(ix, move slot)
+            }
+        }
+
+        let (mark, field) = ready_to_type(s)
+        if mark != typing {
+            typing = move mark
+            let _ = r.send(mut s, ui.app.MAIN, Msg.Nothing) { mut _s, move _m, mut c => c.focus(field) }
+        }
+
+        if drive.step(mut r, s) { changed = true }
+        let busy = errands.len() > 0 || s.tabs.find_index({ t => t.busy }) is .Some(_)
+        r.set_idle_wait_ms(if busy { 33 } else { 150 })
+        if changed { r.invalidate_all() }
+    }
+
+    // All are told to close before waiting for any.
+    for i in 0..engines.len() { engines[i].child.close_stdin() }
+    for e in move engines { let_go(move e) }
+    for x in move errands { let Errand { job: _, run: e } = move x; let_go(move e) }
+    0
+}

@@ -68,7 +68,7 @@ test "80x24 shows the whole start screen" {
     assert t.row(0).starts_with("   ${BLOOD_TOP}") && t.row(6).starts_with("   ${THRALL_TOP}")
     // The last row of letters, which the blood comes out over.
     assert t.row(10).starts_with("      ██║   ██║  ██║██║  ██║██║  ██║███████╗███████╗") && t.row(11).contains("═")
-    assert t.contains("[Version] 0.3.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
+    assert t.contains("[Version] 0.4.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
     assert t.contains("[Project] none yet") && t.contains("[Keys]    Enter sends · Esc stops · Ctrl+C exits")
     assert t.row(21).contains("❯ describe what to build in Blood…")
     assert t.row(23).contains("deepseek/deepseek-v4.1-flash-1214") && t.row(23).trim_end().ends_with("$$0.0000 · /help")
@@ -252,11 +252,11 @@ test "the menu filters, moves, completes and runs" {
     a.ms = 60000
     write(mut a, "/")
     let t = look(mut a, 80, 24)
-    assert t.contains("❯ /help") && t.contains("/skills") && !t.contains("/permissions") && t.contains("1/15")
+    assert t.contains("❯ /help") && t.contains("/init") && !t.contains("/skills") && t.contains("1/16")
     assert t.row(0).contains(BLOOD_TOP) && row_with(t, "❯ /") is .Some(_)
-    for _ in 0..8 { let _ = press_key(mut a, terminal.KEY_DOWN) }
+    for _ in 0..9 { let _ = press_key(mut a, terminal.KEY_DOWN) }
     assert look(mut a, 80, 24).contains("❯ /permissions")
-    for _ in 0..9 { let _ = press_key(mut a, terminal.KEY_UP) }
+    for _ in 0..10 { let _ = press_key(mut a, terminal.KEY_UP) }
     assert look(mut a, 80, 24).contains("❯ /review")
     write(mut a, "mo")
     assert look(mut a, 80, 24).contains("❯ /model")
@@ -288,7 +288,7 @@ test "commands: aliases, skills, unknown ones and paths" {
     assert enter(mut a, "/quit") == .Quit
     assert submit(mut a, "/help") == .Redraw
     let text = a.blocks[a.blocks.len() - 1].entry.text.clone()
-    for c in ["/help", "/new", "/clear", "/model", "/resume", "/compact", "/init", "/project", "/skills", "/permissions", "/undo", "/cost", "/exit", "/quit", "/review"] { assert text.contains(c) }
+    for c in ["/help", "/new", "/clear", "/model", "/effort", "/resume", "/compact", "/init", "/project", "/skills", "/permissions", "/undo", "/cost", "/exit", "/quit", "/review"] { assert text.contains(c) }
     assert !text.contains("taken") && !text.contains("two words")
 }
 

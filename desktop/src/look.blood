@@ -1,0 +1,117 @@
+/// The small pieces that every screen shares.
+namespace desktop
+
+pub const MONO: u8 = 16
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+fn ink(mut v: ui.View<Msg>, skin: Skin, c: u32, f: ui.Font) -> ui.StyleId { v.style(ui.Style { color: .Some(rgb(c)), font: f }) }
+/// The text in one line of about `wide` points, ending in … when it does not fit. The library
+/// does not do it, and a name that wraps pushes everything under it.
+pub fn fit(text: str, wide: f32, size: f32, face: u8 = 0) -> str {
+    let used: f32 = 0.0
+    let out = ""
+    for c in text.chars() {
+        let one: std.text.Char = if c == '\n' || c == '\t' { std.text.Char(' ') } else { c }
+        used += size * if face == MONO { 0.603 } else {
+            match one {
+                'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | 'I' | ' ' => 0.28,
+                'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '-' | '/' => 0.38,
+                'm' | 'w' | 'M' | 'W' | '@' => 0.88,
+                x if x >= 'A' && x <= 'Z' => 0.68,
+                x if x <= '~' => 0.535,
+                _ => 0.95,
+            }
+        }
+        if used > wide - size * 0.9 { return "${out.trim_end()}…" }
+        out.push_char(one)
+    }
+    out
+}
+fn space(l: f32, t: f32, r: f32, b: f32) -> ui.Insets { ui.Insets { left: l, top: t, right: r, bottom: b } }
+
+fn line(mut v: ui.View<Msg>, skin: Skin, key: str, upright: bool) {
+    let s = v.style(ui.Style { bg: .Some(rgb(skin.hair)) })
+    if upright { v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: s }) } else { v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: s }) }
+}
+fn symbol(mut v: ui.View<Msg>, skin: Skin, key: str, name: str, size: f32, c: u32) {
+    let s = ink(mut v, skin, c, skin.font(size))
+    // Whole points: on a screen that is not Retina, half a point stretches the drawing and blurs it.
+    // The room around it keeps the wide ones from being shrunk.
+    let side = (size + 6.0).round()
+    v.icon_styled(key, name, ui.Size { w: side, h: side }, ui.IconSpec { pt_size: size, weight: 1 }, s)
+}
+
+/// A row of the sidebar or of a menu.
+fn entry(mut v: ui.View<Msg>, skin: Skin, key: str, icon: str, label: str, hint: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: if on { .Some(rgb(skin.held)) } else { .None }, hover_bg: .Some(rgb(if on { skin.held } else { skin.over })), radius: 6.0 * skin.corner })
+    v.row(key, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 5.5 * skin.air), style: st }) { mut v =>
+        v.on_click(move msg)
+        if icon.len() > 0 { symbol(mut v, skin, "i", icon, 14.0, if on { skin.mark } else { skin.dim }) }
+        let t = ink(mut v, skin, if on { skin.strong } else { skin.bone }, skin.font(13.0)); v.text_box("t", label, .Fill, .Fixed { pt: 17.0 }, t)
+        if hint.len() > 0 { let k = ink(mut v, skin, skin.dim, skin.font(11.0)); v.text("k", hint, k) }
+    }
+}
+
+@derive(Copy, std.Eq)
+enum Weight { Main, Plain, Off }
+fn press(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, hint: str, weight: Weight, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(rgb(if weight == .Main { skin.fill } else { skin.quiet })), hover_bg: .Some(rgb(if weight == .Main { skin.bright } else if weight == .Off { skin.quiet } else { skin.quiet_over })), radius: 6.0 * skin.corner, opacity: if weight == .Off { 0.5 } else { 1.0 } })
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 6.5), style: st }) { mut v =>
+        if weight != .Off { v.on_click(move msg) }
+        let t = ink(mut v, skin, if weight == .Main { skin.on_fill } else { skin.strong }, skin.font(12.5)); v.text("t", label, t)
+        if hint.len() > 0 { let k = ink(mut v, skin, if weight == .Main { skin.on_fill_soft } else { skin.dim }, skin.font(11.0)); v.text("k", hint, k) }
+    }
+}
+/// A word that can be pressed.
+fn word(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, size: f32, c: u32, move msg: Msg) {
+    let st = v.style(ui.Style { hover_bg: .Some(rgb(skin.over)), radius: 5.0 * skin.corner })
+    v.row(key, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 4.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        let t = ink(mut v, skin, c, skin.font(size)); v.text("t", label, t)
+    }
+}
+
+const DRIPS: [(f32, f32); 8] = [(4.5, 4.0), (13.5, 2.0), (18.5, 5.5), (36.5, 3.0), (45.5, 6.0), (59.5, 2.5), (72.5, 4.5), (81.5, 3.0)]
+fn wordmark(mut v: ui.View<Msg>, skin: Skin, cell: f32) {
+    v.canvas("mark", ui.Size { w: cell * 89.0, h: cell * 20.0 }) { mut c, _t =>
+        let o = c.bounds
+        for (x, y, n) in MARK {
+            let top = o.y + (y.to_f32() * 2.0 + 1.0) * cell
+            c.line(ui.canvas.Pt.new(o.x + x.to_f32() * cell, top), ui.canvas.Pt.new(o.x + (x + n).to_f32() * cell, top), ui.canvas.StrokeStyle { width: cell * 2.0 + 0.4, ink: rgb(skin.logo[std.num.min<u64>(y.to_u64(), 4)]) })
+        }
+        for (col, long) in DRIPS {
+            let x = o.x + col * cell
+            let end = o.y + (10.0 + long) * cell
+            c.line(ui.canvas.Pt.new(x, o.y + 9.6 * cell), ui.canvas.Pt.new(x, end), ui.canvas.StrokeStyle { width: cell * 0.42, ink: rgb(skin.logo[3]), caps: 1 })
+            c.line(ui.canvas.Pt.new(x, end), ui.canvas.Pt.new(x, end + cell * 0.3), ui.canvas.StrokeStyle { width: cell * 0.8, ink: rgb(skin.logo[1]), caps: 1 })
+        }
+    }
+}
+
+/// `deepseek/deepseek-v4.1-flash-1214` is `deepseek-v4.1-flash-1214` where there is little room.
+fn short_model(id: str) -> str {
+    let parts = id.split("/")
+    if parts.len() == 0 { "" } else { parts[parts.len() - 1].clone() }
+}
+/// How each level is called, and what to expect from it.
+fn effort_name(level: str) -> str {
+    match level { "" => "Default", "none" => "Off", "minimal" => "Minimal", "low" => "Low", "medium" => "Medium", "high" => "High", "xhigh" => "Extra high", "max" => "Max", _ => level.clone() }
+}
+fn effort_about(level: str, usual: str) -> str {
+    match level {
+        "" => if usual.len() > 0 { "What the model uses by itself: ${std.text.ascii_lower_str(effort_name(usual))}" } else { "What the model uses by itself" },
+        "none" => "Answers without thinking first",
+        "minimal" => "Hardly thinks",
+        "low" => "Quick, for small changes",
+        "medium" => "A balance for everyday work",
+        "high" => "Thinks more, for harder work",
+        "xhigh" => "Thinks for long",
+        "max" => "Thinks the longest. The slowest, and usually the most expensive",
+        _ => "",
+    }
+}
+fn money(dollars: f64) -> str {
+    let s = "$$"
+    std.text.push_f64(mut s, dollars, if dollars >= 0.01 || dollars == 0.0 { 2 } else { 4 })
+    s
+}

@@ -7,7 +7,7 @@ priv struct Declined { what: str }
 
 /// What kind of yes an action needs.
 @derive(Copy, std.Eq)
-priv enum Consent { Edits, Runs, EveryTime }
+priv enum Consent { Edits, Runs, Deletes, EveryTime }
 
 priv const FILE_MAX: u64 = 1_000_000
 priv const READ_MAX: u64 = 8_000_000
@@ -29,7 +29,7 @@ pub fn tool_specs() -> str {
 {"type":"function","function":{"name":"search","description":"Find a plain text in the files, ignoring case. Gives `file:line: text`.","parameters":{"type":"object","properties":{"text":{"type":"string"},"path":{"type":"string","description":"File or folder to search in. Leave it out for everything."}},"required":["text"]}}},
 {"type":"function","function":{"name":"write_file","description":"Create a file, or replace the whole of it. The user sees the change and may refuse it. Only files of a Blood project: .blood, .md, .txt, .json, .csv, .toml, .gitignore.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Like demo/main.blood. The project must exist."},"content":{"type":"string","description":"The whole file"}},"required":["path","content"]}}},
 {"type":"function","function":{"name":"edit_file","description":"Replace one piece of a file. `old` must be exact and appear only once: include lines around it. The user sees the change and may refuse it.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string","description":"Text in the file now, without line numbers"},"new":{"type":"string","description":"Text to put in its place"}},"required":["path","old","new"]}}},
-{"type":"function","function":{"name":"delete_file","description":"Delete one file or one empty folder. The user is always asked.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
+{"type":"function","function":{"name":"delete_file","description":"Delete one file or one empty folder. The user may refuse it.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
 {"type":"function","function":{"name":"new_project","description":"Create a Blood project in its own folder, with main.blood and package.blood.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"Lowercase letters, digits and `-`, starting with a letter"}},"required":["name"]}}},
 {"type":"function","function":{"name":"blood","description":"Use the Blood compiler on a project. `run` and `test` have no keyboard input and no screen control, so programs must finish by themselves; `run` is stopped after 60 seconds.","parameters":{"type":"object","properties":{"command":{"type":"string","enum":["check","lint","test","build","run"]},"project":{"type":"string","description":"Folder name of the project"},"args":{"type":"array","items":{"type":"string"},"description":"Arguments for the program, only with `run`"}},"required":["command","project"]}}},
 {"type":"function","function":{"name":"add_package","description":"Add one of Blood's own packages to a project. The user is always asked. Look for it first with blood_docs.","parameters":{"type":"object","properties":{"project":{"type":"string"},"name":{"type":"string","description":"Like regex or http"}},"required":["project","name"]}}},
@@ -150,12 +150,14 @@ priv fn permit(mut desk: Desk, need: Consent, title: str, detail: str, what: str
     needs { Front } fails { Declined, Stopped } {
     if need == Consent.Edits && desk.edits_ok { return }
     if need == Consent.Runs && desk.runs_ok { return }
+    if need == Consent.Deletes && desk.deletes_ok { return }
     let answer = Front.ask(Ask { title: title.clone(), detail: detail.clone(), session: need != Consent.EveryTime })?
     if std.tasks.scope_cancelled() { fail Stopped {} }
     if answer == Answer.No { fail Declined { what: what.clone() } }
     if answer == Answer.Always {
         if need == Consent.Edits { desk.edits_ok = true }
         if need == Consent.Runs { desk.runs_ok = true }
+        if need == Consent.Deletes { desk.deletes_ok = true }
     }
 }
 
@@ -510,7 +512,7 @@ priv fn delete_file(mut desk: Desk, path: str) -> ToolResult
     if place.stat is .None { fail Refused { why: "$name does not exist" } }
     if place.is_dir() {
         check_empty_folder(place)?
-        permit(mut desk, .EveryTime, "Delete the empty folder $name?", "", "delete $name")?
+        permit(mut desk, .Deletes, "Delete the empty folder $name?", "", "delete $name")?
         let now = locate(desk.root, place.rel)?
         if !now.is_dir() { fail Refused { why: "$name changed in the meantime" } }
         check_empty_folder(now)?
@@ -521,7 +523,9 @@ priv fn delete_file(mut desk: Desk, path: str) -> ToolResult
         let before = text_if_any(place)
         if before is .Some(_) { show_diff(name, before, "") }
         let detail = if before is .Some(_) { "/undo can restore it." } else { "This is not a small text file: /undo cannot restore it." }
-        permit(mut desk, .EveryTime, "Delete $name?", detail, "delete $name")?
+        // What cannot come back, or decides the rules of a project, is never deleted without asking.
+        let need = if before is .Some(_) && !is_manifest(place) { Consent.Deletes } else { Consent.EveryTime }
+        permit(mut desk, need, "Delete $name?", detail, "delete $name")?
         let now = locate(desk.root, place.rel)?
         if !now.is_file() || !same_file(now, place) || text_if_any(now) != before {
             fail Refused { why: "$name changed in the meantime" }

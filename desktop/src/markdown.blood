@@ -1,0 +1,134 @@
+/// The light Markdown of a reply, cut into pieces that the window can draw.
+namespace desktop
+
+@derive(Copy, std.Eq)
+pub enum Shape { Text, Head, Item, Code }
+
+@derive(Copy, std.Eq)
+pub enum Look { Plain, Bold, Code }
+/// A stretch of a line with one look.
+pub struct Part { pub look: Look, pub text: str }
+
+/// `text` is what is read, without marks. `parts` is the same, cut by its looks.
+pub struct Piece { pub shape: Shape, pub mark: str, pub text: str, pub parts: Vec<Part> = [] }
+
+/// The number or dot that starts a list item, and the rest of the line.
+priv fn item(line: str) -> Option<(str, str)> {
+    for dot in ["- ", "* ", "+ "] { if line.starts_with(dot) { return .Some(("•", line[2..line.len()].clone())) } }
+    let digits = 0u64
+    while digits < line.len() && digits < 3 && line.byte(digits) >= '0' && line.byte(digits) <= '9' { digits += 1 }
+    if digits == 0 || !line[digits..line.len()].starts_with(". ") { return .None }
+    .Some((line[0..digits + 1].clone(), line[digits + 2..line.len()].clone()))
+}
+
+/// Takes the marks of bold and code out of a line. One that is not closed yet counts to the end,
+/// because replies arrive bit by bit.
+pub fn inline(line: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let bold = false
+    let code = false
+    let from = 0u64
+    let i = 0u64
+    while i <= line.len() {
+        let end = i == line.len()
+        let tick = !end && line.byte(i) == '`'
+        let stars = !code && i + 1 < line.len() && line.byte(i) == '*' && line.byte(i + 1) == '*'
+        // `2 ** 3` is not bold.
+        let real = tick || stars && (bold || i + 2 < line.len() && line.byte(i + 2) != ' ')
+        if !end && !real { i += if stars { 2 } else { 1 }; continue }
+        if i > from { out.push(Part { look: if code { Look.Code } else if bold { Look.Bold } else { Look.Plain }, text: line[from..i].clone() }) }
+        if tick { code = !code }
+        if stars { bold = !bold }
+        i += if stars { 2 } else { 1 }
+        from = i
+    }
+    out
+}
+
+/// What goes together when the lines are broken, each with its space, if it has one. A word longer
+/// than `most` letters is cut.
+pub fn words(parts: Vec<Part>, most: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for p in parts {
+        let word = ""
+        let n = 0u64
+        for c in p.text.chars() {
+            word.push_char(c)
+            n += 1
+            // Chinese and Japanese have no spaces.
+            if c == ' ' || c >= '\u{2e80}' || n >= most { out.push(Part { look: p.look, text: word.clone() }); word = ""; n = 0 }
+        }
+        if word.len() > 0 { out.push(Part { look: p.look, text: move word }) }
+    }
+    out
+}
+
+/// Where each line starts. `sizes` has the width of each word without its space, the width of the
+/// space, and whether a line may end after it.
+pub fn breaks(sizes: Vec<(f32, f32, bool)>, wide: f32) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let used: f32 = 0.0
+    let i = 0u64
+    while i < sizes.len() {
+        // `tip` and the comma after it do not come apart.
+        let end = i
+        let (first, gap, can) = sizes[i]
+        let whole = first
+        let after = gap
+        let loose = can
+        while !loose && end + 1 < sizes.len() { end += 1; let (w, g, c) = sizes[end]; whole += after + w; after = g; loose = c }
+        if used > 0.0 && used + whole > wide { out.push(i); used = 0.0 }
+        used += whole + after
+        i = end + 1
+    }
+    out
+}
+
+pub fn pieces(text: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let code = false
+    let joined = false
+    for raw in text.split("\n") {
+        let line = raw.trim_start()
+        if line.starts_with("```") {
+            code = !code
+            if code { out.push(Piece { shape: .Code, mark: "", text: "" }) }
+            joined = false
+            continue
+        }
+        if code {
+            let last = out.len() - 1
+            if out[last].text.len() > 0 { out[last].text.push("\n") }
+            out[last].text.push(raw)
+            continue
+        }
+        if line.trim_end().len() == 0 { joined = false; continue }
+        if line.starts_with("#") {
+            let hashes = 0u64
+            while hashes < line.len() && line.byte(hashes) == '#' { hashes += 1 }
+            out.push(Piece { shape: .Head, mark: "", text: line[hashes..line.len()].trim().clone() })
+            joined = false
+            continue
+        }
+        if item(line) is .Some(found) {
+            let (mark, rest) = found
+            out.push(Piece { shape: .Item, mark, text: rest })
+            joined = true
+            continue
+        }
+        if joined {
+            let last = out.len() - 1
+            out[last].text.push(" ")
+            out[last].text.push(line)
+        } else {
+            out.push(Piece { shape: .Text, mark: "", text: line.clone() })
+            joined = true
+        }
+    }
+    for i in 0..out.len() {
+        if out[i].shape == .Code { continue }
+        out[i].parts = inline(out[i].text)
+        out[i].text = std.text.join([p.text.clone() for p in out[i].parts], "")
+    }
+    out
+}

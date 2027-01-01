@@ -1,18 +1,17 @@
 <!doctype html>
-<!-- data-release: "soon" before the code is public, "open" once the repository and install.sh are. -->
-<html lang="en" data-release="open">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bloodthrall, a coding agent that only writes Blood</title>
-<meta name="description" content="A terminal coding agent for the Blood language, written in Blood. It writes the code and its tests, asks before every change, and runs the compiler on its own work.">
+<meta name="description" content="A coding agent for the Blood language, as a Mac app and as a terminal command. It writes the code and its tests, asks before every change, and runs the compiler on its own work.">
 <link rel="canonical" href="https://bloodthrall.pages.dev/">
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Bloodthrall">
 <meta property="og:title" content="Bloodthrall, a coding agent that only writes Blood">
-<meta property="og:description" content="A terminal coding agent for the Blood language, written in Blood. It writes the code and its tests, asks before every change, and runs the compiler on its own work.">
+<meta property="og:description" content="A coding agent for the Blood language, as a Mac app and as a terminal command. It writes the code and its tests, asks before every change, and runs the compiler on its own work.">
 <meta property="og:url" content="https://bloodthrall.pages.dev/">
 <meta property="og:image" content="https://bloodthrall.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
@@ -33,11 +32,11 @@
 <header class="hero">
   <canvas aria-hidden="true"></canvas>
   <nav aria-label="Main">
-    <a href="#session">Session</a>
+    <a href="#desktop">Desktop</a>
+    <a href="#cli">CLI</a>
     <a href="#sandbox">Sandbox</a>
     <a href="#models">Models</a>
-    <a class="if-soon" href="#install">Release</a>
-    <a class="if-open" href="#install">Install</a>
+    <a href="#install">Install</a>
     <span class="far">
       <a href="https://github.com/MitsuriKan255/bloodthrall">GitHub</a>
       <a href="https://ko-fi.com/mitsurikan255">Ko-fi</a>
@@ -48,21 +47,29 @@
     <svg class="stacked" viewBox="0 0 49 24" fill="none" stroke-width="2.03" aria-hidden="true" focusable="false"><path class="thin" stroke="#71000d" stroke-width=".16" d="M6 .8H6.7V2M6 1.2H6.3V2M10 .8H10.7V2M10 1.2H10.3V2M23 .8H23.7V2M23 1.2H23.3V2M32 .8H32.7V2M32 1.2H32.3V2M40 .8H40.7V2M40 1.2H40.3V2M3 2.8H2.3V4M3 3.2H2.7V4M3 2.8H4M3 3.2H4M4 2.8H5M4 3.2H5M7 2.8H7.7V4M7 3.2H7.3V4M10.3 2V4M10.7 2V4M19 2.8H18.3V4M19 3.2H18.7V4M19 2.8H20M19 3.2H20M20 2.8H21M20 3.2H21M21 2.8H22M21 3.2H22M24 2.8H24.7V4M24 3.2H24.3V4M28 2.8H27.3V4M28 3.2H27.7V4M28 2.8H29M28 3.2H29M29 2.8H30M29 3.2H30M30 2.8H31M30 3.2H31M33 2.8H33.7V4M33 3.2H33.3V4M37 2.8H36.3V4M37 3.2H36.7V4M37 2.8H38M37 3.2H38M38 2.8H39M38 3.2H39M41 2.8H41.7V4M41 3.2H41.3V4M7 4.8H6.3V6M7 5.2H6.7V6M7 5.2H7.7V4M7 4.8H7.3V4M10.3 4V6M10.7 4V6M18.3 4V6M18.7 4V6M24.3 4V6M24.7 4V6M27.3 4V6M27.7 4V6M33.3 4V6M33.7 4V6M36.3 4V6M36.7 4V6M41.3 4V6M41.7 4V6M3 6.8H2.3V8M3 7.2H2.7V8M3 6.8H4M3 7.2H4M4 6.8H5M4 7.2H5M7 6.8H7.7V8M7 7.2H7.3V8M10.3 6V8M10.7 6V8M18.3 6V8M18.7 6V8M24.3 6V8M24.7 6V8M27.3 6V8M27.7 6V8M33.3 6V8M33.7 6V8M36.3 6V8M36.7 6V8M41.3 6V8M41.7 6V8M7 8.8H6.3V10M7 9.2H6.7V10M7 9.2H7.7V8M7 8.8H7.3V8M15 8.8H15.7V10M15 9.2H15.3V10M17 9.2H16.3V8M17 8.8H16.7V8M24 8.8H23.3V10M24 9.2H23.7V10M24 9.2H24.7V8M24 8.8H24.3V8M26 9.2H25.3V8M26 8.8H25.7V8M33 8.8H32.3V10M33 9.2H32.7V10M33 9.2H33.7V8M33 8.8H33.3V8M41 8.8H40.3V10M41 9.2H40.7V10M41 9.2H41.7V8M41 8.8H41.3V8M1 11.2H.3V10M1 10.8H.7V10M1 10.8H2M1 11.2H2M2 10.8H3M2 11.2H3M3 10.8H4M3 11.2H4M4 10.8H5M4 11.2H5M5 10.8H6M5 11.2H6M6 11.2H6.7V10M6 10.8H6.3V10M9 11.2H8.3V10M9 10.8H8.7V10M9 10.8H10M9 11.2H10M10 10.8H11M10 11.2H11M11 10.8H12M11 11.2H12M12 10.8H13M12 11.2H13M13 10.8H14M13 11.2H14M14 10.8H15M14 11.2H15M15 11.2H15.7V10M15 10.8H15.3V10M18 11.2H17.3V10M18 10.8H17.7V10M18 10.8H19M18 11.2H19M19 10.8H20M19 11.2H20M20 10.8H21M20 11.2H21M21 10.8H22M21 11.2H22M22 10.8H23M22 11.2H23M23 11.2H23.7V10M23 10.8H23.3V10M27 11.2H26.3V10M27 10.8H26.7V10M27 10.8H28M27 11.2H28M28 10.8H29M28 11.2H29M29 10.8H30M29 11.2H30M30 10.8H31M30 11.2H31M31 10.8H32M31 11.2H32M32 11.2H32.7V10M32 10.8H32.3V10M35 11.2H34.3V10M35 10.8H34.7V10M35 10.8H36M35 11.2H36M36 10.8H37M36 11.2H37M37 10.8H38M37 11.2H38M38 10.8H39M38 11.2H39M39 10.8H40M39 11.2H40M40 11.2H40.7V10M40 10.8H40.3V10M8 12.8H8.7V14M8 13.2H8.3V14M11 12.8H11.7V14M11 13.2H11.3V14M16 12.8H16.7V14M16 13.2H16.3V14M23 12.8H23.7V14M23 13.2H23.3V14M31 12.8H31.7V14M31 13.2H31.3V14M35 12.8H35.7V14M35 13.2H35.3V14M43 12.8H43.7V14M43 13.2H43.3V14M1 15.2H.3V14M1 14.8H.7V14M1 14.8H2M1 15.2H2M2 14.8H3M2 15.2H3M6 14.8H5.3V16M6 15.2H5.7V16M6 14.8H7M6 15.2H7M7 14.8H8M7 15.2H8M8 15.2H8.7V14M8 14.8H8.3V14M11.3 14V16M11.7 14V16M16.3 14V16M16.7 14V16M20 14.8H19.3V16M20 15.2H19.7V16M20 14.8H21M20 15.2H21M21 14.8H22M21 15.2H22M24 14.8H24.7V16M24 15.2H24.3V16M28 14.8H27.3V16M28 15.2H27.7V16M28 14.8H29M28 15.2H29M29 14.8H30M29 15.2H30M32 14.8H32.7V16M32 15.2H32.3V16M35.3 14V16M35.7 14V16M43.3 14V16M43.7 14V16M5.3 16V18M5.7 16V18M16.3 16V18M16.7 16V18M24 16.8H23.3V18M24 17.2H23.7V18M24 17.2H24.7V16M24 16.8H24.3V16M32.3 16V18M32.7 16V18M35.3 16V18M35.7 16V18M43.3 16V18M43.7 16V18M5.3 18V20M5.7 18V20M12 18.8H11.3V20M12 19.2H11.7V20M12 18.8H13M12 19.2H13M13 18.8H14M13 19.2H14M16.3 18V20M16.7 18V20M20 18.8H19.3V20M20 19.2H19.7V20M20 18.8H21M20 19.2H21M21 18.8H22M21 19.2H22M24 18.8H24.7V20M24 19.2H24.3V20M28 18.8H27.3V20M28 19.2H27.7V20M28 18.8H29M28 19.2H29M29 18.8H30M29 19.2H30M32.3 18V20M32.7 18V20M35.3 18V20M35.7 18V20M43.3 18V20M43.7 18V20M5.3 20V22M5.7 20V22M11.3 20V22M11.7 20V22M16.3 20V22M16.7 20V22M19.3 20V22M19.7 20V22M24.3 20V22M24.7 20V22M27.3 20V22M27.7 20V22M32.3 20V22M32.7 20V22M40 20.8H40.7V22M40 21.2H40.3V22M48 20.8H48.7V22M48 21.2H48.3V22M4 23.2H3.3V22M4 22.8H3.7V22M4 22.8H5M4 23.2H5M5 23.2H5.7V22M5 22.8H5.3V22M10 23.2H9.3V22M10 22.8H9.7V22M10 22.8H11M10 23.2H11M11 23.2H11.7V22M11 22.8H11.3V22M15 23.2H14.3V22M15 22.8H14.7V22M15 22.8H16M15 23.2H16M16 23.2H16.7V22M16 22.8H16.3V22M18 23.2H17.3V22M18 22.8H17.7V22M18 22.8H19M18 23.2H19M19 23.2H19.7V22M19 22.8H19.3V22M23 23.2H22.3V22M23 22.8H22.7V22M23 22.8H24M23 23.2H24M24 23.2H24.7V22M24 22.8H24.3V22M26 23.2H25.3V22M26 22.8H25.7V22M26 22.8H27M26 23.2H27M27 23.2H27.7V22M27 22.8H27.3V22M31 23.2H30.3V22M31 22.8H30.7V22M31 22.8H32M31 23.2H32M32 23.2H32.7V22M32 22.8H32.3V22M34 23.2H33.3V22M34 22.8H33.7V22M34 22.8H35M34 23.2H35M35 22.8H36M35 23.2H36M36 22.8H37M36 23.2H37M37 22.8H38M37 23.2H38M38 22.8H39M38 23.2H39M39 22.8H40M39 23.2H40M40 23.2H40.7V22M40 22.8H40.3V22M42 23.2H41.3V22M42 22.8H41.7V22M42 22.8H43M42 23.2H43M43 22.8H44M43 23.2H44M44 22.8H45M44 23.2H45M45 22.8H46M45 23.2H46M46 22.8H47M46 23.2H47M47 22.8H48M47 23.2H48M48 23.2H48.7V22M48 22.8H48.3V22"/><path stroke="#ff2e3e" d="M0 1h6M8 1h2M17 1h6M26 1h6M34 1h6"/><path stroke="#fb1125" d="M0 3h2M5 3h2M8 3h2M16 3h2M22 3h2M25 3h2M31 3h2M34 3h2M39 3h2"/><path stroke="#e10c1f" d="M0 5h6M8 5h2M16 5h2M22 5h2M25 5h2M31 5h2M34 5h2M39 5h2"/><path stroke="#c60619" d="M0 7h2M5 7h2M8 7h2M16 7h2M22 7h2M25 7h2M31 7h2M34 7h2M39 7h2"/><path stroke="#ac0113" d="M0 9h6M8 9h7M17 9h6M26 9h6M34 9h6"/><path stroke="#ff2e3e" d="M0 13h8M9 13h2M14 13h2M17 13h6M26 13h5M33 13h2M41 13h2"/><path stroke="#fb1125" d="M3 15h2M9 15h2M14 15h2M17 15h2M22 15h2M25 15h2M30 15h2M33 15h2M41 15h2"/><path stroke="#e10c1f" d="M3 17h2M9 17h7M17 17h6M25 17h7M33 17h2M41 17h2"/><path stroke="#c60619" d="M3 19h2M9 19h2M14 19h2M17 19h2M22 19h2M25 19h2M30 19h2M33 19h2M41 19h2"/><path stroke="#ac0113" d="M3 21h2M9 21h2M14 21h2M17 21h2M22 21h2M25 21h2M30 21h2M33 21h7M41 21h7"/><path class="hang" stroke="#e80d21" stroke-width=".4" stroke-linecap="round" d="M9.5 22v5.7M15.5 22v5.3M23.5 22v3.9M31.5 22v4.5M36.5 22v3.3M45.5 22v5.9"/></svg>
   </h1>
   <div class="offer">
-    <p class="lead">A coding agent for your terminal that writes Blood, and nothing but Blood.</p>
+    <p class="lead">A coding agent that writes Blood, and nothing but Blood. On your Mac, or in your terminal.</p>
     <dl class="facts">
       <div><dt>[Writes]</dt><dd>Blood, with tests. It is written in Blood too.</dd></div>
-      <div><dt>[Models]</dt><dd>OpenRouter, Ollama, LM Studio, or any OpenAI-compatible API</dd></div>
-      <div><dt>[Runs on]</dt><dd>macOS on Apple Silicon, and Linux as a beta. Windows and a desktop app are coming soon.</dd></div>
+      <div><dt>[Models]</dt><dd>OpenRouter, Anthropic, OpenAI, Gemini and others, or a model on your own computer</dd></div>
       <div><dt>[Price]</dt><dd>Free, under the MIT license</dd></div>
     </dl>
   </div>
-  <div class="prompt if-soon">
-    <p class="typed">Public release coming <span class="nb">soon<span class="caret"></span></span></p>
-    <p class="acts"><a class="key" href="#session">See a session</a> <a class="key plain" href="https://ko-fi.com/mitsurikan255">Support it on Ko-fi</a></p>
-  </div>
-  <div class="prompt if-open">
-    <p class="typed"><code>curl -fsSL https://bloodthrall.pages.dev/<wbr>install.sh | sh</code></p>
-    <p class="acts"><button class="key" type="button" data-copy hidden>Copy</button> <a class="key plain" href="https://github.com/MitsuriKan255/bloodthrall">GitHub</a></p>
+  <div class="choose">
+    <section aria-labelledby="get-desktop">
+      <h2 id="get-desktop"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 4h28v24H2zM4 10v16h7V10zM13 10v16h15V10z"/><path d="M15 13h11v2H15zM15 17h8v2h-8zM15 21h5v2h-5z"/></svg> Desktop</h2>
+      <p>The Mac app. Sessions in tabs, the changes next to the conversation, and your own colors.</p>
+      <p class="acts"><a class="key" href="https://github.com/MitsuriKan255/bloodthrall/releases/latest/download/bloodthrall-desktop-macos-arm64.dmg">Download for Mac</a> <a class="key plain" href="#desktop">See it</a></p>
+      <p class="on">macOS 15 or later, on Apple Silicon</p>
+    </section>
+    <section aria-labelledby="get-cli">
+      <h2 id="get-cli"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 4h28v24H2zM4 6v20h24V6z"/><path d="M7 10h3v3H7zM10 13h3v3h-3zM13 16h3v3h-3zM10 19h3v3h-3zM18 20h7v2h-7z"/></svg> CLI</h2>
+      <p>The <code>bloodthrall</code> command, for working entirely in the terminal.</p>
+      <div class="command">
+        <code>curl -fsSL https://bloodthrall.pages.dev/<wbr>install.sh | sh</code>
+        <button class="key plain" type="button" data-copy hidden>Copy</button>
+      </div>
+      <p class="on">macOS on Apple Silicon, and Linux as a beta. <a href="#cli">See it</a></p>
+    </section>
   </div>
   <div class="status">
     <p>For <a href="https://blood-lang.org">Blood</a> 0.0.30</p>
@@ -72,9 +79,28 @@
 
 <main id="main">
 
-<section id="session" class="session">
-  <h2>One request, start to finish</h2>
-  <p class="intro">A session recorded from the real program, shortened and with notes. The replies of the model were scripted. The code, the compiler’s message and the test results are real.</p>
+<section id="desktop" class="desktop">
+  <h2>Bloodthrall Desktop</h2>
+  <p class="intro">A native Mac app, also written in Blood. This is the real app. The replies of the model were scripted for the picture.</p>
+  <figure><img src="/desktop-session.webp" width="2080" height="1300" alt="Bloodthrall Desktop. In the middle, a session that wrote a tip calculator, corrected an error of the compiler and now asks to run the tests. On the right, the changes of each file."></figure>
+  <dl class="limits">
+    <div><dt>Several sessions at once</dt><dd>Each one in its tab. If a session in the background needs your approval, or finishes, you get a notification.</dd></div>
+    <div><dt>The changes in view</dt><dd>What the agent adds and removes in each file stays in a panel next to the conversation.</dd></div>
+    <div><dt>You set what it may do</dt><dd>Changing files, running programs and deleting: for each, choose between asking you, allowing it for the session, or always.</dd></div>
+    <div><dt>No terminal needed</dt><dd>The work folder, the provider, the key and the model are chosen in the window.</dd></div>
+  </dl>
+  <div class="themes">
+    <div>
+      <h3>In your colors</h3>
+      <p>There are 11 themes, light and dark. Or choose a background, a text and an accent color, and the app derives the rest and keeps it readable. Fonts, sizes, spacing and corners can be changed too.</p>
+    </div>
+    <figure><img src="/desktop-themes.webp" width="2080" height="1300" loading="lazy" alt="The Appearance settings: eleven themes, and a grid to choose the background, text and accent colors."></figure>
+  </div>
+</section>
+
+<section id="cli" class="session">
+  <h2>Bloodthrall CLI</h2>
+  <p class="intro">The same agent in your terminal. This is one request from start to finish, recorded from the real program, shortened and with notes. The replies of the model were scripted. The code, the compiler’s message and the test results are real.</p>
 
   <div class="turn">
     <div class="note">
@@ -196,7 +222,7 @@
 
 <section id="docs" class="docs">
   <h2>It looks it up</h2>
-  <p class="intro">The agent is told not to trust its memory of Blood. It can search the documentation of the compiler you have installed, so the answers match your version.</p>
+  <p class="intro">From here on, everything is the same in Desktop and in the CLI. The agent is told not to trust its memory of Blood. It can search the documentation of the compiler you have installed, so the answers match your version.</p>
   <ul>
     <li>
       <div class="term"><p class="step">look up guide ownership</p>
@@ -256,11 +282,12 @@
 
 <section id="models" class="models">
   <h2>Use the model you want</h2>
-  <p class="intro">In the cloud or on your own computer. The model has to support tool calling. Change it at any time with <code>/model</code>.</p>
+  <p class="intro">In the cloud or on your own computer. The model has to support tool calling. Each provider keeps its own key and its own model, and you can change at any time.</p>
   <table>
     <thead><tr><th scope="col">Where it runs</th><th scope="col">Key</th><th scope="col">Cost</th></tr></thead>
     <tbody>
       <tr><th scope="row">OpenRouter</th><td data-h="Key">Your own, kept in your keychain</td><td data-h="Cost">Billed by OpenRouter at the model’s price. The default is DeepSeek V4.1 Flash 1214.</td></tr>
+      <tr><th scope="row">Anthropic, OpenAI, Gemini</th><td data-h="Key">Your own for each, kept in your keychain</td><td data-h="Cost">Billed by each provider. Also DeepSeek, xAI, Mistral, Groq, Moonshot AI, Z.ai, Cerebras, Together AI and Fireworks AI.</td></tr>
       <tr><th scope="row">Ollama, LM Studio</th><td data-h="Key">None</td><td data-h="Cost">None. The model runs on your computer.</td></tr>
       <tr><th scope="row">Another API</th><td data-h="Key">If the service asks for one</td><td data-h="Cost">Set by the service. It must be OpenAI-compatible.</td></tr>
     </tbody>
@@ -282,37 +309,47 @@
 </section>
 
 <section id="install" class="install">
-  <h2 class="if-soon">Coming soon</h2>
-  <h2 class="if-open">Install it</h2>
-  <p class="intro if-soon">Bloodthrall is not public yet. It will be free, with its source code under the MIT license. Until then, you can support the work on Ko-fi.</p>
-  <p class="intro if-open">One command, and nothing to compile.</p>
-
-  <div class="prompt if-soon">
-    <p class="typed">waiting for the public <span class="nb">release<span class="caret"></span></span></p>
-    <p class="acts"><a class="key" href="https://ko-fi.com/mitsurikan255">Support it on Ko-fi</a></p>
-  </div>
-  <div class="prompt if-open">
-    <p class="typed"><code>curl -fsSL https://bloodthrall.pages.dev/<wbr>install.sh | sh</code></p>
-    <p class="acts"><button class="key" type="button" data-copy hidden>Copy</button> <a class="key plain" href="/install.sh">Read the script</a></p>
+  <h2>Install it</h2>
+  <p class="intro">Install one, or both. They share the settings, the keys and the saved sessions, and there is nothing to compile.</p>
+  <div class="pair">
+    <div>
+      <h3>Desktop</h3>
+      <p class="acts"><a class="key" href="https://github.com/MitsuriKan255/bloodthrall/releases/latest/download/bloodthrall-desktop-macos-arm64.dmg">Download for Mac</a></p>
+      <p>Open the file and drag Bloodthrall to Applications. Apple has not notarised it, so macOS blocks the first opening: allow it with <b>Open Anyway</b>, in System Settings, Privacy &amp; Security.</p>
+      <p>This command installs it in Applications, without that step:</p>
+      <div class="command">
+        <code>curl -fsSL https://bloodthrall.pages.dev/<wbr>install.sh | sh -s -- <b class="nb">--desktop</b></code>
+        <button class="key plain" type="button" data-copy hidden>Copy</button>
+      </div>
+    </div>
+    <div>
+      <h3>CLI</h3>
+      <p>For macOS and Linux. When it ends, run <code>bloodthrall</code>.</p>
+      <div class="command">
+        <code>curl -fsSL https://bloodthrall.pages.dev/<wbr>install.sh | sh</code>
+        <button class="key plain" type="button" data-copy hidden>Copy</button>
+      </div>
+      <p>Both commands use the same script, which checks the download before it installs anything. You can <a href="/install.sh">read it</a> first.</p>
+    </div>
   </div>
 
   <div class="needs">
     <div>
       <h3>Platforms</h3>
       <dl>
-        <div class="now"><dt>macOS, Apple Silicon</dt><dd><span class="if-soon">At launch</span><span class="if-open">Available</span></dd></div>
-        <div class="now"><dt>Linux, x86_64 and ARM64</dt><dd>Beta</dd></div>
-        <div><dt>Windows</dt><dd>Coming soon</dd></div>
-        <div><dt>Desktop app</dt><dd>Coming soon</dd></div>
+        <div class="now"><dt>Desktop, macOS</dt><dd>Available</dd></div>
+        <div class="now"><dt>CLI, macOS</dt><dd>Available</dd></div>
+        <div class="now"><dt>CLI, Linux x86_64 and ARM64</dt><dd>Beta</dd></div>
+        <div><dt>CLI, Windows</dt><dd>Coming soon</dd></div>
       </dl>
     </div>
     <div>
       <h3>What it needs</h3>
       <ul>
-        <li>macOS 15 or later on Apple Silicon, or Linux with glibc 2.38 or later, such as Ubuntu 24.04</li>
+        <li>macOS 15 or later on Apple Silicon or, for the CLI, Linux with glibc 2.38 or later, such as Ubuntu 24.04</li>
         <li><a href="https://blood-lang.org">Blood</a> 0.0.30. The installer offers to install it.</li>
         <li>To build programs, the Xcode Command Line Tools on macOS, or Clang, Git and <code>bubblewrap</code> on Linux</li>
-        <li>A model: an OpenRouter key, Ollama, LM Studio, or another compatible API</li>
+        <li>A model: a key of OpenRouter or another provider, or a local one in Ollama or LM Studio</li>
       </ul>
     </div>
   </div>
@@ -322,8 +359,16 @@
   <h2>Questions</h2>
   <div>
     <details>
+      <summary>Desktop or CLI?</summary>
+      <p>They run the same agent, with the same limits. Choose Desktop for a Mac app with tabs and a panel of changes. Choose the CLI if you work in a terminal, or use Linux. Neither needs the other.</p>
+    </details>
+    <details>
       <summary>Is it free?</summary>
-      <p>Yes. The code is under the MIT License. You only pay your model provider, if it charges, and <code>/model</code> shows the price before you change.</p>
+      <p>Yes. The code is under the MIT License. You only pay your model provider, if it charges.</p>
+    </details>
+    <details>
+      <summary>Can I use my Claude or ChatGPT subscription?</summary>
+      <p>No. The providers bill their APIs separately, so you need an API key. Setting a spending limit on it is recommended.</p>
     </details>
     <details>
       <summary>Can it write other languages?</summary>
@@ -335,15 +380,15 @@
     </details>
     <details>
       <summary>Can it change files without asking?</summary>
-      <p>Only if you allow it. Each change is shown first, and you can approve one or all of those in the session. It cannot write outside its folders in either case.</p>
+      <p>Only if you allow it. Each change is shown first, and you can approve one, or all of that kind. It cannot write outside its folders in either case.</p>
     </details>
     <details>
       <summary>Will it run on Windows?</summary>
-      <p>That version is planned and has no date. A desktop app for the Mac is in development.</p>
+      <p>A version of the CLI is planned and has no date. Desktop is only for the Mac.</p>
     </details>
     <details>
       <summary>How do I remove it?</summary>
-      <p>Delete the command, its folder and the stored key. The <a href="https://github.com/MitsuriKan255/bloodthrall#uninstalling">instructions</a> list each step. Your projects are not touched.</p>
+      <p>Move the app to the Trash, or delete the command and its folder. Then delete the stored keys and settings. The <a href="https://github.com/MitsuriKan255/bloodthrall#uninstalling">instructions</a> list each step. Your projects are not touched.</p>
     </details>
   </div>
 </section>
@@ -353,6 +398,8 @@
   <nav class="map-of-site" aria-label="Site">
     <ul>
       <li><b>Project</b></li>
+      <li><a href="/#desktop">Bloodthrall Desktop</a></li>
+      <li><a href="/#cli">Bloodthrall CLI</a></li>
       <li><a href="/#install">Install</a></li>
       <li><a href="https://github.com/MitsuriKan255/bloodthrall">Source code</a></li>
       <li><a href="https://github.com/MitsuriKan255/bloodthrall/releases">Releases</a></li>
@@ -373,7 +420,7 @@
       <li><a href="https://github.com/MitsuriKan255/bloodthrall/blob/main/TRADEMARKS.md">Name and logo</a></li>
     </ul>
   </nav>
-  <p>Bloodthrall is an independent project. It is not affiliated with Anomaly, the makers of Blood, or with OpenRouter.</p>
+  <p>Bloodthrall is an independent project. It is not affiliated with Anomaly, the makers of Blood, or with any of the model providers it works with.</p>
   <p>© 2027 MitsuriKan255. This site sets no cookies and has no analytics.</p>
 </footer>
 </div>

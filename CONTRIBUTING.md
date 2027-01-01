@@ -4,7 +4,7 @@ Bug reports, suggestions and pull requests are welcome.
 
 ## Reporting issues
 
-Include the steps to reproduce the issue, the expected and actual results, and the output of `blood --version` and `bloodthrall --version`, together with the name and version of your system. Remove credentials and personal data before submitting. Security vulnerabilities must be reported as described in [SECURITY.md](SECURITY.md).
+Include the steps to reproduce the issue, the expected and actual results, whether it happened in Desktop or in the CLI, the version of each (`blood --version`, and `bloodthrall --version` or Settings › About), together with the name and version of your system. Remove credentials and personal data before submitting. Security vulnerabilities must be reported as described in [SECURITY.md](SECURITY.md).
 
 ## Submitting changes
 
@@ -19,6 +19,8 @@ Include the steps to reproduce the issue, the expected and actual results, and t
    ```bash
    blood build --release && python3 tests/run.py
    ```
+
+   After a change to `desktop/`, run the first command in that folder too, and the [tests of the window](README.md#window-of-bloodthrall-desktop).
 
    To run a single end-to-end case, pass its name: `python3 tests/run.py errors`.
 4. Open a pull request that describes the change and its effect on users.

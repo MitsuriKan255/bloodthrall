@@ -79,7 +79,7 @@ function lay() {
   measure();
   const r = vein.getBoundingClientRect();
   run = { top: r.top + scrollY, height: r.height };
-  heads = [...document.querySelectorAll("h2")].map(h => [h, h.getBoundingClientRect().top + scrollY - run.top + h.offsetHeight / 2]);
+  heads = [...document.querySelectorAll("main h2")].map(h => [h, h.getBoundingClientRect().top + scrollY - run.top + h.offsetHeight / 2]);
 }
 function flow() {
   // Two thirds of the window, and all of it when the page runs out.
@@ -123,7 +123,7 @@ pause?.addEventListener("click", () => {
 const copies = document.querySelectorAll("[data-copy]");
 for (const b of copies) b.hidden = false;
 for (const b of copies) b.addEventListener("click", async () => {
-  const command = b.closest(".prompt").querySelector("code"), said = document.getElementById("said");
+  const command = b.closest(".command").querySelector("code"), said = document.getElementById("said");
   try {
     await navigator.clipboard.writeText(command.textContent);
     b.textContent = "Copied";

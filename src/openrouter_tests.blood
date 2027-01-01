@@ -91,14 +91,14 @@ test "the history message has calls, null content and valid arguments" {
 }
 
 test "the stream options are added to the request" {
-    let body = stream_body(r#"{"model":"m"}"#, true) ?? ""
+    let body = stream_body(r#"{"model":"m"}"#, Server.official()) ?? ""
     assert std.json.Value.parse(body)?.is_object()
     assert body.starts_with(r#"{"model":"m","stream":true"#) && body.contains(r#""data_collection":"deny""#)
-    assert stream_body("[1]", true) is .None
+    assert stream_body("[1]", Server.official()) is .None
 }
 
 test "other servers get no options of OpenRouter" {
-    let body = stream_body(r#"{"model":"m"}"#, false) ?? ""
+    let body = stream_body(r#"{"model":"m"}"#, server_at("https://a.test/v1")) ?? ""
     assert std.json.Value.parse(body)?.is_object()
     assert body.contains(r#""include_usage":true"#) && !body.contains("provider") && !body.contains(r#""usage""#)
 }
@@ -110,13 +110,13 @@ test "thinking goes back under the name it came with, and leaves for another ser
     assert r.reasoning == "hmm ok"
     assert r.to_message() == r#"{"role":"assistant","content":"hi","reasoning_content":"hmm ok"}"#
     assert without_thinking(r.to_message()) == r#"{"role":"assistant","content":"hi"}"#
-    assert without_thinking(r#"{"role":"assistant","content":null,"reasoning":"a","reasoning_details":[{"a":1}],"tool_calls":[{"id":"x"}]}"#)
-        == r#"{"role":"assistant","content":null,"tool_calls":[{"id":"x"}]}"#
+    assert without_thinking(r#"{"role":"assistant","content":null,"reasoning":"a","reasoning_details":[{"a":1}],"tool_calls":[{"id":"aB3dE6gH9"}],"native":[{"b":2}]}"#)
+        == r#"{"role":"assistant","content":null,"tool_calls":[{"id":"aB3dE6gH9"}]}"#
     assert without_thinking("broken") == "broken"
 }
 
 test "a plain model list has names and sometimes the context" {
-    let models = parse_plain_models(r#"{"object":"list","data":[{"id":"qwen3","object":"model"},{"id":"nomic-embed-text"},{"id":"big","max_model_len":65536}]}"#)?
+    let models = parse_plain_models(r#"{"object":"list","data":[{"id":"qwen3","object":"model"},{"id":"nomic-embed-text"},{"id":"big","max_model_len":65536}]}"#, server_at("https://a.test/v1"))?
     assert models.len() == 2u64 && !models[0u64].priced && models[0u64].context == 0u64
     assert models[1u64].id == "big" && models[1u64].context == 65536u64
 }
@@ -172,9 +172,17 @@ test "model list: tools only, prices per million, no routers" {
     assert models[1u64].name == "free" && models[1u64].context == 0u64
 }
 
+test "the effort levels of a model, and what is not one" {
+    let price = r#""supported_parameters":["tools"],"pricing":{"prompt":"0","completion":"0"}"#
+    let models = parse_models("{\"data\":[{\"id\":\"a\",\"reasoning\":{\"supported_efforts\":[\"max\",\"low\",\"none\",\"\\u001b[2J\",\"rm\"],\"default_effort\":\"max\"},${price}},{\"id\":\"b\",\"reasoning\":{\"mandatory\":false},${price}},{\"id\":\"c\",\"reasoning\":5,${price}},{\"id\":\"d\",\"reasoning\":{\"supported_efforts\":[7]},${price}},{\"id\":\"e\",\"reasoning\":null,${price}}]}")?
+    assert models.len() == 5u64 && models[0u64].efforts == ["none", "low", "max"] && models[0u64].usual == "max"
+    for i in 1u64..5u64 { assert models[i].efforts.len() == 0u64 && models[i].usual == "" }
+    assert status_failure(400u16, "{\"error\":{\"message\":\"invalid reasoning effort\"}}", Server.official(), "k", 0u64).text.contains("/effort default")
+}
+
 test "servers that differ a little are still understood" {
-    assert parse_plain_models(r#"{"object":"list","data":null}"#)?.len() == 0u64 && parse_plain_models("{}")?.len() == 0u64
-    let bare = parse_plain_models(r#"[{"id":"a","context_length":"32768"},{"name":"no id"},{"id":5},{"id":"b","context_length":4096.0},{"id":"c","context_length":"many"}]"#)?
+    assert parse_plain_models(r#"{"object":"list","data":null}"#, server_at("https://a.test/v1"))?.len() == 0u64 && parse_plain_models("{}", server_at("https://a.test/v1"))?.len() == 0u64
+    let bare = parse_plain_models(r#"[{"id":"a","context_length":"32768"},{"name":"no id"},{"id":5},{"id":"b","context_length":4096.0},{"id":"c","context_length":"many"}]"#, server_at("https://a.test/v1"))?
     assert bare.len() == 3u64 && bare[0u64].context == 32768u64 && bare[1u64].context == 4096u64 && bare[2u64].context == 0u64
     let r = Reply {}
     assert r.feed(r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":[]},{"type":"text","text":"hi"}]}}]}"#)? == "hi"
@@ -244,4 +252,42 @@ test "this system has its certificates where they are looked for" {
             assert found.contains("-----BEGIN CERTIFICATE-----")
         }
     }
+}
+
+test "services that refuse unknown fields do not get them" {
+    for id in ["mistral", "fireworks"] { assert stream_body("{\"model\":\"m\"}", known_server(id)) == .Some("{\"model\":\"m\",\"stream\":true}") }
+}
+
+test "for another model, the id of a call is one that all take, and its result still matches" {
+    let ask = without_thinking(r#"{"role":"assistant","tool_calls":[{"id":"functions.read:0","function":{"name":"read","arguments":"{\"id\":1}"}}]}"#)
+    let id = std.json.Cursor.new(ask).field("tool_calls")?.index(0)?.field("id")?.as_str()?
+    assert id.len() == 9u64 && ask.contains(r#""arguments":"{\"id\":1}""#)
+    for i in 0u64..9u64 { assert std.text.is_ascii_alnum(id.byte(i)) }
+    assert without_thinking(tool_message("functions.read:0", "ok")) == tool_message(id, "ok")
+    assert short_id("functions.read:1") != id && short_id(id) == id
+}
+
+test "without credit, and a bad key that is not called 401" {
+    let openai = known_server("openai")
+    let f = status_failure(429u16, r#"{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","code":"insufficient_quota"}}"#, openai, "test-key", 0u64)
+    assert f.text.contains("asks for payment") && !f.retry
+    assert status_failure(429u16, r#"{"error":{"message":"Quota exceeded, please retry in 20s"}}"#, known_server("gemini"), "test-key", 0u64).retry
+    assert status_failure(400u16, r#"[{"error":{"message":"Please pass a valid API key."}}]"#, known_server("gemini"), "test-key", 0u64).text.contains("bloodthrall key")
+    for said in ["prompt is too long: 210000 tokens > 200000 maximum", "Your input exceeds the context window of this model."] {
+        assert status_failure(400u16, said, openai, "test-key", 0u64).text == TOO_LONG
+    }
+}
+
+test "the lists of known services: only what can program, with its context and levels" {
+    let claude = parse_plain_models(r#"{"data":[{"id":"claude-opus-5-6","display_name":"Claude Opus 5.6","max_input_tokens":1000000,"capabilities":{"effort":{"supported":true,"low":{"supported":true},"xhigh":{"supported":false},"max":{"supported":true}}}},{"id":"claude-haiku-4-5","capabilities":{"effort":{"supported":false}}}]}"#, known_server("anthropic"))?
+    assert claude.len() == 2u64 && claude[0u64].context == 1_000_000u64 && claude[0u64].efforts == ["low", "max"] && claude[1u64].efforts.len() == 0u64
+    let gpt = parse_plain_models(r#"{"data":[{"id":"gpt-4o","created":5},{"id":"gpt-5.4","created":9},{"id":"o4-mini","created":7},{"id":"gpt-3.5-turbo","created":1},{"id":"gpt-4-turbo","created":2},{"id":"gpt-image-2","created":8},{"id":"text-embedding-3-small"},{"id":"omni-moderation-latest"},{"id":"davinci-002"},{"id":"gpt-realtime"}]}"#, known_server("openai"))?
+    assert [m.id.clone() for m in gpt] == ["gpt-5.4", "o4-mini", "gpt-4o"]
+    assert gpt[0u64].context == 200_000u64 && gpt[0u64].efforts == ["low", "medium", "high", "xhigh"] && gpt[2u64].efforts.len() == 0u64 && gpt[2u64].context == 0u64
+    let google = parse_plain_models(r#"{"data":[{"id":"models/gemini-3-pro"},{"id":"models/imagen-4"},{"id":"models/veo-3"}]}"#, known_server("gemini"))?
+    assert google.len() == 1u64 && google[0u64].id == "gemini-3-pro" && google[0u64].efforts == ["none", "low", "medium", "high"]
+    let mistral = parse_plain_models(r#"{"data":[{"id":"a","capabilities":{"completion_chat":true,"function_calling":false}},{"id":"b","max_context_length":9000,"capabilities":{"completion_chat":true,"function_calling":true},"reasoning_efforts":["high","none"]}]}"#, known_server("mistral"))?
+    assert mistral.len() == 1u64 && mistral[0u64].context == 9000u64 && mistral[0u64].efforts == ["none", "high"]
+    let others = parse_plain_models(r#"{"data":[{"id":"x","context_window":7000,"effort":{"supported_levels":["low","\u001b[2J"]}},{"id":"y","capabilities":{"reasoning_effort":false}},{"id":"z","capabilities":["tools"]}]}"#, known_server("deepseek"))?
+    assert others[0u64].efforts == ["low"] && others[1u64].efforts.len() == 0u64 && others[2u64].efforts.len() == 4u64
 }

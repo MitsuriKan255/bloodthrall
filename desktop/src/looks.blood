@@ -1,0 +1,202 @@
+/// How the user makes the window theirs, and what comes the first time.
+namespace desktop
+
+/// A theme, drawn with its own colours.
+fn card(mut v: ui.View<Msg>, skin: Skin, at: u64, name: str, seeds: Seeds, on: bool, move msg: Msg) {
+    let k = dye(seeds)
+    v.col_ix(at, ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+        v.on_click(move msg)
+        let frame = v.style(ui.Style { bg: .Some(rgb(k.ground)), border: .Some(rgb(if on { skin.mark } else { skin.edge })), hover_border: .Some(rgb(if on { skin.mark } else { skin.dim })), border_w: if on { 2.0 } else { 1.0 }, radius: 8.0 * skin.corner, clip_children: true })
+        v.row("window", ui.Box { h: .Fixed { pt: 74.0 }, style: frame }) { mut v =>
+            let side = v.style(ui.Style { bg: .Some(rgb(k.panel)) })
+            v.col("side", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fill, gap: 6.0, pad: space(8.0, 13.0, 8.0, 0.0), style: side }) { mut v =>
+                stroke(mut v, "a", 22.0, 4.0, k.mark); stroke(mut v, "b", 16.0, 3.0, k.dim); stroke(mut v, "c", 19.0, 3.0, k.dim)
+            }
+            v.col("talk", ui.Box { h: .Fill, gap: 6.0, pad: space(10.0, 13.0, 10.0, 0.0) }) { mut v =>
+                stroke(mut v, "a", 58.0, 4.0, k.strong); stroke(mut v, "b", 74.0, 3.0, k.soft); stroke(mut v, "c", 48.0, 3.0, k.dim)
+                v.row("d", ui.Box { justify: .End, pad: space(0.0, 5.0, 0.0, 0.0) }) { mut v => stroke(mut v, "e", 24.0, 10.0, k.fill) }
+            }
+        }
+        v.row("name", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            if on { symbol(mut v, skin, "i", "checkmark", 9.5, skin.mark) }
+            let t = ink(mut v, skin, if on { skin.strong } else { skin.soft }, skin.font(12.5)); v.text("t", name, t)
+        }
+    }
+}
+fn stroke(mut v: ui.View<Msg>, key: str, w: f32, h: f32, c: u32) {
+    let s = v.style(ui.Style { bg: .Some(rgb(c)), radius: if h > 6.0 { 3.0 } else { h / 2.0 } })
+    v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: s })
+}
+fn themes(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let now = s.prefs.seeds
+    let known = false
+    for i in 0..THEMES.len() { if theme(i) == now { known = true } }
+    v.col("themes", ui.Box { gap: 14.0, pad: space(0.0, 4.0, 0.0, 4.0) }) { mut v =>
+        for r in 0..3u64 {
+            v.row_ix(r, ui.Box { gap: 12.0 }) { mut v =>
+                for i in r * 4..r * 4 + 4 {
+                    if i < THEMES.len() { let (name, _, _, _, _) = THEMES[i]; card(mut v, skin, i, name, theme(i), now == theme(i), .Theme { at: i }) }
+                    else if s.prefs.mine is .Some(m) { card(mut v, skin, i, "Yours", m, !known, .Mine) }
+                    else { v.spacer("none", .Fill, .Fixed { pt: 1.0 }) }
+                }
+            }
+        }
+    }
+}
+
+/// One of a few.
+fn choice(mut v: ui.View<Msg>, skin: Skin, key: str, names: Vec<str>, on: u64, send: (u64) -> Msg) {
+    let box = v.style(ui.Style { bg: .Some(rgb(skin.raised)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 7.0 * skin.corner })
+    v.row(key, ui.Box { w: .Hug, gap: 2.0, pad: ui.Insets.all(3.0), style: box }) { mut v =>
+        for i in 0..names.len() {
+            let st = v.style(ui.Style { bg: if i == on { .Some(rgb(skin.fill)) } else { .None }, hover_bg: .Some(rgb(if i == on { skin.fill } else { skin.held })), radius: 5.0 * skin.corner })
+            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(10.0, 4.5), style: st }) { mut v =>
+                v.on_click(send(i))
+                let t = ink(mut v, skin, if i == on { skin.on_fill } else { skin.soft }, skin.font(12.5)); v.text("t", names[i], t)
+            }
+        }
+    }
+}
+fn knob(mut v: ui.View<Msg>, skin: Skin, i: u64, title: str, s: State, k: Knob) {
+    if i > 0 { let h = v.style(ui.Style { bg: .Some(rgb(skin.hair)) }); v.row_ix(1000 + i, ui.Box { h: .Fixed { pt: 1.0 }, style: h }) { mut _v => } }
+    v.row_ix(i, ui.Box { align: .Center, gap: 24.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v =>
+        let t = ink(mut v, skin, skin.bone, skin.font(13.5)); v.text_box("t", title, .Fill, .Hug, t)
+        choice(mut v, skin, "c", k.names(), s.prefs.knob(k)) { n => Msg.Turn { knob: k, to: n } }
+    }
+}
+
+const HUES: u64 = 15
+const TONES: [(f32, f32); 7] = [(0.9, 0.93), (0.95, 0.82), (0.95, 0.7), (0.9, 0.57), (0.85, 0.42), (0.75, 0.24), (0.6, 0.09)]
+fn tone(row: u64, col: u64) -> u32 {
+    if col == HUES { let (_, l) = TONES[row]; let g = if row == 0 { 1.0 } else if row + 1 == TONES.len() { 0.0 } else { l }; return hue(0.0, 0.0, g) }
+    let (full, l) = TONES[row]
+    hue(col.to_f32() / HUES.to_f32(), full, l)
+}
+/// The colours to choose from, and the field for an exact one.
+fn dyes(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let now = dyed(s)
+    v.row("which", ui.Box { align: .Center, gap: 10.0, pad: space(0.0, 8.0, 0.0, 10.0) }) { mut v =>
+        choice(mut v, skin, "c", ["Background", "Text", "Accent"], s.dyeing) { n => Msg.Dyeing { at: n } }
+        v.spacer("f", .Fill, .Fixed { pt: 1.0 })
+        let st = v.style(ui.Style { bg: .Some(rgb(now)), border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 6.0 * skin.corner })
+        v.rect("now", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, style: st })
+        v.row("hex", ui.Box { w: .Fixed { pt: 104.0 } }) { mut v => field(mut v, skin, "h", "#FF2A3C", if s.hex.len() > 0 { s.hex.clone() } else { hex(now) }) { move t => Msg.Hex { text: move t } } }
+    }
+    v.col("grid", ui.Box { gap: 3.0 }) { mut v =>
+        for r in 0..TONES.len() { v.row_ix(r, ui.Box { gap: 3.0 }) { mut v =>
+            for c in 0..HUES + 1 {
+                let color = tone(r, c)
+                let on = color == now
+                let st = v.style(ui.Style { bg: .Some(rgb(color)), border: .Some(rgb(if on { skin.strong } else { skin.hair })), hover_border: .Some(rgb(skin.strong)), border_w: if on { 2.0 } else { 1.0 }, radius: 4.0 * skin.corner })
+                v.row_ix(c, ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }) { mut v => v.on_click(.Dye { color }) }
+            }
+        } }
+    }
+}
+
+/// The fonts to choose from, each written in itself.
+fn fonts_of(mut v: ui.View<Msg>, skin: Skin, key: str, list: [(str, str)], first: u8, now: str, send: (str) -> Msg) {
+    v.col(key, ui.Box { gap: 8.0, pad: space(0.0, 6.0, 0.0, 8.0) }) { mut v =>
+        for r in 0..2u64 { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+            for i in r * 3..r * 3 + 3 {
+                let (name, from) = list[i]
+                let on = name == now
+                let st = v.style(ui.Style { bg: .Some(rgb(skin.raised)), hover_bg: .Some(rgb(skin.held)), border: .Some(rgb(if on { skin.mark } else { skin.edge })), border_w: if on { 2.0 } else { 1.0 }, radius: 7.0 * skin.corner })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+                    v.on_click(send(name))
+                    let own = ui.Font { size_pt: 13.5, face: if from.len() > 0 { first + i.to_u8() } else if first == FIRST_CODE { ui.FACE_MONO } else { 0 }, explicit_face: from.len() > 0 || first == FIRST_CODE, line_height: 0.0 }
+                    let t = ink(mut v, skin, if on { skin.strong } else { skin.soft }, own); v.text_box("t", name, .Fill, .Hug, t)
+                    if on { symbol(mut v, skin, "i", "checkmark", 10.0, skin.mark) }
+                }
+            }
+        } }
+    }
+}
+fn other_font(mut v: ui.View<Msg>, skin: Skin, key: str, now: str, listed: bool, missing: bool, written: str, type_it: (move str) -> Msg, move use_it: Msg) {
+    v.row(key, ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 0.0, 0.0, 4.0) }) { mut v =>
+        field(mut v, skin, "f", "Another font on this Mac, by its name", written, type_it)
+        press(mut v, skin, "use", "Use", "", if written.trim().len() > 0 { .Plain } else { .Off }, move use_it)
+    }
+    if missing { note(mut v, skin, "${key}-now", "“${written.trim()}” is not installed on this Mac. Check its name in Font Book.") }
+    else if !listed { note(mut v, skin, "${key}-now", "In use: $now") }
+}
+fn listed(list: [(str, str)], name: str) -> bool { for (n, _) in list { if n == name { return true } }; false }
+
+const SAMPLE: str = "The rate goes in `cents`, so nothing is lost. **All 3 tests pass.**"
+/// A little of everything, to see the choices at once.
+fn sample(mut v: ui.View<Msg>, skin: Skin) {
+    let st = v.style(ui.Style { border: .Some(rgb(skin.edge)), border_w: 1.0, radius: 10.0 * skin.corner, clip_children: true })
+    v.col("sample", ui.Box { gap: 12.0 * skin.air, pad: space(16.0, 14.0, 16.0, 14.0), style: st }) { mut v =>
+        shown(mut v, skin, 0, Shown { kind: .User, text: "Round the tip to the nearest cent" }, false, 600.0)
+        shown(mut v, skin, 1, Shown { kind: .Step, text: "blood test tips: 3 passed" }, false, 600.0)
+        shown(mut v, skin, 2, Shown { kind: .Reply, text: "", pieces: pieces(SAMPLE) }, false, 600.0)
+        v.col("lines", ui.Box {}) { mut v => change(mut v, skin, 0, "-bill * pct / 100", .Nothing); change(mut v, skin, 1, "+(bill * pct + 50) / 100", .Nothing) }
+    }
+}
+
+fn appearance(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    themes(mut v, skin, s)
+    heading(mut v, skin, "h1", "Colors", false)
+    dyes(mut v, skin, s)
+    let seeds = s.prefs.seeds
+    setting(mut v, skin, 10, "Tint the panels with the accent", "Without it they are neutral", Side.Switch { on: seeds.tinted, msg: .Tint })
+    if contrast(seeds.ink, seeds.ground) < 7.0 || contrast(seeds.accent, seeds.ground) < 3.0 { note(mut v, skin, "near", "Some of these colors are too close to each other, so the window uses the nearest ones that can be read.") }
+    heading(mut v, skin, "h2", "Text", false)
+    v.row("see", ui.Box { pad: space(0.0, 6.0, 0.0, 10.0) }) { mut v => sample(mut v, skin) }
+    v.col("sizes", ui.Box {}) { mut v => knob(mut v, skin, 0, "Whole window", s, .Size); knob(mut v, skin, 1, "Conversation", s, .Text); knob(mut v, skin, 2, "Code", s, .Code) }
+    heading(mut v, skin, "h3", "Font", false)
+    fonts_of(mut v, skin, "letters", LETTERS[..], FIRST_LETTER, s.prefs.letters) { name => Msg.Letters { name: name.clone() } }
+    other_font(mut v, skin, "ol", s.prefs.letters, listed(LETTERS[..], s.prefs.letters), s.no_letters, s.other_letters, { move t => Msg.OtherLetters { text: move t } }, .Letters { name: s.other_letters.clone() })
+    heading(mut v, skin, "h4", "Code font", false)
+    fonts_of(mut v, skin, "codes", CODES[..], FIRST_CODE, s.prefs.coding) { name => Msg.Code { name: name.clone() } }
+    other_font(mut v, skin, "oc", s.prefs.coding, listed(CODES[..], s.prefs.coding), s.no_code, s.other_code, { move t => Msg.OtherCode { text: move t } }, .Code { name: s.other_code.clone() })
+    heading(mut v, skin, "h5", "Layout", false)
+    v.col("shape", ui.Box {}) { mut v => knob(mut v, skin, 0, "Width of the conversation", s, .Width); knob(mut v, skin, 1, "Spacing", s, .Space); knob(mut v, skin, 2, "Corners", s, .Corner); knob(mut v, skin, 3, "Changed lines", s, .Diff) }
+    v.row("back", ui.Box { pad: space(0.0, 22.0, 0.0, 0.0) }) { mut v => press(mut v, skin, "b", "Back to the original look", "", .Plain, .Original) }
+}
+
+const PROMISES: [(str, str); 3] = [("checkmark.seal", "It checks and tests what it writes with the Blood compiler"), ("arrow.uturn.backward", "You see every change before it is written, and can undo it"), ("lock", "It only writes in the folder that you choose")]
+/// The first window of all.
+fn welcome(mut v: ui.View<Msg>, skin: Skin) {
+    v.col("welcome", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+        wordmark(mut v, skin, 6.4)
+        let h = v.style(ui.Style { color: .Some(rgb(skin.strong)), font: skin.font(20.0), pad: space(0.0, 22.0, 0.0, 6.0) }); v.text("h", "Welcome to Bloodthrall", h)
+        let a = ink(mut v, skin, skin.soft, skin.font(14.0, 0, 21.0)); v.text("a", "Say what you want to build, and it writes the program in Blood.", a)
+        v.col("list", ui.Box { w: .Hug, gap: 11.0, pad: space(0.0, 26.0, 0.0, 30.0) }) { mut v =>
+            for i in 0..PROMISES.len() { let (glyph, text) = PROMISES[i]; v.row_ix(i, ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                symbol(mut v, skin, "i", glyph, 13.0, skin.mark)
+                let t = ink(mut v, skin, skin.bone, skin.font(13.5)); v.text("t", text, t)
+            } }
+        }
+        press(mut v, skin, "go", "Continue", "↩", .Main, .Onward)
+    }
+    v.key(.Enter, ui.Mods {}, .Onward)
+}
+/// The second: a theme, and the little that is worth choosing before starting.
+fn looks(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    v.col("looks", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("all", ui.Box { h: .Fill }) { mut v => v.col("middle", ui.Box { align: .Center }) { mut v =>
+            v.col("page", ui.Box { max_w: 688.0, pad: space(24.0, 46.0, 24.0, 16.0) }) { mut v =>
+                heading(mut v, skin, "h", "Make it yours", true)
+                themes(mut v, skin, s)
+                v.row("accent", ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 26.0, 0.0, 10.0) }) { mut v =>
+                    let t = ink(mut v, skin, skin.bone, skin.font(13.5)); v.text_box("t", "Accent", .Fill, .Hug, t)
+                    for i in 0..ACCENTS.len() {
+                        let on = s.prefs.seeds.accent == ACCENTS[i]
+                        let st = v.style(ui.Style { bg: .Some(rgb(ACCENTS[i])), border: .Some(rgb(if on { skin.strong } else { skin.edge })), hover_border: .Some(rgb(skin.strong)), border_w: if on { 2.0 } else { 1.0 }, radius: 12.0 })
+                        v.row_ix(i, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: st }) { mut v => v.on_click(.Accent { color: ACCENTS[i] }) }
+                    }
+                }
+                v.col("sizes", ui.Box {}) { mut v => knob(mut v, skin, 1, "Size", s, .Size); knob(mut v, skin, 2, "Spacing", s, .Space); knob(mut v, skin, 3, "Corners", s, .Corner) }
+            }
+        } }
+        line(mut v, skin, "l", false)
+        v.row("go", ui.Box { justify: .Center }) { mut v => v.row("in", ui.Box { max_w: 688.0, align: .Center, gap: 8.0, pad: ui.Insets.xy(24.0, 12.0) }) { mut v =>
+            let t = ink(mut v, skin, skin.dim, skin.font(12.5)); v.text_box("t", "There is more in Settings, Appearance: any color, fonts and layout", .Fill, .Hug, t)
+            press(mut v, skin, "back", "Back", "", .Plain, .Page { page: .Welcome })
+            press(mut v, skin, "on", "Continue", "↩", .Main, .Onward)
+        } }
+    }
+    v.key(.Enter, ui.Mods {}, .Onward)
+}
+const ACCENTS: [u32; 9] = [0xff2a3c, 0xff8136, 0xf2b632, 0x63cf86, 0x2fc9c0, 0x4fa3ff, 0xb487ff, 0xff6fb5, 0xa9a9b2]

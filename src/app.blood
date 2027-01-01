@@ -1,0 +1,300 @@
+/// `--app`: the engine of the desktop window. Instead of a screen there is one JSON message per
+/// line: orders come in through standard input and what happens goes out through standard output.
+namespace bloodthrall
+
+/// A longer line is ignored.
+priv const MAX_LINE: u64 = 1_048_576
+/// Time for what is running to stop before the process ends.
+priv const STOP_NS: u64 = 1_500_000_000
+priv const FLUSH_NS: u64 = 300_000_000
+
+/// What the window asks for.
+@derive(std.Eq)
+pub enum Request {
+    Send { text: str },
+    Answer { id: u64, answer: Answer },
+    Stop,
+    Lists,
+    Models,
+}
+
+/// `.None` for a line that is not understood.
+pub fn parse_line(line: [u8]) -> Option<Request> {
+    if line.len() > MAX_LINE { return .None }
+    let parsed: Option<Option<Request>> = try {
+        let text = std.text.from_utf8_slice(line)?
+        // All of the line has to be one value.
+        if !std.json.Value.parse(text)?.is_object() { return .None }
+        let c = std.json.Cursor.new(line)
+        let what = c.str_or("do", "")?
+        if what == "stop" { Option.Some(Request.Stop) }
+        else if what == "lists" { Option.Some(Request.Lists) }
+        else if what == "models" { Option.Some(Request.Models) }
+        else if what == "send" {
+            if c.opt_str("text")? is .Some(said) { Option.Some(Request.Send { text: said }) } else { Option.None }
+        } else if what == "answer" {
+            let said = c.str_or("answer", "")?
+            let answer: Option<Answer> = if said == "yes" { .Some(.Yes) } else if said == "always" { .Some(.Always) } else if said == "no" { .Some(.No) } else { .None }
+            if c.opt_u64("id")? is .Some(id) && answer is .Some(a) { Option.Some(Request.Answer { id, answer: a }) } else { Option.None }
+        } else { Option.None }
+    }
+    parsed ?? .None
+}
+
+/// Input cut into lines. A line that is too long is dropped as it arrives.
+pub struct Lines { rest: std.bytes.Bytes, skipping: bool = false }
+
+pub fn Lines.new() -> Lines { Lines { rest: std.bytes.Bytes.new() } }
+
+pub fn Lines.feed(mut l: Lines, chunk: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for b in chunk {
+        if b == '\n' {
+            if !l.skipping { out.push(l.rest.view_of().to_vec()) }
+            l.rest.clear()
+            l.skipping = false
+        } else if !l.skipping {
+            l.rest.push_byte(b)
+            if l.rest.len() > MAX_LINE { l.rest.clear(); l.skipping = true }
+        }
+    }
+    out
+}
+
+priv fn quote(text: str) -> str { std.json.encode(text) }
+
+priv fn kind_name(k: Kind) -> str {
+    match k {
+        .User => "user",
+        .Reply => "reply",
+        .Note => "note",
+        .Problem => "problem",
+        .Step => "step",
+        .StepFailed => "failed",
+        .Diff => "diff",
+    }
+}
+
+priv fn entry_fields(e: Entry) -> str { "\"kind\":${quote(kind_name(e.kind))},\"text\":${quote(clean_entry(e.kind, e.text))}" }
+
+/// The line for one message, without its end. `id` is the number of the question of an `Ask`.
+pub fn encode_msg(m: Msg, id: u64 = 0) -> str {
+    match m {
+        // There is no animation here.
+        .Frame { .. } => "",
+        .Text { text } => "{\"is\":\"text\",\"text\":${quote(clean(text))}}",
+        .Add { entry } => "{\"is\":\"add\",${entry_fields(entry)}}",
+        .Ask { ask } => "{\"is\":\"ask\",\"id\":${id},\"title\":${quote(reveal(ask.title))},\"detail\":${quote(reveal(ask.detail).trim_end())},\"session\":${ask.session}}",
+        .Status { status } => "{\"is\":\"status\",\"id\":${quote(status.id)},\"title\":${quote(one_line(status.title))},\"model\":${quote(one_line(status.model))},\"effort\":${quote(status.effort)},\"project\":${quote(one_line(status.project))},\"cost\":${std.json.encode(status.cost)},\"priced\":${status.priced},\"learn\":${status.learn},\"blood\":${quote(one_line(status.blood))},\"tokens\":${status.tokens},\"edits_ok\":${status.edits_ok},\"runs_ok\":${status.runs_ok},\"deletes_ok\":${status.deletes_ok}}",
+        .Replace { entries } => {
+            let list = ["{${entry_fields(e)}}" for e in entries]
+            "{\"is\":\"replace\",\"entries\":[${std.text.join(list, ",")}]}"
+        },
+        .Done => "{\"is\":\"done\"}",
+    }
+}
+
+/// What the window shows around the conversation. It only reads files.
+pub fn lists_line(desk: Desk) -> str needs { std.sys.Fs } {
+    let sessions = ["{\"id\":${quote(p.id)},\"title\":${quote(one_line(p.title))},\"project\":${quote(one_line(p.project))}}" for p in past_sessions(desk.settings, LISTED_SESSIONS)]
+    let folders = [quote(one_line(p)) for p in projects(desk.root)]
+    let skills = ["{\"name\":${quote(one_line(s.name))},\"about\":${quote(one_line(s.brief()))}}" for s in load_skills(desk.settings)]
+    "{\"is\":\"lists\",\"folder\":${quote(one_line(desk.root))},\"sessions\":[${std.text.join(sessions, ",")}],\"projects\":[${std.text.join(folders, ",")}],\"skills\":[${std.text.join(skills, ",")}]}"
+}
+
+pub fn models_line(all: Vec<ModelInfo>, error: str) -> str {
+    let list = ["{\"id\":${quote(one_line(m.id))},\"name\":${quote(one_line(m.name))},\"input\":${std.json.encode(m.input)},\"output\":${std.json.encode(m.output)},\"context\":${m.context},\"priced\":${m.priced},\"efforts\":[${std.text.join([quote(e) for e in m.efforts], ",")}],\"usual\":${quote(m.usual)}}" for m in all]
+    "{\"is\":\"models\",\"models\":[${std.text.join(list, ",")}],\"error\":${quote(one_line(error))}}"
+}
+
+/// What the reading thread and the worker both need to know.
+pub struct Turn {
+    /// Number of the last question.
+    asked: std.sync.Atomic<u64>,
+    /// The question that can be answered now, or 0.
+    open: std.sync.Atomic<u64>,
+    /// An order is under way.
+    busy: std.sync.Atomic<bool>,
+}
+
+pub fn Turn.new() -> Turn {
+    Turn { asked: std.sync.Atomic.new(0u64), open: std.sync.Atomic.new(0u64), busy: std.sync.Atomic.new(false) }
+}
+
+/// Takes the answer to question `id` only if it is the one that is open, and only once.
+pub fn Turn.take(t: Turn, id: u64) -> bool {
+    if id == 0 { return false }
+    let (_, taken) = t.open.compare_exchange(id, 0u64, .SeqCst, .SeqCst)
+    taken
+}
+
+pub layer Front.App(move out: std.sync.Sink<str>, move turn: std.sync.Shared<Turn>, move answers: std.sync.Shared<std.sync.Channel<(u64, Answer)>>): Front {
+    defer release_lines(move out)
+    defer release_turn(move turn)
+    defer release_replies(move answers)
+
+    fn tell(move m: Msg) {
+        if m is .Done { turn.with { t => t.busy.store(false, .SeqCst) } }
+        let line = encode_msg(m)
+        if line.len() > 0 { let _ = out.send(move line) }
+    }
+    fn ask(move a: Ask) -> Answer fails { Stopped } {
+        let id = turn.with { t =>
+            let next = t.asked.fetch_add(1u64, .SeqCst) + 1
+            t.open.store(next, .SeqCst)
+            next
+        }
+        let _ = out.send(encode_msg(.Ask { ask: move a }, id))
+        while true {
+            let got: Option<(u64, Answer)> = answers.with { ch =>
+                let r: Option<(u64, Answer)> = try ch.recv()
+                r
+            }
+            let .Some((to, answer)) = got else { break }
+            // One left over from a question that was stopped must not count for this one.
+            if to == id { return answer }
+        }
+        turn.with { t => t.open.store(0u64, .SeqCst) }
+        fail Stopped {}
+    }
+}
+
+priv fn release_lines(move s: std.sync.Sink<str>) { std.sync.Sink.release(move s) }
+priv fn release_turn(move t: std.sync.Shared<Turn>) { std.sync.Shared.release(move t) }
+priv fn release_replies(move shared: std.sync.Shared<std.sync.Channel<(u64, Answer)>>) {
+    std.sync.Shared.release_with(move shared) { move ch => std.sync.Channel.release(move ch) }
+}
+
+/// The only one that writes to standard output. If nobody reads it any more, the process ends.
+priv fn write_lines(out: std.sync.Channel<str>, quit: std.sync.Channel<()>, ended: std.sync.Channel<()>, written: std.sync.Channel<()>) needs { std.sys.Process, std.sys.Stdio } {
+    while true {
+        let got: Option<str> = try out.recv()
+        let .Some(line) = got else { break }
+        line.push("\n")
+        let sent: Option<()> = try std.sys.Stdio.write_out(std.bytes.of_str(line))
+        if sent is .None {
+            std.sync.Channel.close(quit)
+            std.sync.Channel.close(out)
+            let _ = ended.recv_timeout(STOP_NS)
+            std.sys.Process.exit(0)
+        }
+    }
+    let _ = written.try_send(())
+}
+
+/// Takes an order as the screen takes what is typed. True to close. The window already shows what
+/// its user sent, so `echo` is only for the order the program was started with.
+priv fn said(mut app: App, turn: std.sync.Shared<Turn>, out: std.sync.Channel<str>, orders: std.sync.Channel<str>, text: str, echo: bool = false) -> bool {
+    let busy = turn.with { t => t.busy.load(.SeqCst) }
+    let (effect, shown) = submit_apart(mut app, busy, text)
+    for e in shown {
+        if e.kind != .User || echo { let _ = out.send(encode_msg(.Add { entry: Entry.new(e.kind, e.text.clone()) })) }
+    }
+    match move effect {
+        .Quit => return true,
+        .Send { line } => {
+            turn.with { t => t.busy.store(true, .SeqCst) }
+            let _ = orders.try_send(move line)
+        },
+        // Nothing for the worker: a window that waits for it must not wait for ever.
+        _ => if !busy { let _ = out.send(encode_msg(.Done)) },
+    }
+    false
+}
+
+/// `open` of the desktop window: it reads the orders until the input ends.
+pub fn open_app(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, http.Client } {
+    // A window that went away must not kill it before it stops what it started.
+    std.sys.Process.ignore_sigpipe()
+    let out = std.sync.Channel.new<str>(256)
+    defer std.sync.Channel.release(out)
+    let orders = std.sync.Channel.new<str>(4)
+    defer std.sync.Channel.release(orders)
+    let stops = std.sync.Channel.new<()>(4)
+    defer std.sync.Channel.release(stops)
+    let answers = std.sync.Shared.new(std.sync.Channel.new<(u64, Answer)>(4))
+    defer release_replies(move answers)
+    let wanted = std.sync.Channel.new<()>(1)
+    defer std.sync.Channel.release(wanted)
+    // Closed to end: the worker cancels what is under way and says when it has.
+    let quit = std.sync.Channel.new<()>(1)
+    defer std.sync.Channel.release(quit)
+    let ended = std.sync.Channel.new<()>(1)
+    defer std.sync.Channel.release(ended)
+    let written = std.sync.Channel.new<()>(1)
+    defer std.sync.Channel.release(written)
+    let turn = std.sync.Shared.new(Turn.new())
+    defer release_turn(move turn)
+
+    // What the screen does with a line before the worker sees it: /help, unknown commands.
+    let app = App.new([(s.name.clone(), s.brief()) for s in load_skills(desk.settings)])
+    scope {
+        let writer = fork { write_lines(out, quit, ended, written) }
+        let worker = fork {
+            scope {
+                let here = std.tasks.scope_token()
+                scope {
+                    let watch = fork { let _ = try quit.recv(); here.cancel() }
+                    provide { Front.App(out.sink(), turn.share(), answers.share()), Brain.Live(secret.clone(), server.clone()) } {
+                        let w = Worker.new(desk.clone(), server.clone())
+                        work(mut w, orders, stops, opening.trim().len() == 0) ?? ()
+                    }
+                    std.tasks.Task.cancel(move watch)
+                }
+            }
+            let _ = ended.try_send(())
+        }
+        // Apart, so that a slow server never delays `stop` or `answer`.
+        let models = fork {
+            provide { Front.App(out.sink(), turn.share(), answers.share()), Brain.Live(secret.clone(), server.clone()) } {
+                while true {
+                    let next: Option<()> = try wanted.recv()
+                    if next is .None { break }
+                    try {
+                        let all = Brain.models()?
+                        let _ = out.send(models_line(all, ""))
+                    } catch {
+                        ApiError { text } => { let _ = out.send(models_line([], text)) },
+                        Stopped {} => (),
+                    }
+                }
+            }
+        }
+
+        // The order it was started with goes in as if the window had sent it.
+        let first = opening.trim()
+        let leaving = first.len() > 0 && said(mut app, turn, out, orders, first, true)
+        let input = std.bytes.Bytes.new()
+        let lines = Lines.new()
+        while !leaving {
+            input.clear()
+            let got: Option<u64> = try std.sys.Stdio.read_in(mut input)
+            if (got ?? 0) == 0 { break }
+            for raw in lines.feed(input.view_of()) {
+                let .Some(request) = parse_line(raw) else { continue }
+                match move request {
+                    .Send { text } => leaving = said(mut app, turn, out, orders, text),
+                    .Answer { id, answer } => if turn.with({ t => t.take(id) }) { answers.with { ch => { let _ = ch.try_send((id, answer)) } } },
+                    .Stop => { let _ = stops.try_send(()) },
+                    .Lists => { let _ = out.send(lists_line(desk)) },
+                    .Models => { let _ = wanted.try_send(()) },
+                }
+                if leaving { break }
+            }
+        }
+
+        // What is running gets cancelled; a request that does not answer is not waited for.
+        std.sync.Channel.close(quit)
+        std.sync.Channel.close(orders)
+        answers.with { ch => std.sync.Channel.close(ch) }
+        std.sync.Channel.close(wanted)
+        let _ = ended.recv_timeout(STOP_NS)
+        std.sync.Channel.close(out)
+        let _ = written.recv_timeout(FLUSH_NS)
+        std.sys.Process.exit(0)
+        std.tasks.Task.cancel(move writer)
+        std.tasks.Task.cancel(move worker)
+        std.tasks.Task.cancel(move models)
+    }
+    0
+}

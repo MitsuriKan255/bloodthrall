@@ -1,0 +1,116 @@
+/// What a running Bloodthrall says, one JSON line at a time, and what it is told. The text comes
+/// already cleaned by it.
+namespace desktop
+
+@derive(Copy, std.Eq)
+pub enum Kind { User, Reply, Note, Problem, Step, Failed, Diff }
+
+pub struct Ask { pub id: u64, pub title: str, pub detail: str, pub session: bool }
+
+pub struct Status {
+    pub id: str = "",
+    pub title: str = "",
+    pub model: str = "",
+    /// How long the model thinks, or empty for its own choice.
+    pub effort: str = "",
+    pub project: str = "",
+    pub cost: f64 = 0.0,
+    pub priced: bool = false,
+    pub learn: bool = false,
+    pub blood: str = "",
+    pub edits_ok: bool = false,
+    pub runs_ok: bool = false,
+    pub deletes_ok: bool = false,
+}
+
+pub struct Past { pub id: str, pub title: str, pub project: str }
+pub struct Skill { pub name: str, pub about: str }
+pub struct Lists { pub folder: str = "", pub sessions: Vec<Past> = [], pub projects: Vec<str> = [], pub skills: Vec<Skill> = [] }
+pub struct Model { pub id: str, pub name: str, pub input: f64, pub output: f64, pub context: u64, pub priced: bool, pub efforts: Vec<str> = [], pub usual: str = "" }
+
+pub enum Said {
+    Text { text: str },
+    Add { kind: Kind, text: str },
+    Ask { ask: Ask },
+    Status { status: Status },
+    Replace { entries: Vec<(Kind, str)> },
+    Done,
+    Lists { lists: Lists },
+    Models { models: Vec<Model>, error: str },
+}
+
+priv fn kind_of(name: str) -> Option<Kind> {
+    match name {
+        "user" => .Some(.User), "reply" => .Some(.Reply), "note" => .Some(.Note), "problem" => .Some(.Problem),
+        "step" => .Some(.Step), "failed" => .Some(.Failed), "diff" => .Some(.Diff), _ => .None,
+    }
+}
+
+/// A line that is not understood is nothing: a newer program may say more than this window knows.
+pub fn understand(line: str) -> Option<Said> {
+    let got: Option<Option<Said>> = try { read_line(line)? }
+    got ?? .None
+}
+
+priv fn read_line(line: str) -> Option<Said> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(line)
+    match c.str_or("is", "")? {
+        "text" => .Some(.Text { text: c.str_or("text", "")? }),
+        "add" => {
+            let .Some(kind) = kind_of(c.str_or("kind", "")?) else { return .None }
+            .Some(.Add { kind, text: c.str_or("text", "")? })
+        },
+        "ask" => .Some(.Ask { ask: Ask { id: c.u64_or("id", 0)?, title: c.str_or("title", "")?, detail: c.str_or("detail", "")?, session: c.bool_or("session", false)? } }),
+        "status" => .Some(.Status { status: Status {
+            id: c.str_or("id", "")?, title: c.str_or("title", "")?, model: c.str_or("model", "")?, effort: c.str_or("effort", "")?, project: c.str_or("project", "")?,
+            cost: c.f64_or("cost", 0.0)?, priced: c.bool_or("priced", false)?, learn: c.bool_or("learn", false)?,
+            blood: c.str_or("blood", "")?, edits_ok: c.bool_or("edits_ok", false)?, runs_ok: c.bool_or("runs_ok", false)?, deletes_ok: c.bool_or("deletes_ok", false)?,
+        } }),
+        "replace" => {
+            let out: Vec<(Kind, str)> = []
+            if c.opt_field("entries")? is .Some(found) {
+                let list = found
+                while list.next_elem()? is .Some(e) {
+                    if kind_of(e.str_or("kind", "")?) is .Some(kind) { out.push((kind, e.str_or("text", "")?)) }
+                }
+            }
+            .Some(.Replace { entries: move out })
+        },
+        "done" => .Some(.Done),
+        "lists" => {
+            let l = Lists { folder: c.str_or("folder", "")? }
+            if c.opt_field("sessions")? is .Some(found) {
+                let list = found
+                while list.next_elem()? is .Some(e) { l.sessions.push(Past { id: e.str_or("id", "")?, title: e.str_or("title", "")?, project: e.str_or("project", "")? }) }
+            }
+            if c.opt_field("projects")? is .Some(found) {
+                let list = found
+                while list.next_elem()? is .Some(e) { l.projects.push(e.as_str()?) }
+            }
+            if c.opt_field("skills")? is .Some(found) {
+                let list = found
+                while list.next_elem()? is .Some(e) { l.skills.push(Skill { name: e.str_or("name", "")?, about: e.str_or("about", "")? }) }
+            }
+            .Some(.Lists { lists: move l })
+        },
+        "models" => {
+            let out: Vec<Model> = []
+            if c.opt_field("models")? is .Some(found) {
+                let list = found
+                while list.next_elem()? is .Some(e) {
+                    let efforts: Vec<str> = []
+                    if e.opt_field("efforts")? is .Some(levels) {
+                        let each = levels
+                        while each.next_elem()? is .Some(l) { efforts.push(l.as_str()?) }
+                    }
+                    out.push(Model { efforts: move efforts, usual: e.str_or("usual", "")?, id: e.str_or("id", "")?, name: e.str_or("name", "")?, input: e.f64_or("input", 0.0)?, output: e.f64_or("output", 0.0)?, context: e.u64_or("context", 0)?, priced: e.bool_or("priced", false)? })
+                }
+            }
+            .Some(.Models { models: move out, error: c.str_or("error", "")? })
+        },
+        _ => .None,
+    }
+}
+
+pub fn order(text: str) -> str { "{\"do\":\"send\",\"text\":${std.json.encode(text)}}\n" }
+pub fn reply_to(id: u64, answer: str) -> str { "{\"do\":\"answer\",\"id\":${id},\"answer\":\"${answer}\"}\n" }

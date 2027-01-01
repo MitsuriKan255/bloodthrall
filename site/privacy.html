@@ -41,7 +41,7 @@
 <main id="main">
 <h1>Privacy policy</h1>
 <p class="dated">Last updated: <time datetime="2027-01-01">1 January 2027</time></p>
-<p class="intro">This policy covers this website and the Bloodthrall program. The author of Bloodthrall receives no data from either of them.</p>
+<p class="intro">This policy covers this website and the Bloodthrall program, in its two forms: Bloodthrall Desktop and Bloodthrall CLI. The author of Bloodthrall receives no data from either of them.</p>
 
 <dl class="limits">
   <div><dt>This website</dt><dd>No accounts, forms, cookies or analytics. The company that hosts it processes your IP address to deliver the pages.</dd></div>
@@ -63,8 +63,8 @@
 
 <section id="links">
   <h2>Links and downloads</h2>
-  <p>The installer comes from this site and downloads Bloodthrall from GitHub. If you accept its offer to install Blood, it downloads that from blood-lang.org. Each of these sites receives your IP address, as with any download.</p>
-  <p>Links to GitHub, Ko-fi and OpenRouter take you to services with their own policies. If you make a donation on Ko-fi, or write in the project on GitHub, the author can see what those services show, such as your user name and your message, and uses it only to answer you.</p>
+  <p>The installer comes from this site and downloads Bloodthrall from GitHub, which also serves the download of Desktop. If you accept its offer to install Blood, it downloads that from blood-lang.org. Each of these sites receives your IP address, as with any download.</p>
+  <p>Links to GitHub, Ko-fi, OpenRouter and other model providers take you to services with their own policies. If you make a donation on Ko-fi, or write in the project on GitHub, the author can see what those services show, such as your user name and your message, and uses it only to answer you.</p>
 </section>
 
 <section id="program">
@@ -73,11 +73,12 @@
   <ul class="plain">
     <li>Your projects, in the work folder you choose.</li>
     <li>Sessions, settings, skills and instructions, in <code>~/.bloodthrall</code>. Sessions are saved as plain text and include your requests and the files the model read.</li>
+    <li>The chosen provider, the work folder and the appearance of Desktop, in <code>~/.config/bloodthrall</code>.</li>
     <li>API keys, in the macOS Keychain or in the keyring of your Linux desktop.</li>
   </ul>
   <h3>What is sent, and to whom</h3>
   <ul class="plain">
-    <li>To the model provider you choose: your requests, the conversation, the instructions, the files and results the model reads, and your API key for that provider.</li>
+    <li>To the model provider you choose: your requests, the conversation, the instructions, the files and results the model reads, and your API key for that provider. Each key is sent only to the provider it belongs to. What it does with the data depends on its own policy.</li>
     <li>With OpenRouter, the request also reaches the company that runs the selected model. Bloodthrall asks OpenRouter to use only providers that do not collect data. Read the <a href="https://openrouter.ai/privacy">privacy policy of OpenRouter</a> and the terms of the model.</li>
     <li>With Ollama, LM Studio or another server on your computer, requests do not leave it.</li>
   </ul>
@@ -87,7 +88,7 @@
 
 <section id="delete">
   <h2>Deleting your data</h2>
-  <p>Delete <code>~/.bloodthrall</code> to remove all sessions and settings. The <a href="https://github.com/MitsuriKan255/bloodthrall#uninstalling">uninstall instructions</a> also cover stored keys and the program itself. For data held by a model provider, GitHub, Ko-fi or Cloudflare, contact that company.</p>
+  <p>Delete <code>~/.bloodthrall</code> and <code>~/.config/bloodthrall</code> to remove all sessions and settings. The <a href="https://github.com/MitsuriKan255/bloodthrall#uninstalling">uninstall instructions</a> also cover stored keys and the program itself. For data held by a model provider, GitHub, Ko-fi or Cloudflare, contact that company.</p>
 </section>
 
 <section id="rights">
@@ -105,6 +106,8 @@
   <nav class="map-of-site" aria-label="Site">
     <ul>
       <li><b>Project</b></li>
+      <li><a href="/#desktop">Bloodthrall Desktop</a></li>
+      <li><a href="/#cli">Bloodthrall CLI</a></li>
       <li><a href="/#install">Install</a></li>
       <li><a href="https://github.com/MitsuriKan255/bloodthrall">Source code</a></li>
       <li><a href="https://github.com/MitsuriKan255/bloodthrall/releases">Releases</a></li>
@@ -125,7 +128,7 @@
       <li><a href="https://github.com/MitsuriKan255/bloodthrall/blob/main/TRADEMARKS.md">Name and logo</a></li>
     </ul>
   </nav>
-  <p>Bloodthrall is an independent project. It is not affiliated with Anomaly, the makers of Blood, or with OpenRouter.</p>
+  <p>Bloodthrall is an independent project. It is not affiliated with Anomaly, the makers of Blood, or with any of the model providers it works with.</p>
   <p>© 2027 MitsuriKan255. This site sets no cookies and has no analytics.</p>
 </footer>
 </div>
