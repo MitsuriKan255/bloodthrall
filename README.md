@@ -372,7 +372,7 @@ Anthropic is used through its Messages API and OpenAI through its Responses API.
 
 Addresses must use HTTPS. Plain HTTP is accepted only for the same computer and for private IPv4 addresses. Keys are never sent over plain HTTP to another computer.
 
-Services differ in how closely they follow the OpenAI format. The providers, including OpenRouter, have been tested with simulated servers only, not with real conversations; please report any incompatibility.
+Services differ in how closely they follow the OpenAI format. Please report any incompatibility.
 
 ### Model
 
