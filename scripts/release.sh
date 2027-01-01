@@ -13,7 +13,7 @@ grep -q "version: \"$version\"" package.blood || { print -u2 "package.blood and 
 # The system cannot tell who signed it, only that it has not changed.
 codesign --verify --strict ./bloodthrall
 
-cp -R bloodthrall bin share LICENSE README.md $stage/
+cp -R bloodthrall bin share LICENSE TRADEMARKS.md README.md $stage/
 # The program carries parts of Blood and of AWS-LC, whose licenses must go with it.
 licenses=$stage/licenses
 mkdir $licenses

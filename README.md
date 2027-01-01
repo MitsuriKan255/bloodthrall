@@ -176,8 +176,12 @@ Once the setup is complete, describe the program you need, for example: `Create 
 | Key | Action |
 |---|---|
 | `Enter` | Send the request |
+| `Shift+Enter` or `Ctrl+J` | Add a line |
+| `Up` and `Down` | Bring back previous requests, or move between lines |
+| `Tab` | Complete the selected command |
+| `Page Up` and `Page Down` | Scroll the conversation |
 | `Esc` | Stop the current operation |
-| `Ctrl+C` | Exit |
+| `Ctrl+C` | Stop the current operation, clear the text, or exit when there is neither |
 
 ## Configuration
 
@@ -319,6 +323,8 @@ Bloodthrall is free and open source. If you find it useful, you can support its 
 
 ## License
 
-Bloodthrall is released under the [MIT License](LICENSE).
+Bloodthrall is created by [MitsuriKan255](https://github.com/MitsuriKan255) and released under the [MIT License](LICENSE). Any copy or substantial part of the code must keep its copyright notice.
+
+The license does not cover the name or the logo. Modified versions must use their own: see [Name and logo](TRADEMARKS.md).
 
 The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloodthrall is an independent project and is not affiliated with or endorsed by Anomaly, OpenRouter, Ollama or LM Studio. Prebuilt releases include the licenses of the components they contain in their `licenses` folder.
