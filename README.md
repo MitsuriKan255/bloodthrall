@@ -471,7 +471,7 @@ The model has no shell access. It is limited to twelve tools that cover files, t
 - On Linux, a generated program can reach services of the same computer that listen on the network or on an abstract socket, which includes the X11 display of most desktops.
 - The project has not undergone an independent security review.
 
-See [SECURITY.md](SECURITY.md) for the security policy and instructions for reporting vulnerabilities.
+See [SECURITY.md](SECURITY.md) for the security policy and instructions for reporting vulnerabilities. To look for weaknesses yourself, follow the [security review guide](docs/security-review.md): it needs no API key.
 
 ## Updating
 
@@ -518,7 +518,7 @@ Then delete `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloo
 | `desktop/` | Bloodthrall Desktop: source, unit tests and window tests |
 | `scripts/` | Preparation of release files and of Bloodthrall Desktop |
 | `site/` | Website |
-| `docs/` | Images used in this document and the script that generates them |
+| `docs/` | Security review guide, and the images used in this document with the script that generates them |
 
 Run the unit tests and static checks:
 

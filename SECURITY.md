@@ -27,4 +27,4 @@ Bloodthrall treats the model, the files it reads and the programs it builds as u
 - On Linux, `.env` and `.rtf` files created after the start can be read, and a file of instructions that an editor replaces is not protected again until the next start.
 - On Linux, services of the same computer on the network or on an abstract socket, such as the X11 display of most desktops, can be reached.
 - On macOS, the sandbox relies on `sandbox-exec`, which Apple has deprecated but still includes in macOS.
-- The test suite includes attacks on the restrictions above. No independent security review has been carried out.
+- The test suite includes attacks on the restrictions above. No independent security review has been carried out. The [security review guide](docs/security-review.md) explains how to do one, or part of one.
