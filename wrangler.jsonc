@@ -1,4 +1,5 @@
-// The website: static files only, on Cloudflare Pages. Publish it with `wrangler pages deploy --branch main`.
+// The website: static files only, on Cloudflare Pages. Publish it with
+// `cp install.sh site/ && wrangler pages deploy --branch main`.
 {
   "name": "bloodthrall",
   "compatibility_date": "2026-12-17",
