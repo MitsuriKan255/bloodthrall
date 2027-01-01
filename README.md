@@ -294,6 +294,7 @@ Then delete the program (`~/.local/share/bloodthrall` or the cloned folder), `~/
 | `share/` | Sandbox policy, skills and default instruction files |
 | `tests/` | End-to-end tests against simulated model servers |
 | `scripts/` | Preparation of release files |
+| `site/` | Website |
 | `docs/` | Images used in this document and the script that generates them |
 
 Run the unit tests and static checks:

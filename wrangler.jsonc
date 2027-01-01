@@ -1,0 +1,7 @@
+// The website: static files only. Publish it with `wrangler deploy`.
+{
+  "name": "bloodthrall",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": true,
+  "assets": { "directory": "site", "not_found_handling": "404-page" }
+}

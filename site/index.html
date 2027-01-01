@@ -1,0 +1,329 @@
+<!doctype html>
+<!-- data-release: "soon" before the code is public, "open" once the repository and install.sh are. -->
+<html lang="en" data-release="soon">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloodthrall, a coding agent that only writes Blood</title>
+<meta name="description" content="A terminal coding agent for the Blood language, written in Blood. It writes the code and its tests, asks before every change, and runs the compiler on its own work.">
+<link rel="canonical" href="https://bloodthrall.mitsuri-account.workers.dev/">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Bloodthrall">
+<meta property="og:title" content="Bloodthrall, a coding agent that only writes Blood">
+<meta property="og:description" content="A terminal coding agent for the Blood language, written in Blood. It writes the code and its tests, asks before every change, and runs the compiler on its own work.">
+<meta property="og:url" content="https://bloodthrall.mitsuri-account.workers.dev/">
+<meta property="og:image" content="https://bloodthrall.mitsuri-account.workers.dev/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The word Bloodthrall in dripping red block letters on black">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/cells.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/blood.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="page">
+<div class="vein" aria-hidden="true"><i></i></div>
+
+<header class="hero">
+  <canvas aria-hidden="true"></canvas>
+  <nav aria-label="Main">
+    <a href="#session">Session</a>
+    <a href="#sandbox">Sandbox</a>
+    <a href="#models">Models</a>
+    <a class="if-soon" href="#install">Release</a>
+    <a class="if-open" href="#install">Install</a>
+    <span class="far">
+      <a class="if-open" href="https://github.com/MitsuriKan255/bloodthrall">GitHub</a>
+      <a href="https://ko-fi.com/mitsurikan255">Ko-fi</a>
+    </span>
+  </nav>
+  <h1><span class="unseen">Bloodthrall</span>
+    <svg class="line" viewBox="0 0 91 12" fill="none" stroke-width="2.03" aria-hidden="true" focusable="false"><path class="thin" stroke="#71000d" stroke-width=".16" d="M6 .8H6.7V2M6 1.2H6.3V2M10 .8H10.7V2M10 1.2H10.3V2M23 .8H23.7V2M23 1.2H23.3V2M32 .8H32.7V2M32 1.2H32.3V2M40 .8H40.7V2M40 1.2H40.3V2M3 2.8H2.3V4M3 3.2H2.7V4M3 2.8H4M3 3.2H4M4 2.8H5M4 3.2H5M7 2.8H7.7V4M7 3.2H7.3V4M10.3 2V4M10.7 2V4M19 2.8H18.3V4M19 3.2H18.7V4M19 2.8H20M19 3.2H20M20 2.8H21M20 3.2H21M21 2.8H22M21 3.2H22M24 2.8H24.7V4M24 3.2H24.3V4M28 2.8H27.3V4M28 3.2H27.7V4M28 2.8H29M28 3.2H29M29 2.8H30M29 3.2H30M30 2.8H31M30 3.2H31M33 2.8H33.7V4M33 3.2H33.3V4M37 2.8H36.3V4M37 3.2H36.7V4M37 2.8H38M37 3.2H38M38 2.8H39M38 3.2H39M41 2.8H41.7V4M41 3.2H41.3V4M7 4.8H6.3V6M7 5.2H6.7V6M7 5.2H7.7V4M7 4.8H7.3V4M10.3 4V6M10.7 4V6M18.3 4V6M18.7 4V6M24.3 4V6M24.7 4V6M27.3 4V6M27.7 4V6M33.3 4V6M33.7 4V6M36.3 4V6M36.7 4V6M41.3 4V6M41.7 4V6M3 6.8H2.3V8M3 7.2H2.7V8M3 6.8H4M3 7.2H4M4 6.8H5M4 7.2H5M7 6.8H7.7V8M7 7.2H7.3V8M10.3 6V8M10.7 6V8M18.3 6V8M18.7 6V8M24.3 6V8M24.7 6V8M27.3 6V8M27.7 6V8M33.3 6V8M33.7 6V8M36.3 6V8M36.7 6V8M41.3 6V8M41.7 6V8M7 8.8H6.3V10M7 9.2H6.7V10M7 9.2H7.7V8M7 8.8H7.3V8M15 8.8H15.7V10M15 9.2H15.3V10M17 9.2H16.3V8M17 8.8H16.7V8M24 8.8H23.3V10M24 9.2H23.7V10M24 9.2H24.7V8M24 8.8H24.3V8M26 9.2H25.3V8M26 8.8H25.7V8M33 8.8H32.3V10M33 9.2H32.7V10M33 9.2H33.7V8M33 8.8H33.3V8M41 8.8H40.3V10M41 9.2H40.7V10M41 9.2H41.7V8M41 8.8H41.3V8M1 11.2H.3V10M1 10.8H.7V10M1 10.8H2M1 11.2H2M2 10.8H3M2 11.2H3M3 10.8H4M3 11.2H4M4 10.8H5M4 11.2H5M5 10.8H6M5 11.2H6M6 11.2H6.7V10M6 10.8H6.3V10M9 11.2H8.3V10M9 10.8H8.7V10M9 10.8H10M9 11.2H10M10 10.8H11M10 11.2H11M11 10.8H12M11 11.2H12M12 10.8H13M12 11.2H13M13 10.8H14M13 11.2H14M14 10.8H15M14 11.2H15M15 11.2H15.7V10M15 10.8H15.3V10M18 11.2H17.3V10M18 10.8H17.7V10M18 10.8H19M18 11.2H19M19 10.8H20M19 11.2H20M20 10.8H21M20 11.2H21M21 10.8H22M21 11.2H22M22 10.8H23M22 11.2H23M23 11.2H23.7V10M23 10.8H23.3V10M27 11.2H26.3V10M27 10.8H26.7V10M27 10.8H28M27 11.2H28M28 10.8H29M28 11.2H29M29 10.8H30M29 11.2H30M30 10.8H31M30 11.2H31M31 10.8H32M31 11.2H32M32 11.2H32.7V10M32 10.8H32.3V10M35 11.2H34.3V10M35 10.8H34.7V10M35 10.8H36M35 11.2H36M36 10.8H37M36 11.2H37M37 10.8H38M37 11.2H38M38 10.8H39M38 11.2H39M39 10.8H40M39 11.2H40M40 11.2H40.7V10M40 10.8H40.3V10M50 .8H50.7V2M50 1.2H50.3V2M53 .8H53.7V2M53 1.2H53.3V2M58 .8H58.7V2M58 1.2H58.3V2M65 .8H65.7V2M65 1.2H65.3V2M73 .8H73.7V2M73 1.2H73.3V2M77 .8H77.7V2M77 1.2H77.3V2M85 .8H85.7V2M85 1.2H85.3V2M43 3.2H42.3V2M43 2.8H42.7V2M43 2.8H44M43 3.2H44M44 2.8H45M44 3.2H45M48 2.8H47.3V4M48 3.2H47.7V4M48 2.8H49M48 3.2H49M49 2.8H50M49 3.2H50M50 3.2H50.7V2M50 2.8H50.3V2M53.3 2V4M53.7 2V4M58.3 2V4M58.7 2V4M62 2.8H61.3V4M62 3.2H61.7V4M62 2.8H63M62 3.2H63M63 2.8H64M63 3.2H64M66 2.8H66.7V4M66 3.2H66.3V4M70 2.8H69.3V4M70 3.2H69.7V4M70 2.8H71M70 3.2H71M71 2.8H72M71 3.2H72M74 2.8H74.7V4M74 3.2H74.3V4M77.3 2V4M77.7 2V4M85.3 2V4M85.7 2V4M47.3 4V6M47.7 4V6M58.3 4V6M58.7 4V6M66 4.8H65.3V6M66 5.2H65.7V6M66 5.2H66.7V4M66 4.8H66.3V4M74.3 4V6M74.7 4V6M77.3 4V6M77.7 4V6M85.3 4V6M85.7 4V6M47.3 6V8M47.7 6V8M54 6.8H53.3V8M54 7.2H53.7V8M54 6.8H55M54 7.2H55M55 6.8H56M55 7.2H56M58.3 6V8M58.7 6V8M62 6.8H61.3V8M62 7.2H61.7V8M62 6.8H63M62 7.2H63M63 6.8H64M63 7.2H64M66 6.8H66.7V8M66 7.2H66.3V8M70 6.8H69.3V8M70 7.2H69.7V8M70 6.8H71M70 7.2H71M71 6.8H72M71 7.2H72M74.3 6V8M74.7 6V8M77.3 6V8M77.7 6V8M85.3 6V8M85.7 6V8M47.3 8V10M47.7 8V10M53.3 8V10M53.7 8V10M58.3 8V10M58.7 8V10M61.3 8V10M61.7 8V10M66.3 8V10M66.7 8V10M69.3 8V10M69.7 8V10M74.3 8V10M74.7 8V10M82 8.8H82.7V10M82 9.2H82.3V10M90 8.8H90.7V10M90 9.2H90.3V10M46 11.2H45.3V10M46 10.8H45.7V10M46 10.8H47M46 11.2H47M47 11.2H47.7V10M47 10.8H47.3V10M52 11.2H51.3V10M52 10.8H51.7V10M52 10.8H53M52 11.2H53M53 11.2H53.7V10M53 10.8H53.3V10M57 11.2H56.3V10M57 10.8H56.7V10M57 10.8H58M57 11.2H58M58 11.2H58.7V10M58 10.8H58.3V10M60 11.2H59.3V10M60 10.8H59.7V10M60 10.8H61M60 11.2H61M61 11.2H61.7V10M61 10.8H61.3V10M65 11.2H64.3V10M65 10.8H64.7V10M65 10.8H66M65 11.2H66M66 11.2H66.7V10M66 10.8H66.3V10M68 11.2H67.3V10M68 10.8H67.7V10M68 10.8H69M68 11.2H69M69 11.2H69.7V10M69 10.8H69.3V10M73 11.2H72.3V10M73 10.8H72.7V10M73 10.8H74M73 11.2H74M74 11.2H74.7V10M74 10.8H74.3V10M76 11.2H75.3V10M76 10.8H75.7V10M76 10.8H77M76 11.2H77M77 10.8H78M77 11.2H78M78 10.8H79M78 11.2H79M79 10.8H80M79 11.2H80M80 10.8H81M80 11.2H81M81 10.8H82M81 11.2H82M82 11.2H82.7V10M82 10.8H82.3V10M84 11.2H83.3V10M84 10.8H83.7V10M84 10.8H85M84 11.2H85M85 10.8H86M85 11.2H86M86 10.8H87M86 11.2H87M87 10.8H88M87 11.2H88M88 10.8H89M88 11.2H89M89 10.8H90M89 11.2H90M90 11.2H90.7V10M90 10.8H90.3V10"/><path stroke="#ff2e3e" d="M0 1h6M8 1h2M17 1h6M26 1h6M34 1h6"/><path stroke="#fb1125" d="M0 3h2M5 3h2M8 3h2M16 3h2M22 3h2M25 3h2M31 3h2M34 3h2M39 3h2"/><path stroke="#e10c1f" d="M0 5h6M8 5h2M16 5h2M22 5h2M25 5h2M31 5h2M34 5h2M39 5h2"/><path stroke="#c60619" d="M0 7h2M5 7h2M8 7h2M16 7h2M22 7h2M25 7h2M31 7h2M34 7h2M39 7h2"/><path stroke="#ac0113" d="M0 9h6M8 9h7M17 9h6M26 9h6M34 9h6"/><path stroke="#ff2e3e" d="M42 1h8M51 1h2M56 1h2M59 1h6M68 1h5M75 1h2M83 1h2"/><path stroke="#fb1125" d="M45 3h2M51 3h2M56 3h2M59 3h2M64 3h2M67 3h2M72 3h2M75 3h2M83 3h2"/><path stroke="#e10c1f" d="M45 5h2M51 5h7M59 5h6M67 5h7M75 5h2M83 5h2"/><path stroke="#c60619" d="M45 7h2M51 7h2M56 7h2M59 7h2M64 7h2M67 7h2M72 7h2M75 7h2M83 7h2"/><path stroke="#ac0113" d="M45 9h2M51 9h2M56 9h2M59 9h2M64 9h2M67 9h2M72 9h2M75 9h7M83 9h7"/><path class="hang" stroke="#e80d21" stroke-width=".4" stroke-linecap="round" d="M4.5 10v2.1M8.5 10v4.6M13.5 10v3.3M18.5 10v3.6M31.5 10v4.5M36.5 10v3.3M45.5 10v5.9M59.5 10v3.7M64.5 10v5.6M72.5 10v4.7M77.5 10v2.2M81.5 10v3.6M86.5 10v5.2"/></svg>
+    <svg class="stacked" viewBox="0 0 49 24" fill="none" stroke-width="2.03" aria-hidden="true" focusable="false"><path class="thin" stroke="#71000d" stroke-width=".16" d="M6 .8H6.7V2M6 1.2H6.3V2M10 .8H10.7V2M10 1.2H10.3V2M23 .8H23.7V2M23 1.2H23.3V2M32 .8H32.7V2M32 1.2H32.3V2M40 .8H40.7V2M40 1.2H40.3V2M3 2.8H2.3V4M3 3.2H2.7V4M3 2.8H4M3 3.2H4M4 2.8H5M4 3.2H5M7 2.8H7.7V4M7 3.2H7.3V4M10.3 2V4M10.7 2V4M19 2.8H18.3V4M19 3.2H18.7V4M19 2.8H20M19 3.2H20M20 2.8H21M20 3.2H21M21 2.8H22M21 3.2H22M24 2.8H24.7V4M24 3.2H24.3V4M28 2.8H27.3V4M28 3.2H27.7V4M28 2.8H29M28 3.2H29M29 2.8H30M29 3.2H30M30 2.8H31M30 3.2H31M33 2.8H33.7V4M33 3.2H33.3V4M37 2.8H36.3V4M37 3.2H36.7V4M37 2.8H38M37 3.2H38M38 2.8H39M38 3.2H39M41 2.8H41.7V4M41 3.2H41.3V4M7 4.8H6.3V6M7 5.2H6.7V6M7 5.2H7.7V4M7 4.8H7.3V4M10.3 4V6M10.7 4V6M18.3 4V6M18.7 4V6M24.3 4V6M24.7 4V6M27.3 4V6M27.7 4V6M33.3 4V6M33.7 4V6M36.3 4V6M36.7 4V6M41.3 4V6M41.7 4V6M3 6.8H2.3V8M3 7.2H2.7V8M3 6.8H4M3 7.2H4M4 6.8H5M4 7.2H5M7 6.8H7.7V8M7 7.2H7.3V8M10.3 6V8M10.7 6V8M18.3 6V8M18.7 6V8M24.3 6V8M24.7 6V8M27.3 6V8M27.7 6V8M33.3 6V8M33.7 6V8M36.3 6V8M36.7 6V8M41.3 6V8M41.7 6V8M7 8.8H6.3V10M7 9.2H6.7V10M7 9.2H7.7V8M7 8.8H7.3V8M15 8.8H15.7V10M15 9.2H15.3V10M17 9.2H16.3V8M17 8.8H16.7V8M24 8.8H23.3V10M24 9.2H23.7V10M24 9.2H24.7V8M24 8.8H24.3V8M26 9.2H25.3V8M26 8.8H25.7V8M33 8.8H32.3V10M33 9.2H32.7V10M33 9.2H33.7V8M33 8.8H33.3V8M41 8.8H40.3V10M41 9.2H40.7V10M41 9.2H41.7V8M41 8.8H41.3V8M1 11.2H.3V10M1 10.8H.7V10M1 10.8H2M1 11.2H2M2 10.8H3M2 11.2H3M3 10.8H4M3 11.2H4M4 10.8H5M4 11.2H5M5 10.8H6M5 11.2H6M6 11.2H6.7V10M6 10.8H6.3V10M9 11.2H8.3V10M9 10.8H8.7V10M9 10.8H10M9 11.2H10M10 10.8H11M10 11.2H11M11 10.8H12M11 11.2H12M12 10.8H13M12 11.2H13M13 10.8H14M13 11.2H14M14 10.8H15M14 11.2H15M15 11.2H15.7V10M15 10.8H15.3V10M18 11.2H17.3V10M18 10.8H17.7V10M18 10.8H19M18 11.2H19M19 10.8H20M19 11.2H20M20 10.8H21M20 11.2H21M21 10.8H22M21 11.2H22M22 10.8H23M22 11.2H23M23 11.2H23.7V10M23 10.8H23.3V10M27 11.2H26.3V10M27 10.8H26.7V10M27 10.8H28M27 11.2H28M28 10.8H29M28 11.2H29M29 10.8H30M29 11.2H30M30 10.8H31M30 11.2H31M31 10.8H32M31 11.2H32M32 11.2H32.7V10M32 10.8H32.3V10M35 11.2H34.3V10M35 10.8H34.7V10M35 10.8H36M35 11.2H36M36 10.8H37M36 11.2H37M37 10.8H38M37 11.2H38M38 10.8H39M38 11.2H39M39 10.8H40M39 11.2H40M40 11.2H40.7V10M40 10.8H40.3V10M8 12.8H8.7V14M8 13.2H8.3V14M11 12.8H11.7V14M11 13.2H11.3V14M16 12.8H16.7V14M16 13.2H16.3V14M23 12.8H23.7V14M23 13.2H23.3V14M31 12.8H31.7V14M31 13.2H31.3V14M35 12.8H35.7V14M35 13.2H35.3V14M43 12.8H43.7V14M43 13.2H43.3V14M1 15.2H.3V14M1 14.8H.7V14M1 14.8H2M1 15.2H2M2 14.8H3M2 15.2H3M6 14.8H5.3V16M6 15.2H5.7V16M6 14.8H7M6 15.2H7M7 14.8H8M7 15.2H8M8 15.2H8.7V14M8 14.8H8.3V14M11.3 14V16M11.7 14V16M16.3 14V16M16.7 14V16M20 14.8H19.3V16M20 15.2H19.7V16M20 14.8H21M20 15.2H21M21 14.8H22M21 15.2H22M24 14.8H24.7V16M24 15.2H24.3V16M28 14.8H27.3V16M28 15.2H27.7V16M28 14.8H29M28 15.2H29M29 14.8H30M29 15.2H30M32 14.8H32.7V16M32 15.2H32.3V16M35.3 14V16M35.7 14V16M43.3 14V16M43.7 14V16M5.3 16V18M5.7 16V18M16.3 16V18M16.7 16V18M24 16.8H23.3V18M24 17.2H23.7V18M24 17.2H24.7V16M24 16.8H24.3V16M32.3 16V18M32.7 16V18M35.3 16V18M35.7 16V18M43.3 16V18M43.7 16V18M5.3 18V20M5.7 18V20M12 18.8H11.3V20M12 19.2H11.7V20M12 18.8H13M12 19.2H13M13 18.8H14M13 19.2H14M16.3 18V20M16.7 18V20M20 18.8H19.3V20M20 19.2H19.7V20M20 18.8H21M20 19.2H21M21 18.8H22M21 19.2H22M24 18.8H24.7V20M24 19.2H24.3V20M28 18.8H27.3V20M28 19.2H27.7V20M28 18.8H29M28 19.2H29M29 18.8H30M29 19.2H30M32.3 18V20M32.7 18V20M35.3 18V20M35.7 18V20M43.3 18V20M43.7 18V20M5.3 20V22M5.7 20V22M11.3 20V22M11.7 20V22M16.3 20V22M16.7 20V22M19.3 20V22M19.7 20V22M24.3 20V22M24.7 20V22M27.3 20V22M27.7 20V22M32.3 20V22M32.7 20V22M40 20.8H40.7V22M40 21.2H40.3V22M48 20.8H48.7V22M48 21.2H48.3V22M4 23.2H3.3V22M4 22.8H3.7V22M4 22.8H5M4 23.2H5M5 23.2H5.7V22M5 22.8H5.3V22M10 23.2H9.3V22M10 22.8H9.7V22M10 22.8H11M10 23.2H11M11 23.2H11.7V22M11 22.8H11.3V22M15 23.2H14.3V22M15 22.8H14.7V22M15 22.8H16M15 23.2H16M16 23.2H16.7V22M16 22.8H16.3V22M18 23.2H17.3V22M18 22.8H17.7V22M18 22.8H19M18 23.2H19M19 23.2H19.7V22M19 22.8H19.3V22M23 23.2H22.3V22M23 22.8H22.7V22M23 22.8H24M23 23.2H24M24 23.2H24.7V22M24 22.8H24.3V22M26 23.2H25.3V22M26 22.8H25.7V22M26 22.8H27M26 23.2H27M27 23.2H27.7V22M27 22.8H27.3V22M31 23.2H30.3V22M31 22.8H30.7V22M31 22.8H32M31 23.2H32M32 23.2H32.7V22M32 22.8H32.3V22M34 23.2H33.3V22M34 22.8H33.7V22M34 22.8H35M34 23.2H35M35 22.8H36M35 23.2H36M36 22.8H37M36 23.2H37M37 22.8H38M37 23.2H38M38 22.8H39M38 23.2H39M39 22.8H40M39 23.2H40M40 23.2H40.7V22M40 22.8H40.3V22M42 23.2H41.3V22M42 22.8H41.7V22M42 22.8H43M42 23.2H43M43 22.8H44M43 23.2H44M44 22.8H45M44 23.2H45M45 22.8H46M45 23.2H46M46 22.8H47M46 23.2H47M47 22.8H48M47 23.2H48M48 23.2H48.7V22M48 22.8H48.3V22"/><path stroke="#ff2e3e" d="M0 1h6M8 1h2M17 1h6M26 1h6M34 1h6"/><path stroke="#fb1125" d="M0 3h2M5 3h2M8 3h2M16 3h2M22 3h2M25 3h2M31 3h2M34 3h2M39 3h2"/><path stroke="#e10c1f" d="M0 5h6M8 5h2M16 5h2M22 5h2M25 5h2M31 5h2M34 5h2M39 5h2"/><path stroke="#c60619" d="M0 7h2M5 7h2M8 7h2M16 7h2M22 7h2M25 7h2M31 7h2M34 7h2M39 7h2"/><path stroke="#ac0113" d="M0 9h6M8 9h7M17 9h6M26 9h6M34 9h6"/><path stroke="#ff2e3e" d="M0 13h8M9 13h2M14 13h2M17 13h6M26 13h5M33 13h2M41 13h2"/><path stroke="#fb1125" d="M3 15h2M9 15h2M14 15h2M17 15h2M22 15h2M25 15h2M30 15h2M33 15h2M41 15h2"/><path stroke="#e10c1f" d="M3 17h2M9 17h7M17 17h6M25 17h7M33 17h2M41 17h2"/><path stroke="#c60619" d="M3 19h2M9 19h2M14 19h2M17 19h2M22 19h2M25 19h2M30 19h2M33 19h2M41 19h2"/><path stroke="#ac0113" d="M3 21h2M9 21h2M14 21h2M17 21h2M22 21h2M25 21h2M30 21h2M33 21h7M41 21h7"/><path class="hang" stroke="#e80d21" stroke-width=".4" stroke-linecap="round" d="M9.5 22v5.7M15.5 22v5.3M23.5 22v3.9M31.5 22v4.5M36.5 22v3.3M45.5 22v5.9"/></svg>
+  </h1>
+  <div class="offer">
+    <p class="lead">A coding agent for your terminal that writes Blood, and nothing but Blood.</p>
+    <dl class="facts">
+      <div><dt>[Writes]</dt><dd>Blood, with tests. It is written in Blood too.</dd></div>
+      <div><dt>[Models]</dt><dd>OpenRouter, Ollama, LM Studio, or any OpenAI-compatible API</dd></div>
+      <div><dt>[Runs on]</dt><dd>macOS on Apple Silicon. Linux, Windows and a desktop app are coming soon.</dd></div>
+      <div><dt>[Price]</dt><dd>Free, under the MIT licence</dd></div>
+    </dl>
+  </div>
+  <div class="prompt if-soon">
+    <p class="typed">Public release coming <span class="nb">soon<span class="caret"></span></span></p>
+    <p class="acts"><a class="key" href="#session">See a session</a> <a class="key plain" href="https://ko-fi.com/mitsurikan255">Support it on Ko-fi</a></p>
+  </div>
+  <div class="prompt if-open">
+    <p class="typed"><code>curl -fsSL https://bloodthrall.mitsuri-account.workers.dev/<wbr>install.sh | sh</code></p>
+    <p class="acts"><button class="key" type="button" data-copy>Copy</button> <a class="key plain" href="https://github.com/MitsuriKan255/bloodthrall">GitHub</a></p>
+  </div>
+  <div class="status">
+    <p>For <a href="https://blood-lang.org">Blood</a> 0.0.30</p>
+    <button type="button" class="pause" hidden>Pause the drip</button>
+  </div>
+</header>
+
+<main id="main">
+
+<section id="session" class="session">
+  <h2>One request, start to finish</h2>
+  <p class="intro">A session recorded from the real program, shortened and with notes. The replies of the model were scripted. The code, the compiler’s message and the test results are real.</p>
+
+  <div class="turn">
+    <div class="note">
+      <h3>Ask in plain words</h3>
+      <p>Blood is a new language and most models barely know it. So the agent reads the official Blood skill first, which ships with it, and then starts.</p>
+    </div>
+    <div class="term">
+      <p class="you">make a tip calculator with tests</p>
+      <p class="says">I will read the Blood skill first, then create the project.</p>
+      <p class="step">skill blood</p>
+      <p class="step">created the project tips</p>
+    </div>
+  </div>
+
+  <div class="turn">
+    <div class="note">
+      <h3>You see it before it is written</h3>
+      <p>Every change is shown as a diff and waits for your answer. Allow it once, or for the rest of the session.</p>
+      <p>The question here works. Answer No and see what happens.</p>
+    </div>
+    <div class="term">
+      <p class="file">tips/main.blood</p>
+      <pre class="diff"><code><span>namespace tips</span>
+<span> </span>
+<del>pub fn greet() <b class="nb">-&gt;</b> str {</del>
+<del>    "hello from tips\n"</del>
+<ins>/// The tip in cents, rounded to the nearest cent.</ins>
+<ins>pub fn tip(bill: u64, percent: u64) <b class="nb">-&gt;</b> u64 {</ins>
+<ins>    let mut cents = bill * percent</ins>
+<ins>    (cents + 50) / 100</ins>
+<span>}</span>
+<span>⋯</span></code></pre>
+      <fieldset class="ask">
+        <legend>Change tips/main.blood?</legend>
+        <label><input type="radio" name="answer" id="yes" checked> <span>1 Yes</span></label>
+        <label><input type="radio" name="answer" id="always"> <span>2 Yes, for this session</span></label>
+        <label><input type="radio" name="answer" id="no"> <span>3 No</span></label>
+      </fieldset>
+      <div aria-live="polite">
+        <div class="refused">
+          <p class="step">refused: change tips/main.blood</p>
+          <p class="says">Nothing was written. What would you like instead?</p>
+          <p><label class="key plain" for="yes">Answer Yes and go on</label></p>
+        </div>
+      </div>
+      <p class="step allowed">changed tips/main.blood <span class="nb">(+10 -7)</span></p>
+    </div>
+  </div>
+
+  <div class="turn allowed">
+    <div class="note">
+      <h3>The compiler has the last word</h3>
+      <p>When the agent says it has finished, Bloodthrall runs <code>blood check</code> and <code>blood test</code> itself. Here the scripted model makes a typical mistake: it writes <code>let mut</code>, which is from another language.</p>
+    </div>
+    <div class="term">
+      <p class="says">The program is written.</p>
+      <p class="step failed">blood check tips: exit code 1</p>
+      <div class="sent">
+        <p>Not shown on the screen, sent back to the model:</p>
+        <pre><code>[load] rejected old_syntax: `let mut` was removed; write `let` instead (locals are mutable until borrowed) (main.blood) at main.blood:5:9
+ --&gt; main.blood:5:9
+  |
+5 |     let mut cents = bill * percent</code></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="turn allowed">
+    <div class="note">
+      <h3>It corrects its own errors</h3>
+      <p>A failure goes back to the model with the full message. It gets up to five attempts for each request, and then it stops and says that the project does not work yet.</p>
+    </div>
+    <div class="term">
+      <p class="says"><code>let mut</code> is not Blood: locals are already mutable.</p>
+      <p class="file">tips/main.blood</p>
+      <pre class="diff"><code><span>pub fn tip(bill: u64, percent: u64) <b class="nb">-&gt;</b> u64 {</span>
+<del>    let mut cents = bill * percent</del>
+<ins>    let cents = bill * percent</ins>
+<span>    (cents + 50) / 100</span>
+<span>}</span></code></pre>
+      <p class="step">changed tips/main.blood <span class="nb">(+1 -1)</span></p>
+    </div>
+  </div>
+
+  <div class="turn allowed">
+    <div class="note">
+      <h3>It ends with tests that pass</h3>
+      <p>The tests are part of the work. If they have not been run, or do not pass, Bloodthrall says so.</p>
+    </div>
+    <div class="term">
+      <p class="file">tips/tips_tests.blood</p>
+      <pre class="diff"><code><ins>namespace tips</ins>
+<ins> </ins>
+<ins>test "rounds to the nearest cent" { assert tip(4850, 15) == 728 }</ins>
+<ins>test "no tip" { assert tip(4850, 0) == 0 }</ins>
+<ins>test "the shares cover the bill" { assert share(5578, 3) * 3 &gt;= 5578 }</ins></code></pre>
+      <p class="step">created tips/tips_tests.blood <span class="nb">(+5 -0)</span></p>
+      <p class="says"><code>tips</code> splits a bill with its tip. It works in whole cents and rounds to the nearest one.</p>
+      <p class="step">blood check tips</p>
+      <p class="step">blood test tips: 3 passed</p>
+    </div>
+  </div>
+
+  <div class="turn allowed">
+    <div class="note">
+      <h3>And it can be taken back</h3>
+      <p><code>/undo</code> reverts the file changes of the last request.</p>
+    </div>
+    <div class="term">
+      <p class="you">/undo</p>
+      <p class="info">Restored: tips/tips_tests.blood, tips/package.blood, tips/main.blood, tips/AGENTS.md, tips/.gitignore, tips/.gitattributes</p>
+      <div class="bar">
+        <p class="you empty">describe what to build in Blood…</p>
+        <p class="foot"><span>deepseek/deepseek-v4.1-flash-1214</span> <span>tips · /help</span></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="docs" class="docs">
+  <h2>It looks it up</h2>
+  <p class="intro">The agent is told not to trust its memory of Blood. It can search the documentation of the compiler you have installed, so the answers match your version.</p>
+  <ul>
+    <li>
+      <div class="term"><p class="step">look up guide</p>
+<pre><code>Ownership: params borrow; `let` is mutable by default (no `let mut`).</code></pre></div>
+      <div class="note"><h3>The compiler’s guide</h3><p>Syntax, ownership, effects, failures and the rest of the language.</p></div>
+    </li>
+    <li>
+      <div class="term"><p class="step">look up find parse_f64</p>
+<pre><code>pub fn std.num.parse_f64(s: str) <b class="nb">-&gt;</b> f64
+    fails { std.Malformed }</code></pre></div>
+      <div class="note"><h3>The standard library</h3><p>Exact signatures, and the source of any name.</p></div>
+    </li>
+    <li>
+      <div class="term"><p class="step">look up packages retry</p>
+<pre><code>schedule  [Clock]  retry/repeat schedules: backoff, jitter and 5-field cron</code></pre></div>
+      <div class="note"><h3>The package catalogue</h3><p>What already exists, before it writes its own. Adding a package always asks you.</p></div>
+    </li>
+  </ul>
+</section>
+
+<section id="sandbox" class="sandbox">
+  <h2>It stays in its folder</h2>
+  <p class="intro">Bloodthrall runs inside a macOS sandbox, and so does every program it builds and runs. The red area is where it can write.</p>
+  <div class="map">
+    <div class="outside">
+      <h3>The rest of your Mac</h3>
+      <ul class="denied">
+        <li><b>denied</b> write <span>~/Library</span></li>
+        <li><b>denied</b> write <span>~/.cache</span></li>
+        <li><b>denied</b> read <span>~/.zshrc</span></li>
+        <li><b>denied</b> read <span>.env</span></li>
+        <li><b>denied</b> start <span>/usr/bin/security</span></li>
+        <li><b>denied</b> start <span>/usr/bin/osascript</span></li>
+      </ul>
+      <p>The project’s tests build a hostile program that tries each of these from inside the sandbox. System files, outside your home folder, can be read.</p>
+    </div>
+    <div class="inside">
+      <div>
+        <h3>~/Bloodthrall</h3>
+        <p>The work folder you choose. Your projects live here, and changing them needs your approval.</p>
+      </div>
+      <div class="own">
+        <h4>~/.bloodthrall</h4>
+        <p>Its own data: sessions, settings and temporary files.</p>
+        <h4>/tmp</h4>
+        <p>Only the folder where Blood keeps its lock files.</p>
+      </div>
+    </div>
+  </div>
+  <dl class="limits">
+    <div><dt>Your API key</dt><dd>It is kept in the macOS Keychain, never in a file. Programs it builds cannot reach the Keychain.</dd></div>
+    <div><dt>What the model sees</dt><dd>Your requests, and the files the model reads, are sent to the provider you choose. With a local server they do not leave your Mac.</dd></div>
+    <div><dt>The network is open</dt><dd>A program it builds can connect to the internet once you let it run. Read the code first.</dd></div>
+    <div><dt>No outside review yet</dt><dd>Bloodthrall is at an early stage and has not had an independent security review.</dd></div>
+  </dl>
+</section>
+
+<section id="models" class="models">
+  <h2>Use the model you want</h2>
+  <p class="intro">In the cloud or on your own Mac. The model has to support tool calling. Change it at any time with <code>/model</code>.</p>
+  <table>
+    <thead><tr><th scope="col">Where it runs</th><th scope="col">Key</th><th scope="col">Cost</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">OpenRouter</th><td data-h="Key">Your own, kept in the Keychain</td><td data-h="Cost">Billed by OpenRouter at the model’s price. The default is DeepSeek V4.1 Flash 1214.</td></tr>
+      <tr><th scope="row">Ollama, LM Studio</th><td data-h="Key">None</td><td data-h="Cost">None. The model runs on your Mac.</td></tr>
+      <tr><th scope="row">Another API</th><td data-h="Key">If the service asks for one</td><td data-h="Cost">Set by the service. It must be OpenAI-compatible.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="commands" class="commands">
+  <h2>Keep up with Blood</h2>
+  <div class="pair">
+    <div>
+      <h3>/migrate</h3>
+      <p>Moves a project to the version of Blood you have installed. Blood’s own conversion tool goes first, and then the agent fixes what still breaks.</p>
+    </div>
+    <div>
+      <h3>/learn</h3>
+      <p>Learning mode. The agent explains each change and the idea behind it, for people who are learning Blood while they build.</p>
+    </div>
+  </div>
+</section>
+
+<section id="install" class="install">
+  <h2 class="if-soon">Coming soon</h2>
+  <h2 class="if-open">Install it</h2>
+  <p class="intro if-soon">Bloodthrall is not public yet. It will be free, with its source code under the MIT licence. Until then, you can support the work on Ko-fi.</p>
+  <p class="intro if-open">One command, and nothing to compile.</p>
+
+  <div class="prompt if-soon">
+    <p class="typed">waiting for the public <span class="nb">release<span class="caret"></span></span></p>
+    <p class="acts"><a class="key" href="https://ko-fi.com/mitsurikan255">Support it on Ko-fi</a></p>
+  </div>
+  <div class="prompt if-open">
+    <p class="typed"><code>curl -fsSL https://bloodthrall.mitsuri-account.workers.dev/<wbr>install.sh | sh</code></p>
+    <p class="acts"><button class="key" type="button" data-copy>Copy</button> <a class="key plain" href="/install.sh">Read the script</a></p>
+  </div>
+
+  <div class="needs">
+    <div>
+      <h3>Platforms</h3>
+      <dl>
+        <div class="now"><dt>macOS, Apple Silicon</dt><dd><span class="if-soon">At launch</span><span class="if-open">Available</span></dd></div>
+        <div><dt>Linux</dt><dd>Coming soon</dd></div>
+        <div><dt>Windows</dt><dd>Coming soon</dd></div>
+        <div><dt>Desktop app</dt><dd>Coming soon</dd></div>
+      </dl>
+    </div>
+    <div>
+      <h3>What it needs</h3>
+      <ul>
+        <li>macOS 15 or later, on Apple Silicon</li>
+        <li><a href="https://blood-lang.org">Blood</a> 0.0.30. The installer offers to install it.</li>
+        <li>The Xcode Command Line Tools, to build programs</li>
+        <li>A model: an OpenRouter key, Ollama, LM Studio, or another compatible API</li>
+      </ul>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Bloodthrall is an independent project. It is not affiliated with Anomaly, the makers of Blood, or with OpenRouter.</p>
+  <p>MIT licence. This page has no cookies and no trackers.</p>
+  <p class="links"><a class="if-open" href="https://github.com/MitsuriKan255/bloodthrall">GitHub</a> <a href="https://ko-fi.com/mitsurikan255">Ko-fi</a></p>
+</footer>
+</div>
+<p class="unseen" role="status" id="said"></p>
+</body>
+</html>
