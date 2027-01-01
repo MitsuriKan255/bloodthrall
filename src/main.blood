@@ -5,7 +5,7 @@ namespace bloodthrall
 
 priv const FRAME_MS: u64 = 60
 
-priv const USAGE: str = "Bloodthrall ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloodthrall                 start a conversation\n  bloodthrall \"prompt\"        start with a request\n  bloodthrall --continue      resume the last conversation\n  bloodthrall provider        choose OpenRouter, Anthropic, OpenAI, a local model…\n  bloodthrall key [provider]  store or replace the key of a provider\n  bloodthrall folder [path]   show or change the work folder\n  bloodthrall --version       show the version\n"
+priv const USAGE: str = "Bloodthrall ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloodthrall                 start a conversation\n  bloodthrall \"prompt\"        start with a request\n  bloodthrall --continue      resume the last conversation\n  bloodthrall run <project>   run a program, in the same sandbox\n  bloodthrall provider        choose OpenRouter, Anthropic, OpenAI, a local model…\n  bloodthrall key [provider]  store or replace the key of a provider\n  bloodthrall folder [path]   show or change the work folder\n  bloodthrall --version       show the version\n"
 
 priv const BAD_ADDRESS: str = "This address cannot be used. It must start with https://, or with http:// for a server on this computer or on a private IPv4 address, like http://127.0.0.1:8000/v1. The providers that Bloodthrall knows can also be chosen by name, like anthropic."
 
@@ -144,6 +144,15 @@ pub fn main() -> u8 {
             let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${s.base}\n${s.name}\n${key}\n${if s.dialect == .Anthropic { ANTHROPIC_VERSION } else { "" }}\n${s.keys}\n"))
             return 0
         }
+        // For the launcher: whether this is a project that can be run, and its name on disk.
+        if first == "--project" {
+            let root = std.sys.Fs.resolve(std.sys.Env.var("BLOODTHRALL_WORK") ?? "") ?? ""
+            let found = try { blood_project(Desk { root, home: "", settings: "" }, if args.len() > 1 { args[1].clone() } else { "" })?.rel } catch {
+                Refused { why } => { std.sys.Stdio.eprintln("bloodthrall: ${std.text.escape_term_hazards(why)}"); return 2 },
+            }
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${found}\n"))
+            return 0
+        }
         if first.starts_with("-") && first != "--continue" && first != "-c" && first != "--models" {
             std.sys.Stdio.eprintln("bloodthrall: unknown option ${first}\n\n${USAGE}")
             return 2
@@ -203,8 +212,6 @@ pub fn main() -> u8 {
 /// Opens the screen and stays until the user leaves. Returns the exit status.
 priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, http.Client } {
     let config = tui.RunConfig { title: "Bloodthrall", mouse: false }
-    let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
-    rt.set_theme(no_background(rt.theme()))
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let waker = wake.waker()
@@ -227,12 +234,25 @@ priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs 
                 work(mut worker, orders, stops) ?? ()
             }
         }
-        let code = tui.run(
-            mut rt, mut app, config, wake, inbox,
-            { mut s, mut v => draw(mut s, mut v) },
-            { mut s, move m => receive(mut s, move m) },
-            { mut s, ev, bytes => act(key(mut s, ev, bytes), orders, answers, stops) },
-        )
+        let code: i32 = 0
+        while true {
+            let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
+            rt.set_theme(no_background(rt.theme()))
+            let run: Option<Vec<str>> = .None
+            code = tui.run(
+                mut rt, mut app, config, wake, inbox,
+                { mut s, mut v => draw(mut s, mut v) },
+                { mut s, move m => receive(mut s, move m) },
+                { mut s, ev, bytes =>
+                    let e = key(mut s, ev, bytes)
+                    if e is .Run { args } { run = .Some(args.clone()) }
+                    act(move e, orders, answers, stops)
+                },
+            )
+            let .Some(args) = run else { break }
+            // The terminal is for the program now, until the user comes back.
+            let _ = receive(mut app, .Add { entry: run_here(desk, app.project(), args) })
+        }
         // Closing wakes whatever is waiting; what is running gets cancelled.
         std.sync.Channel.close(inbox)
         std.sync.Channel.close(orders)
@@ -244,12 +264,63 @@ priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs 
     }
 }
 
+/// `/run`: the program of a project with the whole terminal. Returns what to say about it.
+priv fn run_here(desk: Desk, project: str, args: Vec<str>) -> Entry needs { std.sys.Host } {
+    if project.len() == 0 { return Entry.new(.Note, "Choose a project first with /project <name>.") }
+    let found = try { Option.Some(blood_project(desk, project)?) } catch { Refused { why } => return Entry.new(.Problem, why) }
+    let .Some(p) = found else { return Entry.new(.Problem, "") }
+    let before = terminal_state()
+    let cmd = std.sys.command("${desk.home}/.blood/bin/blood")
+    cmd.args = ["run", "--"]
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.cwd = p.full.clone()
+    let env: Vec<str> = ["HOME=${desk.home}", "PATH=/usr/bin:/bin", "TMPDIR=${desk.tmp}", "XDG_CACHE_HOME=${desk.settings}/cache", "GIT_CONFIG_GLOBAL=/dev/null"]
+    for name in ["TERM", "COLORTERM", "TERM_PROGRAM", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR"] {
+        if std.sys.Env.var_non_empty(name) is .Some(v) { env.push("${name}=${v}") }
+    }
+    cmd.env = .Some(env)
+    let _ = try std.sys.Stdio.write_out("\n  Running ${p.name()}. Ctrl+C stops it.\n\n")
+    let ending = try {
+        // Ctrl+C is for the program, not for Bloodthrall.
+        let keys = std.sys.Signals.open([.Int, .Quit])?
+        defer std.sys.Signals.close(move keys) ?? ()
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        let end = match std.sys.IoChild.wait(move child)? {
+            .Code { code } => "ended with code ${code}",
+            _ => "was stopped",
+        }
+        // Whatever way it left the terminal.
+        let _ = stty(before)
+        std.sys.Stdio.write_out("\u{1b}[0m\u{1b}[?25h\n  ${p.name()} ${end}. Press Enter to go back to Bloodthrall.")?
+        let typed = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut typed)? > 0 {
+            if typed.view_of().any({ b => b == '\n' || b == '\r' }) { break }
+            typed.clear()
+        }
+        end
+    } catch { std.sys.IoError { .. } => "could not be run" }
+    Entry.new(if ending == "ended with code 0" { .Step } else { .StepFailed }, "run ${p.name()}: ${ending}")
+}
+
+/// How the terminal is set, to put it back.
+priv fn terminal_state() -> str needs { std.sys.Process } { stty("-g") }
+
+priv fn stty(how: str) -> str needs { std.sys.Process } {
+    let said: Option<str> = try {
+        let cmd = std.sys.command("/bin/stty")
+        cmd.args = [how.trim()]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        std.sys.IoChild.close(move child)?.stdout
+    }
+    said ?? ""
+}
+
 /// Does what a key asks for.
 priv fn act(move e: Effect, orders: std.sync.Channel<str>, answers: std.sync.Shared<std.sync.Channel<Answer>>, stops: std.sync.Channel<()>) -> tui.Action {
     match move e {
         .None => .None,
         .Redraw => .Redraw,
-        .Quit => .Quit,
+        .Quit | .Run { .. } => .Quit,
         .Send { line } => { let _ = orders.try_send(move line); .Redraw },
         .Reply { answer } => { answers.with { ch => { let _ = ch.try_send(answer) } }; .Redraw },
         .Stop => { let _ = stops.try_send(()); .Redraw },

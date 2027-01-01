@@ -18,6 +18,8 @@ pub enum Effect {
     Quit,
     /// A prompt, or a command with its slash, for the worker.
     Send { line: str },
+    /// Leave the screen to the program of the current project, with these arguments, and come back.
+    Run { args: Vec<str> },
     /// The answer to the pending `Ask`.
     Reply { answer: Answer },
     /// Cut short what the worker is doing. A pending `Ask` has to fail with `Stopped`.
@@ -88,6 +90,9 @@ pub fn App.new(skills: Vec<Skill>) -> App {
     }
 }
 
+/// The folder of the current project, or empty.
+pub fn App.project(a: App) -> str { a.status.project.clone() }
+
 /// The skills that are on have changed.
 pub fn App.set_skills(mut a: App, skills: Vec<Skill>) { a.commands = commands_with(skills) }
 
@@ -100,6 +105,7 @@ priv fn commands_with(skills: Vec<Skill>) -> Vec<Command> {
         Command { name: "/plan", alias: "", about: "decide first: it reads and plans, and changes nothing" },
         Command { name: "/build", alias: "", about: "go back to changing files and running programs" },
         Command { name: "/project", alias: "", about: "see or change the project" },
+        Command { name: "/run", alias: "", about: "run the project here, with the arguments that follow" },
         Command { name: "/resume", alias: "", about: "resume an earlier session" },
         Command { name: "/compact", alias: "", about: "summarise the conversation to free space" },
         Command { name: "/init", alias: "", about: "write the project's AGENTS.md" },
@@ -661,6 +667,12 @@ priv fn help(a: App) -> str {
     text
 }
 
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.split(" ") { if w.len() > 0 { out.push(w.clone()) } }
+    out
+}
+
 /// Sends `line` as if the user had typed it. `.None` means that it cannot be sent now.
 pub fn submit(mut a: App, line: str) -> Effect {
     let text = terminal.sanitize(line).trim()
@@ -679,6 +691,7 @@ pub fn submit(mut a: App, line: str) -> Effect {
             a.up = 0
             return .Redraw
         }
+        if name == "/run" { return .Run { args: words_of(text[space..text.len()].clone()) } }
         if name.len() == 0 {
             add(mut a, .Note, "I don't know ${word}. Type /help to see the commands.")
             a.up = 0

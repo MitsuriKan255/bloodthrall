@@ -265,8 +265,115 @@ show_status() {
   done < <("$program/bloodthrall" --providers)
 }
 
+# The sandbox of Linux needs a program of the system.
+check_sandbox() {
+  if [[ $system != Darwin ]]; then
+    [[ -x /usr/bin/bwrap ]] || die "bubblewrap is missing, and Bloodthrall does not run without its sandbox. Install the bubblewrap package."
+    # Some systems, such as Ubuntu 24.04, only let the programs they choose make a sandbox.
+    /usr/bin/bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true 2>/dev/null \
+      || die "this system does not let bubblewrap create a sandbox, and Bloodthrall does not run without it. See $site#sandbox-on-linux"
+  fi
+}
+
+# The work folder, checked, and the folders of the settings.
+enter_work() {
+  work=$(<"$choice")
+  [[ -d $work ]] || die "the work folder $work does not exist. Choose another with: bloodthrall folder <path>"
+  check_folder "$work" || exit 1
+  work=$(real_path "$work")
+
+  umask 077
+  mkdir -p "$settings/sessions" "$settings/tmp" "$settings/skills"
+}
+
+# What a session needs in its folders. Asking for the models does without it, because several may
+# run at once.
+prepare() {
+  local skill guide new old
+  find "$settings/tmp" -mindepth 1 -mtime +2 -delete 2>/dev/null
+  # Only what is missing: after the first time, they are the user's to change.
+  for skill in "$program"/share/skills/*/; do
+    skill=${skill%/}
+    [[ -e $settings/skills/${skill##*/} ]] || cp -R "$skill" "$settings/skills/"
+  done
+  # The guide to the language has to match the compiler. The one it replaces is kept.
+  guide=$HOME/.blood/default/share/skill
+  if [[ -r $guide/SKILL.md && -r $guide/.version && -d $settings/skills/blood ]]; then
+    new=$(<"$guide/.version") old=0.0.30
+    [[ ! -r $settings/skills/blood/.version ]] || old=$(<"$settings/skills/blood/.version")
+    if [[ $new != "$old" && $new$old != *[^0-9.]* && $(printf '%s\n' "$old" "$new" | sort -V | tail -1) == "$new" ]]; then
+      mkdir -p "$settings/skills/.replaced"
+      mv "$settings/skills/blood" "$settings/skills/.replaced/blood-$old-$(date +%Y%m%d%H%M%S)" && cp -R "$guide" "$settings/skills/blood" \
+        && rm -f "$settings/skills/blood/std.sig" "$settings/skills/blood/pkg.sig"
+    fi
+  fi
+  [[ -e $settings/memory.md ]] || cp "$program/share/memory.md" "$settings/memory.md"
+  [[ -e $work/AGENTS.md ]] || cp "$program/share/AGENTS.md" "$work/AGENTS.md"
+  # Its own compiler cache: a program written by the model must not touch the one you use outside.
+  # Where the disk can, the copy shares its blocks: it takes no space and saves downloading again.
+  if [[ ! -d $settings/cache/blood ]]; then
+    mkdir -p "$settings/cache/blood/v1"
+    if [[ -d $HOME/.cache/blood/v1/pkgs ]]; then
+      if [[ $system == Darwin ]]; then cp -Rc "$HOME/.cache/blood/v1/pkgs" "$settings/cache/blood/v1/"
+      else cp -R --reflink=auto "$HOME/.cache/blood/v1/pkgs" "$settings/cache/blood/v1/"; fi
+    fi
+  fi
+}
+
+# A clean environment: whatever keys your terminal holds stay out of its reach.
+make_box() {
+  local variable
+  clean=("HOME=$HOME" PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null "XDG_CACHE_HOME=$settings/cache")
+  for variable in TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION LANG LC_ALL LC_CTYPE NO_COLOR; do
+    [[ -z ${!variable-} ]] || clean+=("$variable=${!variable}")
+  done
+  settings=$(real_path "$settings")
+  if [[ $system == Darwin ]]; then
+    clean+=("TMPDIR=$settings/tmp")
+    box=(/usr/bin/sandbox-exec -D "HOME=$(real_path "$HOME")" -D "WORK=$work" -D "PARENT=${work%/*}" -D "SETTINGS=$settings" -D "PROGRAM=$program" -D "LOCKS=/private/tmp/blood-locks-$UID" -f "$program/share/sandbox.sb")
+  else
+    clean+=(TMPDIR=/tmp)
+    box=("$program/share/sandbox-linux" "$work" "$settings" "$program")
+  fi
+}
+
+# `bloodthrall run [--terminal] [--] <project> [arguments]`: a program of the work folder, in the same
+# sandbox as the ones that Bloodthrall runs, and without provider or key.
+run_project() {
+  local terminal= given folder file
+  if [[ ${1-} == --terminal ]]; then terminal=1; shift; fi
+  [[ ${1-} != -- ]] || shift
+  given=${1-}
+  [[ -n $given ]] || die "run needs the name of a project: bloodthrall run <project>"
+  shift
+  [[ -r $choice ]] || die "no work folder has been chosen. Choose one with: bloodthrall folder <path>"
+  check_sandbox
+  enter_work
+  prepare
+  make_box
+  cd -- "$work" || exit 1
+  # The name is checked by the same rules as the ones of the model, and inside the sandbox.
+  folder=$(/usr/bin/env -i "${clean[@]}" "BLOODTHRALL_WORK=$work" "${box[@]}" "$program/bloodthrall" --project "$given" </dev/null) || exit 2
+  if [[ -n $terminal ]]; then
+    [[ $system == Darwin ]] || die "open a terminal and type: bloodthrall run $(printf %q "$folder")"
+    # A file that opens in the terminal the user has chosen, and that removes itself. Nothing in the
+    # sandbox can write where it is.
+    file=$(mktemp -d "${TMPDIR:-/tmp}/bloodthrall.XXXXXX")/Run.command || exit 1
+    {
+      say '#!/bin/bash -p'
+      say 'rm -f -- "$0"; rmdir -- "${0%/*}"; cd ~; clear'
+      say "$(printf '%q ' "$program/bin/bloodthrall" run -- "$folder" "$@")"
+      say 'printf "\n[The program ended with code %s]\n" $?'
+    } > "$file"
+    chmod 700 "$file"
+    exec /usr/bin/open "$file"
+  fi
+  exec /usr/bin/env -i "${clean[@]}" "${box[@]}" /bin/sh -c 'cd -- "$1" && shift && exec "$@"' sh "$work/$folder" "$HOME/.blood/bin/blood" run -- "$@" 3<&-
+}
+
 [[ -x $program/bloodthrall ]] || die "the program is not installed correctly. Install it again: $site#installation"
 if [[ ${1-} == status ]]; then show_status; exit 0; fi
+if [[ ${1-} == run ]]; then shift; run_project "$@"; fi
 # A provider for this run only: the saved one is neither used nor changed.
 given=
 case ${1-} in
@@ -351,12 +458,7 @@ esac
 
 [[ -n $app || -t 0 && -t 1 ]] || die "an interactive terminal is required; input and output cannot be redirected."
 
-if [[ $system != Darwin ]]; then
-  [[ -x /usr/bin/bwrap ]] || die "bubblewrap is missing, and Bloodthrall does not run without its sandbox. Install the bubblewrap package."
-  # Some systems, such as Ubuntu 24.04, only let the programs they choose make a sandbox.
-  /usr/bin/bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true 2>/dev/null \
-    || die "this system does not let bubblewrap create a sandbox, and Bloodthrall does not run without it. See $site#sandbox-on-linux"
-fi
+check_sandbox
 
 # The first time, it asks for what is missing. The desktop window is only told.
 if [[ -n $app ]]; then
@@ -376,63 +478,12 @@ elif takes_key && ! can_keep && ! has_key; then
   ask_key ""
 fi
 
-work=$(<"$choice")
-[[ -d $work ]] || die "the work folder $work does not exist. Choose another with: bloodthrall folder <path>"
-check_folder "$work" || exit 1
-work=$(real_path "$work")
-
-umask 077
-mkdir -p "$settings/sessions" "$settings/tmp" "$settings/skills"
-
-# What a session needs in its folders. Asking for the models does without it, because several may
-# run at once.
-prepare() {
-  local skill guide new old
-  find "$settings/tmp" -mindepth 1 -mtime +2 -delete 2>/dev/null
-  # Only what is missing: after the first time, they are the user's to change.
-  for skill in "$program"/share/skills/*/; do
-    skill=${skill%/}
-    [[ -e $settings/skills/${skill##*/} ]] || cp -R "$skill" "$settings/skills/"
-  done
-  # The guide to the language has to match the compiler. The one it replaces is kept.
-  guide=$HOME/.blood/default/share/skill
-  if [[ -r $guide/SKILL.md && -r $guide/.version && -d $settings/skills/blood ]]; then
-    new=$(<"$guide/.version") old=0.0.30
-    [[ ! -r $settings/skills/blood/.version ]] || old=$(<"$settings/skills/blood/.version")
-    if [[ $new != "$old" && $new$old != *[^0-9.]* && $(printf '%s\n' "$old" "$new" | sort -V | tail -1) == "$new" ]]; then
-      mkdir -p "$settings/skills/.replaced"
-      mv "$settings/skills/blood" "$settings/skills/.replaced/blood-$old-$(date +%Y%m%d%H%M%S)" && cp -R "$guide" "$settings/skills/blood" \
-        && rm -f "$settings/skills/blood/std.sig" "$settings/skills/blood/pkg.sig"
-    fi
-  fi
-  [[ -e $settings/memory.md ]] || cp "$program/share/memory.md" "$settings/memory.md"
-  [[ -e $work/AGENTS.md ]] || cp "$program/share/AGENTS.md" "$work/AGENTS.md"
-  # Its own compiler cache: a program written by the model must not touch the one you use outside.
-  # Where the disk can, the copy shares its blocks: it takes no space and saves downloading again.
-  if [[ ! -d $settings/cache/blood ]]; then
-    mkdir -p "$settings/cache/blood/v1"
-    if [[ -d $HOME/.cache/blood/v1/pkgs ]]; then
-      if [[ $system == Darwin ]]; then cp -Rc "$HOME/.cache/blood/v1/pkgs" "$settings/cache/blood/v1/"
-      else cp -R --reflink=auto "$HOME/.cache/blood/v1/pkgs" "$settings/cache/blood/v1/"; fi
-    fi
-  fi
-}
+enter_work
 [[ ${1-} == --models ]] || prepare
 
 key=$(find_key)
-# A clean environment: whatever keys your terminal holds stay out of its reach.
-clean=("HOME=$HOME" PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null "XDG_CACHE_HOME=$settings/cache" "BLOODTHRALL_SHARE=$program/share" "BLOODTHRALL_WORK=$work" "BLOODTHRALL_API=$api")
-for name in TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION LANG LC_ALL LC_CTYPE NO_COLOR; do
-  [[ -z ${!name-} ]] || clean+=("$name=${!name}")
-done
-settings=$(real_path "$settings")
-if [[ $system == Darwin ]]; then
-  clean+=("TMPDIR=$settings/tmp")
-  box=(/usr/bin/sandbox-exec -D "HOME=$(real_path "$HOME")" -D "WORK=$work" -D "PARENT=${work%/*}" -D "SETTINGS=$settings" -D "PROGRAM=$program" -D "LOCKS=/private/tmp/blood-locks-$UID" -f "$program/share/sandbox.sb")
-else
-  clean+=(TMPDIR=/tmp)
-  box=("$program/share/sandbox-linux" "$work" "$settings" "$program")
-fi
+make_box
+clean+=("BLOODTHRALL_SHARE=$program/share" "BLOODTHRALL_WORK=$work" "BLOODTHRALL_API=$api")
 cd -- "$work" || exit 1
 # The program gets back the pipes of the window.
 [[ -z $app ]] || exec <&4 >&5 4<&- 5>&-

@@ -6,7 +6,7 @@
 Everything happens in temporary folders. Nothing is spent and no key is used.
 """
 import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time, traceback
-from term import HERE, LINUX, Pipe, Term
+from term import HERE, HOME, LINUX, Pipe, Term
 
 MAIN = """namespace greeter
 
@@ -315,6 +315,155 @@ def a_hostile_program(c):
 
 
 a_hostile_program.script = [{"calls": [call("blood", command="run", project="greeter")]}, {"text": "It ran."}]
+
+
+# Types in the terminal it was opened from, in every way a program could reach it.
+TYPIST = """import fcntl, os, termios
+for fd in (0, 1, os.open("/dev/tty", os.O_RDWR)):
+    for letter in b"id\\n":
+        try:
+            fcntl.ioctl(fd, termios.TIOCSTI, bytes([letter]))
+            print("TYPED", fd)
+        except OSError:
+            print("refused", fd)
+# What a terminal program needs still works.
+fcntl.ioctl(0, termios.TIOCGWINSZ, b"0" * 8)
+termios.tcsetattr(0, termios.TCSANOW, termios.tcgetattr(0))
+print("finished")
+"""
+
+
+def typing_in_the_terminal(c):
+    """What a program types in the terminal would be run later by the shell, outside the sandbox."""
+    cmd, env = Term.command(c.work, c.settings, c.api, ())
+    python = "/usr/bin/python3" if LINUX else sys.executable
+    t = Term(None, None, cmd=cmd[:cmd.index(os.path.dirname(HERE) + "/bloodthrall")] + [python, "-c", TYPIST], env=env)
+    c.terms.append(t)
+    t.wait("finished")
+    assert "TYPED" not in t.text() and t.text().count("refused") == 9, t.text()
+
+
+ECHO = """namespace greeter
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let out = "args [${std.text.join(std.os.args(), "|")}] terminal ${std.sys.Stdio.is_tty(0)}\\n"
+    for v in ["BLOODTHRALL_API", "BLOODTHRALL_HOME", "BLOODTHRALL_WORK", "BLOODTHRALL_SHARE", "SECRET_OF_THE_SHELL"] { if std.sys.Env.var(v) is .Some(_) { out.push("ESCAPED ${v}\\n") } }
+    let pipe = try { let fd = std.sys.Fs.open("/dev/fd/3", .Read)?; std.sys.Fs.close_quiet(move fd); true } catch { std.sys.IoError { .. } => false }
+    if pipe { out.push("ESCAPED pipe\\n") }
+    std.sys.Stdio.write_out(out) ?? ()
+    5
+}
+"""
+
+
+def run_in_the_conversation(c):
+    """`/run` gives the terminal to the program, and Ctrl+C stops only the program."""
+    c.project(ECHO)
+    t = c.open()
+    t.wait("[Version]")
+    t.line("/run")
+    t.wait("Choose a project first")
+    t.line("/project greeter")
+    t.wait("Current project")
+    t.line("/run one two")
+    t.wait("args [one|two] terminal true", 30)
+    t.wait("greeter ended with code 5. Press Enter")
+    assert "ESCAPED BLOODTHRALL" not in t.text(), t.text()
+    t.send("\r")
+    t.wait("run greeter: ended with code 5")
+    with open(c.work + "/greeter/main.blood", "w") as f:
+        f.write(LOOP)
+    t.line("/run")
+    t.wait("tick", 30)
+    t.send("\x03")
+    t.wait("greeter was stopped")
+    t.send("\r")
+    t.wait("run greeter: was stopped")
+    # The conversation goes on as it was.
+    t.line("text")
+    t.wait("Hello from the fake model.")
+    with open(c.work + "/greeter/main.blood", "w") as f:
+        f.write("namespace greeter\n\npub fn main() { nothing() }\n")
+    t.line("/run")
+    t.wait("ended with code 1", 30)
+    assert "nothing" in t.text()
+    t.send("\r")
+    t.wait("run greeter: ended with code 1")
+    t.send("\x03")
+    assert t.finish() == 0
+
+
+def run_from_the_launcher(c):
+    """`bloodthrall run`: the same sandbox, without provider or key, and only for the projects of the work folder."""
+    app, home, cmd = made_up_launcher(c)
+    os.symlink(HOME + "/.blood", home + "/.blood")
+    work = home + "/projects"
+    env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TERM": "xterm-256color", "TMPDIR": c.dir + "/tmp", "SECRET_OF_THE_SHELL": "x"}
+    os.makedirs(c.dir + "/tmp")
+    if not LINUX:  # It would open a real window.
+        with open(app + "/bin/bloodthrall") as f:
+            text = f.read()
+        assert text.count("exec /usr/bin/open ") == 1
+        with open(app + "/bin/bloodthrall", "w") as f:
+            f.write(text.replace("exec /usr/bin/open ", "exec %s/open " % c.dir))
+        with open(c.dir + "/open", "w") as f:
+            f.write('#!/bin/bash\nprintf %%s "$1" > %s/opened\ncat "$1" > %s/command\n"$1"\n' % (c.dir, c.dir))
+        os.chmod(c.dir + "/open", 0o755)
+
+    def run(*args, cwd=c.dir):
+        return subprocess.run(cmd + ["run", *args], stdin=subprocess.DEVNULL, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+
+    r = run("greeter")
+    assert r.returncode == 1 and "no work folder" in r.stderr, r
+    subprocess.run(cmd + ["folder", work], env=env, check=True, capture_output=True)
+    c.work = work
+    c.project(ECHO)
+    # No key and no provider: not even a broken one matters.
+    with open(home + "/.config/bloodthrall/provider", "w") as f:
+        f.write("http://evil.test/v1\n")
+    r = run("greeter", "one", "--two", "three four")
+    assert r.returncode == 5 and r.stdout == "args [one|--two|three four] terminal false\n", r
+    assert not os.path.exists(c.dir + "/security-args") and not os.path.exists(c.dir + "/curl-args")
+    t = Term(None, None, cmd=cmd + ["run", "--", "greeter"], env=env)
+    c.terms.append(t)
+    t.wait("args [] terminal true", 30)
+    assert "ESCAPED" not in t.text()
+
+    os.makedirs(work + "/empty")
+    os.makedirs(work + "/.hidden")
+    os.makedirs(c.dir + "/outside")
+    shutil.copy(work + "/greeter/package.blood", work + "/.hidden")
+    for name in ("package.blood", "main.blood"):
+        shutil.copy(work + "/greeter/" + name, c.dir + "/outside")
+    os.symlink(c.dir + "/outside", work + "/link")
+    for bad in ("", "nope", "empty", "link", ".hidden", "..", ".", "../outside", c.dir + "/outside", "greeter/../../../outside", "greeter/..", "~", "--terminal", "--app", "-x",
+                "greeter\n", "greeter;touch " + c.dir + "/touched", "$(touch " + c.dir + "/touched)", "`touch " + c.dir + "/touched`"):
+        for how in ([], ["--terminal"]):
+            r = run(*how, "--", bad)
+            assert r.returncode in (1, 2) and "args [" not in r.stdout and "bloodthrall:" in r.stderr, (how, bad, r)
+    assert not os.path.exists(c.dir + "/touched") and not os.path.exists(c.dir + "/opened")
+
+    if not LINUX:
+        strange = "it's $(touch touched) \"mine\""
+        shutil.copytree(work + "/greeter", work + "/" + strange)
+        r = run("--terminal", "--", strange)
+        assert "args [] terminal false" in r.stdout and "ended with code 5" in r.stdout, r
+        with open(c.dir + "/command") as f:
+            assert "provider" not in f.read()
+        with open(c.dir + "/opened") as f:
+            assert not os.path.exists(os.path.dirname(f.read()))
+        assert not [p for p in (home, work, c.dir) if os.path.exists(p + "/touched")]
+
+    # And the sandbox is the one of the programs that the model runs.
+    with open(home + "/.zshrc", "w") as f:
+        f.write("private")
+    code = HOSTILE.replace("OF_THE_SYSTEM", OF_LINUX if LINUX else OF_MACOS).replace("OUTSIDE", c.dir).replace("WORK", work).replace("SETTINGS", home + "/.bloodthrall").replace("PROGRAM", app).replace("PID", str(os.getpid())).replace("UID", str(os.getuid())).replace("ABOVE", c.dir)
+    with open(work + "/greeter/main.blood", "w") as f:
+        f.write(code)
+    with open(work + "/greeter/.env", "w") as f:
+        f.write("TOKEN=do-not-show-this")
+    r = run("greeter")
+    assert "finished" in r.stdout and [l for l in r.stdout.splitlines() if "ESCAPED" in l] == ["ESCAPED write %s/greeter/mine.txt" % work], r
 
 
 def stop_everything(c):
@@ -1461,7 +1610,7 @@ anthropic.plain, openai.plain = "anthropic", "openai"
 anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "Second answer."}, {"text": "Third answer."}, {"text": "Fourth answer."}]
 
 
-CASES = [first_run, install, install_desktop, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
+CASES = [first_run, install, install_desktop, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
          app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, plan_mode, app_stops_everything, app_goes_away, app_launcher]
 
 

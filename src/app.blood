@@ -210,6 +210,10 @@ priv fn said(mut app: App, turn: std.sync.Shared<Turn>, out: std.sync.Channel<st
             turn.with { t => t.busy.store(true, .SeqCst) }
             let _ = orders.try_send(move line)
         },
+        .Run { .. } => {
+            let _ = out.send(encode_msg(.Add { entry: Entry.new(.Note, "The window runs the projects, with its Run button.") }))
+            if !busy { let _ = out.send(encode_msg(.Done)) }
+        },
         // Nothing for the worker: a window that waits for it must not wait for ever.
         _ => if !busy { let _ = out.send(encode_msg(.Done)) },
     }

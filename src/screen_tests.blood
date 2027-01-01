@@ -253,11 +253,11 @@ test "the menu filters, moves, completes and runs" {
     a.ms = 60000
     write(mut a, "/")
     let t = look(mut a, 80, 24)
-    assert t.contains("❯ /help") && t.contains("/resume") && !t.contains("/skills") && t.contains("1/18")
+    assert t.contains("❯ /help") && t.contains("/project") && !t.contains("/skills") && t.contains("1/19")
     assert t.row(0).contains(BLOOD_TOP) && row_with(t, "❯ /") is .Some(_)
-    for _ in 0..11 { let _ = press_key(mut a, terminal.KEY_DOWN) }
+    for _ in 0..12 { let _ = press_key(mut a, terminal.KEY_DOWN) }
     assert look(mut a, 80, 24).contains("❯ /permissions")
-    for _ in 0..12 { let _ = press_key(mut a, terminal.KEY_UP) }
+    for _ in 0..13 { let _ = press_key(mut a, terminal.KEY_UP) }
     assert look(mut a, 80, 24).contains("❯ /review")
     write(mut a, "mo")
     assert look(mut a, 80, 24).contains("❯ /model")
@@ -291,6 +291,14 @@ test "Tab changes the mode, which is always in sight, and keeps what is written"
     // With the menu open, Tab still completes.
     write(mut a, "/pl")
     assert press_key(mut a, terminal.KEY_TAB) == .Redraw && a.input.text() == "/plan "
+}
+
+test "/run leaves the screen to the program, and never in the middle of an order" {
+    let a = app()
+    assert submit(mut a, "/run one  two") == .Run { args: ["one", "two"] } && !a.busy
+    assert submit(mut a, "/run") == .Run { args: [] }
+    a.busy = true
+    assert submit(mut a, "/run") == .None
 }
 
 test "commands: aliases, skills, unknown ones and paths" {

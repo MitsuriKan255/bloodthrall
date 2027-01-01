@@ -769,7 +769,7 @@ priv fn count_after(text: str, key: str) -> Option<u64> {
     try { Option.Some(std.text.parse_u64(text[at..end])?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
 }
 
-priv fn blood_project(desk: Desk, project: str) -> Place needs { std.sys.Fs } fails { Refused } {
+pub fn blood_project(desk: Desk, project: str) -> Place needs { std.sys.Fs } fails { Refused } {
     let p = locate_project(desk.root, project)?
     if !locate(desk.root, "${p.rel}/package.blood")?.is_file() {
         fail Refused { why: "${p.name()} is not a Blood project: it has no package.blood" }
