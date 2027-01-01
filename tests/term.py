@@ -101,7 +101,9 @@ class Term:
             self.x += wide
         elif ctl:
             if ctl == "\r": self.x = 0
-            elif ctl == "\n": self.y += 1
+            elif ctl == "\n":
+                if self.y == self.bottom - 1: g[self.top:self.bottom] = g[self.top + 1:self.bottom] + [[(" ", None, self.b, 0)] * c]
+                elif self.y < r - 1: self.y += 1
             elif ctl == "\b": self.x = max(0, self.x - 1)
         elif k and not p.startswith(("?", "<", ">", "=")):
             n = [int(q) if q.isdigit() else 0 for q in re.split("[;:]", p)] or [0]
