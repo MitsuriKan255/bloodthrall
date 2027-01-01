@@ -52,7 +52,7 @@
     <dl class="facts">
       <div><dt>[Writes]</dt><dd>Blood, with tests. It is written in Blood too.</dd></div>
       <div><dt>[Models]</dt><dd>OpenRouter, Ollama, LM Studio, or any OpenAI-compatible API</dd></div>
-      <div><dt>[Runs on]</dt><dd>macOS on Apple Silicon. Linux, Windows and a desktop app are coming soon.</dd></div>
+      <div><dt>[Runs on]</dt><dd>macOS on Apple Silicon, and Linux as a beta. Windows and a desktop app are coming soon.</dd></div>
       <div><dt>[Price]</dt><dd>Free, under the MIT license</dd></div>
     </dl>
   </div>
@@ -219,10 +219,10 @@
 
 <section id="sandbox" class="sandbox">
   <h2>It stays in its folder</h2>
-  <p class="intro">Bloodthrall runs inside a macOS sandbox, and so does every program it builds and runs. The red area is where it can write.</p>
+  <p class="intro">Bloodthrall runs inside a sandbox, and so does every program it builds and runs. The red area is where it can write.</p>
   <div class="map">
     <div class="outside">
-      <h3>The rest of your Mac</h3>
+      <h3>The rest of your computer</h3>
       <ul class="denied">
         <li><b>denied</b> write <span>~/Library</span></li>
         <li><b>denied</b> write <span>~/.cache</span></li>
@@ -247,8 +247,8 @@
     </div>
   </div>
   <dl class="limits">
-    <div><dt>Your API key</dt><dd>It is kept in the macOS Keychain, never in a file. Programs it builds cannot reach the Keychain.</dd></div>
-    <div><dt>What the model sees</dt><dd>Your requests, and the files the model reads, are sent to the provider you choose. With a local server they do not leave your Mac.</dd></div>
+    <div><dt>Your API key</dt><dd>It is kept in the macOS Keychain or in the keyring of your Linux desktop, never in a file. Programs it builds cannot reach either.</dd></div>
+    <div><dt>What the model sees</dt><dd>Your requests, and the files the model reads, are sent to the provider you choose. With a local server they do not leave your computer.</dd></div>
     <div><dt>The network is open</dt><dd>A program it builds can connect to the internet once you let it run. Read the code first.</dd></div>
     <div><dt>No outside review yet</dt><dd>Bloodthrall is at an early stage and has not had an independent security review.</dd></div>
   </dl>
@@ -256,12 +256,12 @@
 
 <section id="models" class="models">
   <h2>Use the model you want</h2>
-  <p class="intro">In the cloud or on your own Mac. The model has to support tool calling. Change it at any time with <code>/model</code>.</p>
+  <p class="intro">In the cloud or on your own computer. The model has to support tool calling. Change it at any time with <code>/model</code>.</p>
   <table>
     <thead><tr><th scope="col">Where it runs</th><th scope="col">Key</th><th scope="col">Cost</th></tr></thead>
     <tbody>
-      <tr><th scope="row">OpenRouter</th><td data-h="Key">Your own, kept in the Keychain</td><td data-h="Cost">Billed by OpenRouter at the model’s price. The default is DeepSeek V4.1 Flash 1214.</td></tr>
-      <tr><th scope="row">Ollama, LM Studio</th><td data-h="Key">None</td><td data-h="Cost">None. The model runs on your Mac.</td></tr>
+      <tr><th scope="row">OpenRouter</th><td data-h="Key">Your own, kept in your keychain</td><td data-h="Cost">Billed by OpenRouter at the model’s price. The default is DeepSeek V4.1 Flash 1214.</td></tr>
+      <tr><th scope="row">Ollama, LM Studio</th><td data-h="Key">None</td><td data-h="Cost">None. The model runs on your computer.</td></tr>
       <tr><th scope="row">Another API</th><td data-h="Key">If the service asks for one</td><td data-h="Cost">Set by the service. It must be OpenAI-compatible.</td></tr>
     </tbody>
   </table>
@@ -301,7 +301,7 @@
       <h3>Platforms</h3>
       <dl>
         <div class="now"><dt>macOS, Apple Silicon</dt><dd><span class="if-soon">At launch</span><span class="if-open">Available</span></dd></div>
-        <div><dt>Linux</dt><dd>Coming soon</dd></div>
+        <div class="now"><dt>Linux, x86_64 and ARM64</dt><dd>Beta</dd></div>
         <div><dt>Windows</dt><dd>Coming soon</dd></div>
         <div><dt>Desktop app</dt><dd>Coming soon</dd></div>
       </dl>
@@ -309,9 +309,9 @@
     <div>
       <h3>What it needs</h3>
       <ul>
-        <li>macOS 15 or later, on Apple Silicon</li>
+        <li>macOS 15 or later on Apple Silicon, or Linux with glibc 2.38 or later, such as Ubuntu 24.04</li>
         <li><a href="https://blood-lang.org">Blood</a> 0.0.30. The installer offers to install it.</li>
-        <li>The Xcode Command Line Tools, to build programs</li>
+        <li>To build programs, the Xcode Command Line Tools on macOS, or Clang, Git and <code>bubblewrap</code> on Linux</li>
         <li>A model: an OpenRouter key, Ollama, LM Studio, or another compatible API</li>
       </ul>
     </div>

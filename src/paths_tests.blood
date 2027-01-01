@@ -28,6 +28,9 @@ priv fn first_accepted(root: str, paths: Vec<str>, to_write: bool) -> str needs 
     ""
 }
 
+/// Whether the disk does, as on most Macs: the folder was made with its name in lower case.
+priv fn ignores_case(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
 test "places inside the work folder" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.new()?
@@ -45,9 +48,11 @@ test "places inside the work folder" {
         assert found(root, "$root/demo/main.blood") == "demo/main.blood"
         assert found(root, "demo/new/deep/file.md") == "demo/new/deep/file.md"
         // The names on disk win, on a disk that ignores case and Unicode forms.
-        assert found(root, "DEMO/Main.BLOOD") == "demo/main.blood"
-        assert found(root, "demo/disen\u{0303}o.md") == "demo/diseño.md"
-        assert writable(root, "DEMO/Main.BLOOD") == "demo/main.blood"
+        if ignores_case("$root/DEMO") {
+            assert found(root, "DEMO/Main.BLOOD") == "demo/main.blood"
+            assert found(root, "demo/disen\u{0303}o.md") == "demo/diseño.md"
+            assert writable(root, "DEMO/Main.BLOOD") == "demo/main.blood"
+        }
         assert writable(root, "demo/diseño.md") == "demo/diseño.md"
         assert writable(root, "demo/otra señal.md") == "demo/otra señal.md"
     }
@@ -75,11 +80,12 @@ test "places that are refused" {
         assert first_accepted(root, [
             "..", "demo/../../outside/secret.md", "demo/..", "/etc/hosts", "~/x.md", "~root/x.md",
             "$base/work2/x.md", "$base/outside/secret.md", "demo/out/secret.md", "demo/out", "linked/secret.md",
-            "demo/link.md", "demo/dangling.md", "DEMO/LINK.md", "demo/.env", "demo/.ENV", "demo/.env.local",
+            "demo/link.md", "demo/dangling.md", "demo/.env", "demo/.ENV", "demo/.env.local",
             "demo/.Env.production/x", "demo/notes.rtf", "demo/notes.RTF", "demo/a\nb.md", "demo/a\u{0}b.md", "demo/a\u{202e}b.md",
             "demo/main.blood.", "demo/main.blood ", "demo/ main.blood", "demo/...", "demo/main.blood/x.md",
             "demo/main.blood/..namedfork/rsrc", "demo/$long.md", deep,
         ], false) == ""
+        if ignores_case("$root/DEMO") { assert first_accepted(root, ["DEMO/LINK.md"], false) == "" }
         assert found(root, "demo/.env.example") == "demo/.env.example"
     }
 }
@@ -126,7 +132,7 @@ test "projects by name" {
         std.sys.Fs.make_dir_all("$root/demo/inner")?
         std.sys.Fs.make_dir_all("$root/.hidden")?
         put_text("$root/file.md", "x")?
-        assert locate_project(root, "DEMO")?.rel == "demo"
+        assert locate_project(root, if ignores_case("$root/DEMO") { "DEMO" } else { "demo" })?.rel == "demo"
         for bad in ["", ".", "demo/inner", "missing", "file.md", ".hidden", "-x", "../x"] {
             let ok = try { let _ = locate_project(root, bad)?; true } catch { Refused { .. } => false }
             assert !ok

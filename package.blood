@@ -1,11 +1,12 @@
 Package {
     name: "bloodthrall"
-    version: "0.2.1"
+    version: "0.3.0"
     entry: "bloodthrall.main"
     src: "src"
     toolchain: "0.0.30"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio, .Tty]
-    ffi: Ffi {}
+    // Only on Linux, to keep the key out of the reach of other programs.
+    ffi: Ffi { symbols: ["prctl"] }
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },

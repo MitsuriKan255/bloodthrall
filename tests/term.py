@@ -3,6 +3,7 @@ import fcntl, os, pty, re, select, signal, struct, termios, time, unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAM = os.path.dirname(HERE)
+LINUX = os.uname().sysname == "Linux"
 HOME = os.path.expanduser("~")
 TOKEN = re.compile(r"\x1b\[([0-9;:?<>=]*)([ -/]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[P_].*?\x1b\\|\x1b[^\[\]P_]|([\x00-\x1a\x1c-\x1f])|([^\x1b\x00-\x1f])", re.S)
 
@@ -21,6 +22,7 @@ class Term:
         if self.pid == 0:
             if pipe:
                 os.dup2(pipe[0], 3)
+                os.set_inheritable(3, True)  # it may have been 3 already
             time.sleep(0.2)
             os.execve(cmd[0], cmd, env)
         if pipe:
@@ -36,8 +38,11 @@ class Term:
             if not plain:
                 env["BLOODTHRALL_FAKE_OPENROUTER"] = "1"
         cmd = [PROGRAM + "/bloodthrall", *args]
-        if sandbox:
-            real = os.path.realpath(work)
+        real = os.path.realpath(work)
+        if sandbox and LINUX:
+            env["TMPDIR"] = "/tmp"
+            cmd = [PROGRAM + "/share/sandbox-linux", real, os.path.realpath(settings), PROGRAM, *cmd]
+        elif sandbox:
             cmd = ["/usr/bin/sandbox-exec", "-D", "HOME=" + HOME, "-D", "WORK=" + real, "-D", "PARENT=" + os.path.dirname(real),
                    "-D", "SETTINGS=" + os.path.realpath(settings), "-D", "PROGRAM=" + PROGRAM, "-D", "LOCKS=/private/tmp/blood-locks-%d" % os.getuid(), "-f", PROGRAM + "/share/sandbox.sb", *cmd]
         return cmd, env
@@ -162,6 +167,13 @@ class Term:
             if not alive:
                 break
         raise AssertionError("not on screen: %r\n%s" % (text, self.text()))
+
+    def idle(self, seconds=60):
+        """Waits until Bloodthrall is doing nothing."""
+        end, quiet = time.time() + seconds, 0
+        while quiet < 5 and time.time() < end:
+            self.pump(0.2)
+            quiet = 0 if "to stop" in self.text() else quiet + 1
 
     def send(self, text, pause=0.08):
         os.write(self.fd, text.encode() if isinstance(text, str) else text)

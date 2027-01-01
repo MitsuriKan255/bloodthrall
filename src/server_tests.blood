@@ -33,7 +33,7 @@ test "a look-alike of OpenRouter is only another server" {
     assert !s.openrouter && s.name == "openrouter.ai.evil.test"
 }
 
-test "keys travel encrypted or stay in this Mac" {
+test "keys travel encrypted or stay in this computer" {
     assert server_at("http://127.0.0.1:8000/v1").takes_key() && server_at("https://a.test/v1").takes_key()
     assert !server_at("http://192.168.1.20:8000/v1").takes_key()
 }

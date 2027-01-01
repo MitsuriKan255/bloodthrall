@@ -19,10 +19,21 @@ priv const MAX_CALLS: u64 = 64u64
 priv const ATTEMPTS: u64 = 4u64
 pub const TOO_LONG: str = "The conversation is too long for this model. Use /compact or /new."
 
-/// The macOS sandbox hides the Security service, so trust anchors come from this file.
+/// Where macOS, Debian and Fedora keep the certificates they trust. The macOS sandbox hides the
+/// Security service, so they come from a file there too.
+priv const ROOTS: [str; 3] = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"]
+
 pub layer Roots: std.sys.TlsRoots needs { std.sys.Fs } {
     fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
-        .Pem { bytes: std.sys.Fs.read_regular_bounded("/etc/ssl/cert.pem", 4_000_000)? }
+        let file = ROOTS[0].clone()
+        for path in ROOTS {
+            // In some systems they are links.
+            if std.sys.Fs.exists(path) ?? false {
+                file = std.sys.Fs.resolve(path)?
+                break
+            }
+        }
+        .Pem { bytes: std.sys.Fs.read_regular_bounded(file, 4_000_000)? }
     }
 }
 
@@ -103,7 +114,7 @@ priv fn signed(move req: http.ClientRequest, s: Server, key: str) -> http.Client
 
 priv fn stream_once(key: str, s: Server, payload: str) -> Reply
     needs { http.Client, Front } fails { Failure, Stopped } {
-    // A model on this Mac may have to load first, and reads a long request slowly.
+    // A model on this computer may have to load first, and reads a long request slowly.
     let quiet: u64 = if s.local { 900_000 } else { 120_000 }
     let plain = http.ClientRequest.post("${s.base}/chat/completions")
         .with_json_body(payload)
@@ -201,7 +212,7 @@ priv fn error_code(data: str) -> u16 {
     std.num.min<u64>(found ?? 0u64, 999u64).to_u16()
 }
 
-/// Whether the same request may work in a moment. What fails in a server on this Mac stays failing.
+/// Whether the same request may work in a moment. What fails in a server on this computer stays failing.
 priv fn is_passing(status: u16, s: Server) -> bool {
     status == 408u16 || status == 429u16 || (status >= 500u16 && !(s.local && !s.openrouter))
 }

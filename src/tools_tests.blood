@@ -455,7 +455,7 @@ test "bad arguments never stop the program" (seed: u64) {
 
 // With the real compiler
 
-/// A desk with the compiler of this Mac, and everything else temporary.
+/// A desk with the compiler of this computer, and everything else temporary.
 priv fn real_desk(base: str) -> Desk needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let desk = test_desk(base)?
     desk.home = std.sys.Env.var_non_empty("HOME") ?? ""

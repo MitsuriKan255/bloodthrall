@@ -1,4 +1,4 @@
-/// Where the model is: OpenRouter, a server on this Mac or its network, or any other service with
+/// Where the model is: OpenRouter, a server on this computer or its network, or any other service with
 /// an API like OpenAI's.
 namespace bloodthrall
 
@@ -10,9 +10,9 @@ pub struct Server {
     /// How it is called on the screen.
     pub name: str,
     pub openrouter: bool = false,
-    /// On this Mac or the local network.
+    /// On this computer or the local network.
     pub local: bool = false,
-    /// On this Mac.
+    /// On this computer.
     pub here: bool = false,
 }
 
@@ -56,7 +56,7 @@ pub fn Server.at(address: str) -> Option<Server> {
     .Some(Server { base: "${scheme}${place}${path}", name, local, here })
 }
 
-/// An IPv4 address of this Mac or of a private network.
+/// An IPv4 address of this computer or of a private network.
 priv fn is_local(host: str) -> bool {
     let n: Vec<u64> = []
     for part in host.split(".") {
@@ -70,7 +70,7 @@ priv fn is_local(host: str) -> bool {
         || (n[0] == 100 && n[1] >= 64 && n[1] <= 127)
 }
 
-/// A key never travels unencrypted, except inside this Mac.
+/// A key never travels unencrypted, except inside this computer.
 pub fn Server.takes_key(s: Server) -> bool { s.here || s.base.starts_with("https://") }
 
 /// Context used when nothing says how much the model takes.

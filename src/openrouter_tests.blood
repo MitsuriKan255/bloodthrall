@@ -233,3 +233,15 @@ test "an error inside the stream says why, and is tried again only if it may pas
         assert f.text.contains(text) && f.retry == again
     }
 }
+
+test "this system has its certificates where they are looked for" {
+    provide { std.sys.Host } {
+        provide { Roots } {
+            let found = match std.sys.TlsRoots.system_roots()? {
+                .Pem { bytes } => bytes.to_str()?,
+                _ => "",
+            }
+            assert found.contains("-----BEGIN CERTIFICATE-----")
+        }
+    }
+}

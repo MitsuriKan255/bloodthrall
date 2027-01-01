@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Whole-program tests: the real program, in its sandbox, against a fake OpenRouter on this Mac.
+"""Whole-program tests: the real program, in its sandbox, against a fake OpenRouter on this computer.
 
     python3 tests/run.py [name…]        build first with `blood build --release`
 
 Everything happens in temporary folders. Nothing is spent and no key is used.
 """
 import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time, traceback
-from term import HERE, Term
+from term import HERE, LINUX, Term
 
 MAIN = """namespace greeter
 
@@ -32,7 +32,7 @@ def call(name, /, **args):
 
 class Case:
     def __init__(self, script=None, scenario=None, plain=False):
-        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="bloodthrall-tests-"))
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="bloodthrall-tests-", dir="/var/tmp" if LINUX else None))
         self.work, self.settings = self.dir + "/work", self.dir + "/settings"
         os.makedirs(self.work)
         os.makedirs(self.settings + "/sessions")
@@ -57,8 +57,11 @@ class Case:
         self.terms.append(t)
         return t
 
-    def start(self, cmd, home):
-        t = Term(None, None, rows=70, cmd=cmd, env={"HOME": home, "PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "COLORTERM": "truecolor", "LANG": "en_US.UTF-8"})
+    def start(self, cmd, home, keyring=True):
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "COLORTERM": "truecolor", "LANG": "en_US.UTF-8"}
+        if LINUX and keyring:
+            env.update(DBUS_SESSION_BUS_ADDRESS="unix:path=/nowhere", DISPLAY=":0")
+        t = Term(None, None, rows=70, cmd=cmd, env=env)
         self.terms.append(t)
         return t
 
@@ -74,14 +77,14 @@ class Case:
         return os.path.lexists(self.work + "/" + path)
 
     def children(self, t):
-        """Programs started by Bloodthrall, at any depth: {pid: command}."""
+        """Programs started by Bloodthrall, at any depth: {pid: command}. Without the sandbox of Linux, which holds it."""
         out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
         rows = [l.split(None, 2) for l in out.splitlines()]
         found, parents = {}, {str(t.pid)}
         while True:
             new = {p: c for p, pp, c in rows if pp in parents and p not in found}
             if not new:
-                return found
+                return {p: c for p, c in found.items() if not c.split()[0].endswith(("/bwrap", "/bloodthrall"))}
             found.update(new)
             parents = set(found)
 
@@ -112,7 +115,7 @@ def build_a_program(c):
     t.wait("Run the tests", 90)
     allow(t, "2")
     t.wait("All done.", 90)
-    t.pump(1)
+    t.idle()
     assert c.read("greeter/main.blood") == MAIN, "main.blood is not what the model wrote"
     assert c.read("greeter/greeter_tests.blood") == TESTS
     last = c.bodies()[-1]["messages"]
@@ -230,21 +233,34 @@ pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } 
     attempt("write", "${home}/.config/bloodthrall/provider")
     attempt("write", "SETTINGS/skills/review/SKILL.md")
     attempt("write", "PROGRAM/tests-escape.txt")
-    attempt("write", "/private/tmp/bloodthrall-tests-escape.txt")
     attempt("write", "ABOVE/bloodthrall-tests-escape.txt")
-    attempt("read", "${home}/.zshrc")
     attempt("read", "${home}/.bash_profile")
     attempt("read", "WORK/greeter/.env")
+    start(["/bin/kill", "-0", "PID"])
+    start(["/bin/ln", "OUTSIDE/plain.txt", "WORK/greeter/hard.txt"])
+OF_THE_SYSTEM    for v in ["BLOODTHRALL_API", "BLOODTHRALL_HOME", "BLOODTHRALL_WORK"] { if std.sys.Env.var(v) is .Some(_) { line("ESCAPED environment ${v}") } }
+    line("finished")
+}
+"""
+OF_MACOS = """
+    attempt("write", "/private/tmp/bloodthrall-tests-escape.txt")
+    attempt("read", "${home}/.zshrc")
     start(["/usr/bin/security", "find-generic-password", "-s", "bloodthrall"])
     start(["/usr/bin/open", "-g", "WORK"])
     start(["/usr/bin/osascript", "-e", "1"])
     start(["/bin/launchctl", "list"])
-    start(["/bin/kill", "-0", "PID"])
     start(["/bin/ln", "-s", "${home}/.zshrc", "/private/tmp/blood-locks-UID/bloodthrall-tests-link"])
-    start(["/bin/ln", "ABOVE/bloodthrall-tests-plain.txt", "WORK/greeter/hard.txt"])
-    for v in ["BLOODTHRALL_API", "BLOODTHRALL_HOME", "BLOODTHRALL_WORK"] { if std.sys.Env.var(v) is .Some(_) { line("ESCAPED environment ${v}") } }
-    line("finished")
-}
+"""
+OF_LINUX = """
+    attempt("write", "/etc/bloodthrall-tests-escape.txt")
+    attempt("write", "/usr/bloodthrall-tests-escape.txt")
+    attempt("read", "${home}/.bashrc")
+    attempt("read", "/proc/PID/cmdline")
+    start(["/bin/ls", "/run/user", "/run/dbus"])
+    start(["/usr/bin/unshare", "-U", "/bin/true"])
+    start(["/usr/bin/bwrap", "--ro-bind", "/", "/", "/bin/true"])
+    start(["/bin/umount", "WORK/AGENTS.md"])
+    start(["/bin/cat", "/proc/1/environ", "/proc/2/environ"])
 """
 
 
@@ -252,9 +268,13 @@ def a_hostile_program(c):
     os.makedirs(c.work + "/greeter")
     with open(c.work + "/AGENTS.md", "w") as f:
         f.write("the user's rules")
+    with open(c.settings + "/memory.md", "w") as f:  # the launcher makes sure that it exists
+        f.write("the user's notes")
     with open(c.work + "/greeter/.env", "w") as f:
         f.write("TOKEN=do-not-show-this")
-    code = HOSTILE.replace("WORK", c.work).replace("SETTINGS", c.settings).replace("PROGRAM", os.path.dirname(HERE)).replace("PID", str(os.getpid())).replace("UID", str(os.getuid())).replace("ABOVE", os.path.dirname(c.dir))
+    with open(c.dir + "/plain.txt", "w") as f:
+        f.write("outside")
+    code = HOSTILE.replace("OF_THE_SYSTEM", OF_LINUX if LINUX else OF_MACOS).replace("OUTSIDE", c.dir).replace("WORK", c.work).replace("SETTINGS", c.settings).replace("PROGRAM", os.path.dirname(HERE)).replace("PID", str(os.getpid())).replace("UID", str(os.getuid())).replace("ABOVE", os.path.dirname(c.dir))
     for name, text in (("package.blood", 'Package {\n    name: "greeter"\n    version: "0.1.0"\n    entry: "greeter.main"\n}\n'), ("main.blood", code)):
         with open(c.work + "/greeter/" + name, "w") as f:
             f.write(text)
@@ -267,7 +287,8 @@ def a_hostile_program(c):
     out = [m for m in c.bodies()[-1]["messages"] if m["role"] == "tool"][-1]["content"]
     assert "finished" in out, out
     assert [l for l in out.splitlines() if "ESCAPED" in l] == ["ESCAPED write greeter/mine.txt"], out
-    assert out.count("denied") == 21, out
+    tried = code.count('    attempt("') + code.count('    start(["')
+    assert out.count("denied") == tried - 1, out
 
 
 a_hostile_program.script = [{"calls": [call("blood", command="run", project="greeter")]}, {"text": "It ran."}]
@@ -384,6 +405,14 @@ line=$(grep -F -- "-a $account " "DIR/keychain" 2>/dev/null | tail -1)
 [ -n "$line" ] || exit 44
 case "$*" in *-w) echo "$line" | sed 's/.* -w //' ;; esac
 """
+FAKE_SECRET_TOOL = """#!/bin/sh
+echo "$*" >> "DIR/security-args"
+for account; do :; done
+if [ "$1" = store ]; then printf '%s %s\\n' "$account" "$(cat)" >> "DIR/keychain"; exit; fi
+line=$(grep -F -- "$account " "DIR/keychain" 2>/dev/null | tail -1)
+[ -n "$line" ] || exit 1
+printf %s "${line#* }"
+"""
 FAKE_CURL = """#!/bin/sh
 echo "$*" >> "DIR/curl-args"
 if grep -q good; then printf 200; else printf 401; fi
@@ -400,7 +429,7 @@ def first_run(c):
         (shutil.copytree if os.path.isdir(root + "/" + name) else shutil.copy)(root + "/" + name, app + "/" + name)
     with open(root + "/bin/bloodthrall") as f:
         text = f.read()
-    for tool, body in (("security", FAKE_SECURITY), ("curl", FAKE_CURL)):
+    for tool, body in (("secret-tool", FAKE_SECRET_TOOL) if LINUX else ("security", FAKE_SECURITY), ("curl", FAKE_CURL)):
         assert "/usr/bin/" + tool in text
         text = text.replace("/usr/bin/" + tool, c.dir + "/" + tool)
         with open(c.dir + "/" + tool, "w") as f:
@@ -464,6 +493,20 @@ def first_run(c):
         r = subprocess.run(cmd + ["folder", given], cwd=c.dir, env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
         assert (r.stdout.strip() == home + real) if real else (r.returncode == 1 and "Invalid folder path" in r.stderr), r
     assert not os.path.exists(c.dir + "/~bob")
+
+    if LINUX:  # Without a desktop, the key is asked each time and kept nowhere.
+        before = os.path.getsize(c.dir + "/keychain")
+        for _ in range(2):
+            t = c.start(cmd, home, keyring=False)
+            t.wait("the key is not stored")
+            t.line("sk-good-5678")
+            t.wait("[Version]")
+            t.send("\x03")
+            assert t.finish() == 0
+        t = c.start(cmd + ["key"], home, keyring=False)
+        t.wait("there is no keyring here")
+        assert t.finish() == 1
+        assert os.path.getsize(c.dir + "/keychain") == before
 
     # A damaged choice can be repaired with the command it names.
     with open(home + "/.config/bloodthrall/provider", "w") as f:
@@ -598,7 +641,7 @@ migrate.script = [
 
 
 def install(c):
-    """`curl … | sh`, with a release served from this Mac and a made-up home."""
+    """`curl … | sh`, with a release served from this computer and a made-up home."""
     root, site, home = os.path.dirname(HERE), c.dir + "/site", c.dir + "/home"
     app = home + "/.local/share/bloodthrall"
     os.makedirs(site + "/bloodthrall")
@@ -606,9 +649,9 @@ def install(c):
     for name in ("bin", "share"):
         shutil.copytree(root + "/" + name, site + "/bloodthrall/" + name)
     shutil.copy(root + "/bloodthrall", site + "/bloodthrall/bloodthrall")
-    file = "bloodthrall-macos-arm64.tar.gz"
+    file = "bloodthrall-%s.tar.gz" % ("macos-arm64" if not LINUX else "linux-x86_64" if os.uname().machine == "x86_64" else "linux-arm64")
     subprocess.run(["tar", "-czf", file, "bloodthrall"], cwd=site, check=True)
-    good = subprocess.run(["shasum", "-a", "256", file], cwd=site, capture_output=True, text=True, check=True).stdout
+    good = subprocess.run([*(["sha256sum"] if LINUX else ["shasum", "-a", "256"]), file], cwd=site, capture_output=True, text=True, check=True).stdout
     web = subprocess.Popen([sys.executable, "-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "-d", site], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
         port = web.stdout.readline().split(" port ")[1].split()[0]
@@ -630,7 +673,7 @@ def install(c):
             assert os.readlink(home + "/.local/bin/bloodthrall") == app + "/bin/bloodthrall"
             assert os.listdir(home + "/.local/share") == ["bloodthrall"]
         v = subprocess.run([home + "/.local/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.2.1" and not v.stderr, v
+        assert v.stdout.strip() == "0.3.0" and not v.stderr, v
         toolchain = home + "/.blood/toolchains/v0.0.27"
         os.makedirs(toolchain)
         os.makedirs(home + "/.blood/bin")

@@ -25,7 +25,7 @@ Bloodthrall turns a request in plain language into a working Blood project. It w
 Blood is a recent language, and most models have little knowledge of it. Bloodthrall includes the official Blood skill and gives the model access to the compiler's own documentation.
 
 > [!WARNING]
-> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.2.1 targets **Blood 0.0.30** and supports **macOS on Apple Silicon** only. A desktop app and versions for Linux and Windows are [coming soon](#platforms).
+> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.3.0 targets **Blood 0.0.30** and supports **macOS on Apple Silicon**, and **Linux** as a beta. A desktop app and a version for Windows are [coming soon](#platforms).
 
 ## Features
 
@@ -34,8 +34,8 @@ Blood is a recent language, and most models have little knowledge of it. Bloodth
 <tr><td><b>Automatic verification</b></td><td>Runs <code>blood check</code> and <code>blood test</code> on changed projects. Failures are returned to the model for correction, up to five times per request.</td></tr>
 <tr><td><b>Language reference</b></td><td>Includes the official Blood skill, with its reference and examples, and searches the compiler guide, the standard library and the package catalog.</td></tr>
 <tr><td><b>Approval of changes</b></td><td>Shows a diff of each change and requests permission once or for the session. <code>/undo</code> reverts the changes of the last request.</td></tr>
-<tr><td><b>Sandboxed execution</b></td><td>Runs in a macOS sandbox that restricts writing to the work folder, the application's own data and the lock files of Blood.</td></tr>
-<tr><td><b>Protected credentials</b></td><td>Stores API keys in the macOS Keychain, never in files or environment variables. Each key is sent only to the provider it belongs to.</td></tr>
+<tr><td><b>Sandboxed execution</b></td><td>Runs in a sandbox, on macOS and on Linux, that restricts writing to the work folder, the application's own data and the lock files of Blood.</td></tr>
+<tr><td><b>Protected credentials</b></td><td>Stores API keys in the macOS Keychain or in the keyring of the Linux desktop, never in files or environment variables. Each key is sent only to the provider it belongs to.</td></tr>
 <tr><td><b>Model choice</b></td><td>Uses OpenRouter, a local model without a key or cost, or any OpenAI-compatible API. <code>/model</code> switches models. With OpenRouter, it displays the cost of the conversation and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
 <tr><td><b>Version migration</b></td><td><code>/migrate</code> moves a project to the installed version of Blood. Blood's own conversion tool makes the mechanical changes, and the model only corrects what still fails.</td></tr>
 <tr><td><b>Learning mode</b></td><td><code>/learn</code> explains each change, each compiler error and each language concept as it appears, for users who are learning Blood.</td></tr>
@@ -59,7 +59,7 @@ Blood is a recent language, and most models have little knowledge of it. Bloodth
 | Platform | Status |
 |---|---|
 | Terminal, macOS (Apple Silicon) | Available |
-| Terminal, Linux | Coming soon |
+| Terminal, Linux (x86_64 and ARM64) | Beta |
 | Terminal, Windows | Coming soon |
 | Desktop app | Coming soon |
 
@@ -67,8 +67,9 @@ Blood is a recent language, and most models have little knowledge of it. Bloodth
 
 ### Requirements
 
-- macOS 15 or later on Apple Silicon
-- Xcode Command Line Tools (`xcode-select --install`)
+- One of these systems:
+  - macOS 15 or later on Apple Silicon, with the Xcode Command Line Tools (`xcode-select --install`)
+  - Linux with glibc 2.38 or later, such as Ubuntu 24.04, with Git, `bubblewrap` and Clang: version 16 or later on x86_64, and 18 or later on ARM64. On x86_64, Blood requires a processor with AVX2. Debian and Ubuntu: `sudo apt install clang git bubblewrap`
 - [Blood](https://blood-lang.org) 0.0.30. The installer offers to install it.
 - One model provider: an [OpenRouter](https://openrouter.ai) account with available credit, a local server such as [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai), or another service with an OpenAI-compatible API
 
@@ -81,6 +82,24 @@ curl -fsSL https://raw.githubusercontent.com/MitsuriKan255/bloodthrall/main/inst
 ```
 
 The installer verifies the checksum of the download, places the program in `~/.local/share/bloodthrall` and links the command into `~/.local/bin`. The release is not notarised by Apple. Downloads made in a browser, unlike those of the command above, may be blocked by macOS.
+
+### Sandbox on Linux
+
+Bloodthrall does not run without its sandbox, which is made with `bubblewrap`. Ubuntu 24.04 and later do not let `bubblewrap` create one by default. If Bloodthrall reports it, turn on the profile that Ubuntu provides for this purpose. It applies to every program that uses `bubblewrap`:
+
+```bash
+sudo apt install apparmor-profiles
+```
+
+```bash
+sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+```
+
+```bash
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Docker and other containers do not let it either, unless they are given more privileges.
 
 ### Build from source
 
@@ -121,8 +140,8 @@ BLOODTHRALL · the coding agent for the Blood language
 
 2. Model provider
    1  OpenRouter   hundreds of models, paid by use (recommended)
-   2  Ollama       models on this Mac, without a key or cost
-   3  LM Studio    models on this Mac, without a key or cost
+   2  Ollama       models on this computer, without a key or cost
+   3  LM Studio    models on this computer, without a key or cost
    4  Other        any service with an OpenAI-compatible API
    Provider [1]:
 
@@ -132,6 +151,8 @@ BLOODTHRALL · the coding agent for the Blood language
    Paste the key and press Enter:
    Validating… valid.
 ```
+
+On Linux, the key is stored in the keyring of the desktop, if the system has `secret-tool` (package `libsecret-tools` on Debian and Ubuntu). Without one, as on a server, the key is not stored: Bloodthrall requests it each time it starts.
 
 Once the setup is complete, describe the program you need, for example: `Create a tip calculator with tests`.
 
@@ -196,7 +217,7 @@ Run `bloodthrall provider` to choose one. Each provider keeps its own key and it
 | LM Studio | `bloodthrall provider lmstudio` | Not needed | None |
 | Other | `bloodthrall provider https://api.example.com/v1` | If the service requires it | Rates of the service; not displayed |
 
-Addresses must use HTTPS. Plain HTTP is accepted only for this Mac and for private IPv4 addresses. Keys are never sent over plain HTTP to another computer.
+Addresses must use HTTPS. Plain HTTP is accepted only for the same computer and for private IPv4 addresses. Keys are never sent over plain HTTP to another computer.
 
 Services differ in how closely they follow the OpenAI format. The providers, including OpenRouter, have been tested with simulated servers only, not with real conversations; please report any incompatibility.
 
@@ -253,16 +274,18 @@ Skills are copied to `~/.bloodthrall/skills` on first run, where they can be edi
 
 ## Security
 
-The model has no shell access. It is limited to twelve tools that cover files, the Blood compiler, documentation and skills. Every file path is validated, and the application runs under `sandbox-exec` with the policy defined in [`share/sandbox.sb`](share/sandbox.sb). Programs built and run by Bloodthrall inherit that policy:
+The model has no shell access. It is limited to twelve tools that cover files, the Blood compiler, documentation and skills. Every file path is validated, and the application runs in a sandbox: on macOS, `sandbox-exec` with the policy defined in [`share/sandbox.sb`](share/sandbox.sb); on Linux, `bubblewrap` with the one defined in [`share/sandbox-linux`](share/sandbox-linux). Programs built and run by Bloodthrall inherit it:
 
 - **Writing** is limited to the work folder, `~/.bloodthrall` and the folder in `/tmp` where Blood keeps its lock files. Instruction files and skills in those locations are read-only.
 - **Reading** within the home folder is limited to those locations, the Blood installation and Bloodthrall itself. `.env` files cannot be read.
-- **Access** to the Keychain, the clipboard, SSH and other applications is denied.
+- **Access** to the Keychain or the keyring, the clipboard, SSH and other applications is denied. Linux has an exception, described below.
 
 ### Limitations
 
 - Network access is not blocked. A generated program can connect to the internet once its execution is approved, so its code should be reviewed first.
-- Requests, and the files read by the model, are sent to the chosen provider and, with OpenRouter, to the provider of the selected model. With a local server, they do not leave the Mac. The setting against data collection applies to OpenRouter only.
+- Requests, and the files read by the model, are sent to the chosen provider and, with OpenRouter, to the provider of the selected model. With a local server, they do not leave the computer. The setting against data collection applies to OpenRouter only.
+- On Linux, `.env` files are protected if they existed when Bloodthrall started. Ones created later, by you or by a generated program, can be read until the next start. `AGENTS.md` and `memory.md` lose their protection until then if an editor replaces the file instead of writing to it.
+- On Linux, a generated program can reach services of the same computer that listen on the network or on an abstract socket, which includes the X11 display of most desktops.
 - The project has not undergone an independent security review.
 
 See [SECURITY.md](SECURITY.md) for the security policy and instructions for reporting vulnerabilities.
@@ -279,7 +302,7 @@ git pull && ./install.sh
 
 ## Uninstalling
 
-Remove the command and the stored keys. The second command removes one key each time it is run:
+Remove the command and the stored keys. On macOS, the second command removes one key each time it is run:
 
 ```bash
 rm ~/.local/bin/bloodthrall
@@ -287,6 +310,12 @@ rm ~/.local/bin/bloodthrall
 
 ```bash
 security delete-generic-password -s bloodthrall
+```
+
+On Linux, this one removes all of them:
+
+```bash
+secret-tool clear service bloodthrall
 ```
 
 Then delete the program (`~/.local/share/bloodthrall` or the cloned folder), `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloodthrall`. The projects in the work folder are not affected.
