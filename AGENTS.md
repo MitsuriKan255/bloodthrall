@@ -7,18 +7,19 @@ A coding agent for the Blood language, written in Blood 0.0.30. It comes in two 
 - `blood check`, `blood test`, `blood lint`: after every edit.
 - `blood build --release`: makes `./bloodthrall`, which is what the `bloodthrall` command opens.
 - `python3 tests/run.py [case…]`: the real program in its sandbox against a fake OpenRouter, Anthropic, OpenAI or local server on this computer (`tests/server.py`). Requires a release build. Incurs no cost.
+- `python3 tests/skills.py`: the optional skills: their license, what they mention and their examples, with the real compiler. Run it after changing one or the version of Blood.
 - `zsh scripts/desktop.sh`: builds both programs and makes `.blood/desktop/Bloodthrall.app` and its disk image. macOS only. Publishes and installs nothing.
 - In `desktop/`, which is a package of its own: the same `blood check`, `blood test` and `blood lint`.
 - `python3 desktop/tests/window.py <program of the app> [case…]`: the window against the real engine and a fake server. It opens windows, so it needs a screen. `SHOTS=<folder>` keeps the screenshots. Incurs no cost.
 - `python3 desktop/logos/make.py`: builds `desktop/icons.ttf`, the font with the logos of the providers, from the drawings of that folder. Run it after changing one.
-- `python3 docs/images/make.py`: generates the README images from the real program.
+- `python3 docs/images/make.py`: generates the README images from the real program. `python3 docs/images/desktop.py <program of the app>` takes the one of Desktop, also for the website.
 - `install.sh`: installs the CLI, or Desktop with `--desktop`. `BLOODTHRALL_RELEASE` and `BLOODTHRALL_APPLICATIONS` are only for its tests.
 - `scripts/release.sh`: prepares the files of a release in `.blood/release`. Publishes nothing. Needs Docker for the ones of Linux. The version is in `package.blood`, `desktop/package.blood` and `src/types.blood`.
 - `blood guide <topic>` and `blood map --sig '<pattern>'` for syntax and signatures. Do not trust memory: the language changes. `share/skills/blood` has the official skill.
 
 ## Parts
 
-- `bin/bloodthrall`: the command. Asks for the folder, the provider and the key the first time, then opens the program in its sandbox. `--app --provider <id or address>` opens the engine with one provider without changing the default, `models <id or address>` verifies its key and prints its models, and `key [provider]` saves the key of any of them.
+- `bin/bloodthrall`: the command. Asks for the folder, the provider and the key the first time, then opens the program in its sandbox. `--app --provider <id or address>` opens the engine with one provider without changing the default, `models <id or address>` verifies its key and prints its models, and `key [provider]` saves the key of any of them. `run [--terminal] [--] <project>` runs a program in the same sandbox, without provider or key.
 - `src/main.blood`: start, arguments, key, and the three threads (screen, animation, worker).
 - `src/app.blood`: `--app`, the engine of the desktop window: JSON lines on standard input and output instead of a screen.
 - `src/agent.blood`: the conversation loop, slash commands, limits, and the check and test it always runs.
@@ -30,9 +31,9 @@ A coding agent for the Blood language, written in Blood 0.0.30. It comes in two 
 - `src/screen.blood`, `src/markdown.blood`, `src/art.blood`: rendering.
 - `src/store.blood`, `src/prompt.blood`: sessions, settings, skills and instructions.
 - `src/types.blood`: shared types and services.
-- `desktop/`: the window. It opens one `bloodthrall --app` for each tab, draws what it says and passes on what the user says. `state.blood` holds the state and what each message does to it, `said.blood` reads the lines of the engine, `catalog.blood` has the models of each provider, the state of its key, the recent ones and the change of provider in a conversation, `session.blood`, `settings.blood` and `looks.blood` (appearance and welcome) draw, `skin.blood` turns the three colors of a theme into all the others and keeps them readable, and `main.blood` has the loop and the processes.
+- `desktop/`: the window. It opens one `bloodthrall --app` for each tab, draws what it says and passes on what the user says. `state.blood` holds the state and what each message does to it, `said.blood` reads the lines of the engine, `catalog.blood` has the models of each provider, the state of its key, the recent ones and the change of provider in a conversation, `session.blood`, `settings.blood` and `looks.blood` (appearance and welcome) draw, `skin.blood` turns the three colors of a theme into all the others and keeps them readable, `runs.blood` has the program that Run opens and its panel, and `main.blood` has the loop and the processes.
 - `site/`: the website, static files without a build step. The footer is the same in every page. `privacy.html` and `terms.html` have to match what the program and the site do: change them, with their date, when a change affects data, costs or the license. `.well-known/security.txt` expires at the end of 2027. `wrangler pages deploy --branch main` publishes it, with the settings in `wrangler.jsonc`. Publish it with a copy of `install.sh` next to it.
-- `share/`: the sandbox rules (`sandbox.sb` on macOS, `sandbox-linux` on Linux), and the skills, memory and folder rules copied on first run.
+- `share/`: the sandbox rules (`sandbox.sb` on macOS, `sandbox-linux` on Linux), the skills, memory and folder rules copied on first run, and `catalog/`, the optional skills, which are read from there and never copied.
 
 ## Rules
 
@@ -40,6 +41,9 @@ A coding agent for the Blood language, written in Blood 0.0.30. It comes in two 
 - The window is outside the sandbox: it has no network, runs only the launcher, opens only folders and its own links, and never writes what a model wrote. Whatever a model can cause belongs in the engine.
 - In `desktop/`, colors, fonts, corners and spaces always come from the `Skin` that each function receives, never from a fixed value. The original theme keeps its exact colors.
 - `BLOODTHRALL_BIN` (the launcher to open) and `BLOODTHRALL_DRIVE` (orders that move the window, in `desktop/src/drive.blood`) are only for the tests of the window.
+- In Plan, the engine offers the model only the tools of `PLAN_TOOLS` and refuses the rest in `dispatch`. A new tool is not for Plan unless it changes and runs nothing. The instructions of the model are not the limit.
+- Run is an action of the user, never of the model. The window runs projects only through `bloodthrall run`, which checks the name inside the sandbox.
+- Which optional skills are on is a setting that the sandbox can write, so it only chooses among the ones of `share/catalog`. Do not say that a skill is verified beyond what `tests/skills.py` checks.
 - Each key belongs to one provider and is never sent to another. One program has one provider and one key: to change the provider of a conversation, the window opens another program, which resumes the session. The chosen provider is stored where the sandbox cannot write.
 - The provider of each session is kept in `desktop.json`, outside the sandbox. Never take it from a file that the sandbox can write.
 - The logos of the providers belong to their owners (`TRADEMARKS.md`). Do not redraw them, change their shape or use them for anything else than naming the service.

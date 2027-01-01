@@ -29,5 +29,5 @@ Include the steps to reproduce the issue, the expected and actual results, wheth
 
 - [AGENTS.md](AGENTS.md) describes the structure of the code and the rules that apply to it.
 - Changes to `src/tools.blood`, `src/paths.blood`, `src/server.blood`, `src/openrouter.blood`, `bin/`, `install.sh` `share/sandbox.sb` or `share/sandbox-linux` affect the security of the application and require a corresponding attack case in `tests/run.py`.
-- Changes to the interface require the README images to be regenerated with `python3 docs/images/make.py`.
+- Changes to the interface require the README images to be regenerated with `python3 docs/images/make.py`, and the one of Desktop with `python3 docs/images/desktop.py <program of the app>`.
 - Contributions are accepted under the [MIT License](LICENSE).

@@ -241,7 +241,7 @@ fn composer(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, hint: str, wide: 
         }
         v.row("tools", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             // In a narrow window the name of the model matters more.
-            let narrow = wide < 420.0
+            let narrow = wide < 500.0
             let effort = if !has_model(t) || t.status.model.len() == 0 || wide < 340.0 { "" } else if !narrow { "Effort: ${std.text.ascii_lower_str(effort_name(t.status.effort))}" } else if t.status.effort.len() > 0 { effort_name(t.status.effort) } else { "Effort" }
             let learn = if narrow { "" } else if t.status.learn { "Learning on" } else { "Learning off" }
             let taken: f32 = 24.0 + 30.0 + 18.0 + v.measure_text(if t.status.plan { "Plan" } else { "Build" }, skin.font(12.5)) + 38.0

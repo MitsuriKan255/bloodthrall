@@ -1,7 +1,7 @@
 /// For the tests: moves the window by itself with the orders of the file in `BLOODTHRALL_DRIVE`,
 /// through the same queue as the real mouse and keyboard. One order per line:
 /// `wait <ms>`, `idle`, `asks`, `ran` (the program of the project ended), `output <file>` (writes what it said), `key [cmd+|shift+]<enter|esc|back|up|down|letter>`, `type <text>`,
-/// `click <x> <y>`, `wheel <x> <y> <points>`, `size <width> <height>`,
+/// `click <x> <y>`, `wheel <x> <y> <points>`, `size <width> <height>`, `scale <per mille>` (for the pictures of the README),
 /// `shot <file>`, `quit`.
 namespace desktop
 
@@ -41,6 +41,7 @@ fn Drive.step(mut d: Drive, mut r: ui.app.Runner<ui.app.Main, Msg>, s: State) ->
             w.set_logical_size(number(words[0]).to_u32(), number(words[1]).to_u32())
             let _ = w.post_event(ui.engine.EV_RESIZE, 0, number(words[0]) * 16, number(words[1]) * 16)
         } },
+        "scale" => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.set_ui_scale(number(words[0]).to_u64()) } }; r.invalidate_all() },
         "click" => { let _ = r.with_window(ui.app.MAIN) { mut w =>
             let (x, y) = (number(words[0]) * 16, number(words[1]) * 16)
             for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] { let _ = w.post_event(kind, 0, x, y) }

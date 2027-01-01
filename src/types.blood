@@ -1,7 +1,7 @@
 /// Types and services shared by every part of Bloodthrall.
 namespace bloodthrall
 
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
 
 /// How long a model may think, from least to most. Servers use these names.
