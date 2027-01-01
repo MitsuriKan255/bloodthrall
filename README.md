@@ -198,7 +198,7 @@ Run `bloodthrall provider` to choose one. Each provider keeps its own key and it
 
 Addresses must use HTTPS. Plain HTTP is accepted only for this Mac and for private IPv4 addresses. Keys are never sent over plain HTTP to another computer.
 
-Services differ in how closely they follow the OpenAI format. Providers other than OpenRouter have been tested with simulated servers only; please report any incompatibility.
+Services differ in how closely they follow the OpenAI format. The providers, including OpenRouter, have been tested with simulated servers only, not with real conversations; please report any incompatibility.
 
 ### Model
 
