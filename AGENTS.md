@@ -23,7 +23,7 @@ A terminal coding agent for the Blood language, written in Blood 0.0.30. The int
 - `src/screen.blood`, `src/markdown.blood`, `src/art.blood`: rendering.
 - `src/store.blood`, `src/prompt.blood`: sessions, settings, skills and instructions.
 - `src/types.blood`: shared types and services.
-- `site/`: the website, static files without a build step. `wrangler pages deploy --branch main` publishes it, with the settings in `wrangler.jsonc`. `data-release` in `index.html` is `soon` until the repository is public, and then `open`; from then on, publish it with a copy of `install.sh` next to it.
+- `site/`: the website, static files without a build step. The footer is the same in every page. `privacy.html` and `terms.html` have to match what the program and the site do: change them, with their date, when a change affects data, costs or the license. `.well-known/security.txt` expires at the end of 2027. `wrangler pages deploy --branch main` publishes it, with the settings in `wrangler.jsonc`. `data-release` in `index.html` is `soon` until the repository is public, and then `open`; from then on, publish it with a copy of `install.sh` next to it.
 - `share/`: the sandbox rules (`sandbox.sb` on macOS, `sandbox-linux` on Linux), and the skills, memory and folder rules copied on first run.
 
 ## Rules
