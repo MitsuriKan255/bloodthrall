@@ -77,10 +77,10 @@ pub struct App {
 pub fn App.new(skills: Vec<(str, str)>) -> App {
     let commands: Vec<Command> = [
         Command { name: "/help", alias: "", about: "this list" },
-        Command { name: "/new", alias: "/clear", about: "start again" },
+        Command { name: "/new", alias: "/clear", about: "start a new conversation" },
         Command { name: "/model", alias: "", about: "see or change the model" },
         Command { name: "/project", alias: "", about: "see or change the project" },
-        Command { name: "/resume", alias: "", about: "go on with an earlier session" },
+        Command { name: "/resume", alias: "", about: "resume an earlier session" },
         Command { name: "/compact", alias: "", about: "summarise the conversation to free space" },
         Command { name: "/init", alias: "", about: "write the project's AGENTS.md" },
         Command { name: "/skills", alias: "", about: "see the skills" },
@@ -326,7 +326,7 @@ priv fn ask_view(a: App, ask: Ask, cols: u64, room: u64) -> AskView {
     if !brief && whole.len() * 3 > space * 2 {
         above = move whole
         whole = [Row { segs: [Seg { text: "  ${ask.title.replace("\n", " ")}", style: ink(BLOOD, true) }] }]
-        if space > 1 { wrap_text(mut whole, "All of it is above · PgUp", ink(MUTED), "  ", tui.Style {}, width) }
+        if space > 1 { wrap_text(mut whole, "Full change above · PgUp", ink(MUTED), "  ", tui.Style {}, width) }
     }
     let n = 0u64
     for (label, _) in choices {
@@ -350,11 +350,18 @@ priv fn status_right(s: Status, room: u64) -> str {
     ""
 }
 
+/// The model for the status bar, without its provider when a narrow window would lose `/help`.
+priv fn model_name(model: str, cols: u64) -> str {
+    if std.text.str_width(model) + 24 <= cols { return model.clone() }
+    let parts = model.split("/")
+    parts[parts.len() - 1].clone()
+}
+
 priv fn paint_status(a: App, found: Vec<u64>, cols: u64, mut v: tui.View<Msg>) {
     let hint = if a.ask is .Some(_) { "↑↓ choose · Enter answers · Esc is no" }
         else if found.len() > 0 { "${a.menu_pick + 1}/${found.len()} · Enter runs · Tab completes · Esc closes" }
         else { "" }
-    let left = if hint.len() > 0 { move hint } else { a.status.model.clone() }
+    let left = if hint.len() > 0 { move hint } else { model_name(a.status.model, cols) }
     let taken = std.text.str_width(left) + 7
     let right = if cols > taken { status_right(a.status, cols - taken) } else { "" }
     let used = std.text.str_width(left) + std.text.str_width(right) + 4
@@ -456,7 +463,7 @@ pub fn draw(mut a: App, mut v: tui.View<Msg>) {
             .None => v.row(.{ width: .Fill }) { mut v =>
                 v.text("  ❯ ", .{ foreground: ui.tokens.PackedColor.hex(BLOOD), bold: true })
                 let empty = a.input.is_empty()
-                v.input_box("input", if empty { "ask for something and I'll build it in Blood…" } else { typed.text.clone() }, .{
+                v.input_box("input", if empty { "describe what to build in Blood…" } else { typed.text.clone() }, .{
                     placeholder_color: ui.tokens.PackedColor.hex(MUTED),
                     cursor_col: typed.col.to_u32(),
                     cursor_row: typed.row.to_u32(),
@@ -516,7 +523,7 @@ pub fn receive(mut a: App, move m: Msg) -> tui.Action {
 // Keys
 
 priv fn help(a: App) -> str {
-    let text = "Ask for something and I'll build it in Blood. I ask before I change a file or run code.\n\n"
+    let text = "Describe a program to build it in Blood. File changes and code execution require your approval.\n\n"
     for c in a.commands {
         std.text.push_pad_end(mut text, c.name, 14, std.text.Char(32))
         text.push(c.about)

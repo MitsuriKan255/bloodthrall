@@ -17,15 +17,15 @@ die() { print -ru2 -- "bloody-code: $1"; exit 1 }
 # Everything in the work folder can be changed from inside the sandbox, so some are refused.
 check_folder() {
   local real=${1:A}
-  [[ $real == /* && $real != *[$'\n\r']* ]] || { print -u2 "That is not a folder."; return 1 }
+  [[ $real == /* && $real != *[$'\n\r']* ]] || { print -u2 "Invalid folder path."; return 1 }
   local guarded
   for guarded in $HOME $program $settings ${choice:h} $HOME/.blood; do
     if [[ ${guarded:A}/ == ${real%/}/* ]]; then
-      print -ru2 -- "$real cannot be the work folder, because ${guarded:A} is in it."
+      print -ru2 -- "$real cannot be the work folder because it contains ${guarded:A}."
       return 1
     fi
   done
-  [[ $real/ != ${settings:A}/* && $real/ != ${program:A}/* ]] || { print -u2 "Choose a folder outside Bloody Code's own."; return 1 }
+  [[ $real/ != ${settings:A}/* && $real/ != ${program:A}/* ]] || { print -u2 "Choose a folder outside the Bloody Code directories."; return 1 }
 }
 
 save_folder() {
@@ -38,7 +38,7 @@ save_folder() {
 ask_folder() {
   local answer
   print -r -- "${red}1. Work folder${off}"
-  print -r -- "   Your projects go here. It is the only place where Bloody Code can change your files."
+  print -r -- "   Location for your projects. Bloody Code can only modify files in this folder."
   while true; do
     read -r "answer?   Folder [~/Bloody-Code]: " || exit 1
     save_folder ${answer:-$HOME/Bloody-Code} && break
@@ -49,23 +49,23 @@ ask_folder() {
 ask_key() {
   local key code
   print -r -- "${red}$1OpenRouter key${off}"
-  print -r -- "   Create one at ${red}https://openrouter.ai/settings/keys${off} (give it a spending limit)."
-  print -r -- "   ${dim}It is kept in the macOS Keychain, and it is not shown while you paste it.${off}"
+  print -r -- "   Create a key at ${red}https://openrouter.ai/settings/keys${off}. Setting a spending limit is recommended."
+  print -r -- "   ${dim}The key is stored in the macOS Keychain. Input is hidden.${off}"
   while true; do
-    read -rs "key?   Paste it and press Enter: " || { print; exit 1 }
+    read -rs "key?   Paste the key and press Enter: " || { print; exit 1 }
     print
     key=${key//[[:space:]]/}
-    [[ -n $key ]] || { print "   Nothing was pasted."; continue }
-    [[ $key != *[^A-Za-z0-9_-]* ]] || { print "   That does not look like a key: it has other characters."; continue }
-    print -rn -- "   Checking it… "
+    [[ -n $key ]] || { print "   No key was entered."; continue }
+    [[ $key != *[^A-Za-z0-9_-]* ]] || { print "   Invalid key format: unexpected characters."; continue }
+    print -rn -- "   Validating… "
     code=$(print -r -- "header = \"Authorization: Bearer $key\"" | /usr/bin/curl -q -s -m 15 -o /dev/null -w '%{http_code}' -K - $api/key)
     case $code in
-      200) print "it works." ;;
-      401|403) print "OpenRouter does not accept it. Try again."; continue ;;
-      *) print "could not reach OpenRouter, so it is saved without checking." ;;
+      200) print "valid." ;;
+      401|403) print "OpenRouter rejected the key. Try again."; continue ;;
+      *) print "OpenRouter could not be reached. The key was saved without validation." ;;
     esac
     print -r -- "add-generic-password -U -s $service -a openrouter -l \"Bloody Code (OpenRouter)\" -w $key" | /usr/bin/security -i >/dev/null \
-      || die "the Keychain did not save the key."
+      || die "the key could not be saved in the Keychain."
     return
   done
 }
@@ -74,9 +74,9 @@ has_key() { /usr/bin/security find-generic-password -s $service -a openrouter >/
 
 case ${1-} in
   key)
-    [[ -t 0 ]] || die "open it in a terminal to paste the key."
+    [[ -t 0 ]] || die "this command requires an interactive terminal."
     ask_key ""
-    print "   Saved. Open it with: bloody-code"
+    print "   Key saved. Run: bloody-code"
     exit ;;
   folder)
     if (( $# > 1 )); then save_folder $2 || exit 1; fi
@@ -85,15 +85,15 @@ case ${1-} in
   --version|--help|-h) exec $program/bloody_code $1 ;;
 esac
 
-[[ -x $program/bloody_code ]] || die "the program is not built. Run: ${(q)program}/install.sh"
-[[ -t 0 && -t 1 ]] || die "it needs a terminal: open it without redirecting its input or output."
+[[ -x $program/bloody_code ]] || die "the program has not been built. Run: ${(q)program}/install.sh"
+[[ -t 0 && -t 1 ]] || die "an interactive terminal is required; input and output cannot be redirected."
 
 # The first time, it asks for what is missing.
 if [[ ! -r $choice ]] || ! has_key; then
-  print -r -- $'\n'"${red}BLOODY CODE${off} ${dim}· a coding agent that only programs in Blood${off}"$'\n'
+  print -r -- $'\n'"${red}BLOODY CODE${off} ${dim}· the coding agent for the Blood language${off}"$'\n'
   if [[ ! -r $choice ]]; then ask_folder; print; fi
   if ! has_key; then ask_key "2. "; print; fi
-  print -r -- "   Ready. ${dim}If a firewall asks about bloody_code, it is the connection to OpenRouter.${off}"
+  print -r -- "   Setup complete. ${dim}If a firewall reports bloody_code, allow its connection to openrouter.ai.${off}"
   read -rs "?   Press Enter to start. " || exit 1
   print
 fi

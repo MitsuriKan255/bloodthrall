@@ -1,23 +1,25 @@
-# Security
+# Security policy
 
-## Reporting a problem
+## Supported versions
 
-Report it in private with **Security → Report a vulnerability** on GitHub, not in a public issue. Say how to reproduce it and what it lets someone do. Never include a real key.
+Security fixes are provided for the latest version only.
 
-Only the latest version gets fixes.
+## Reporting a vulnerability
 
-## What counts
+Report vulnerabilities privately through **Security → Report a vulnerability** on GitHub. Do not open a public issue. Include the steps to reproduce the problem and its impact. Never include valid credentials.
 
-Bloody Code runs code written by a model, so it treats the model, the files it reads and the programs it builds as untrusted. These are security problems:
+## Scope
 
-- Writing outside the work folder and `~/.bloody-code`, or reading the parts of the home folder that [`share/sandbox.sb`](share/sandbox.sb) closes.
-- Getting the OpenRouter key out of the Keychain, or seeing it in a file, a log, a session or the screen.
-- Changing or running something without the permission that the program should ask for.
-- Text from a model or a file that controls the terminal.
+Bloody Code treats the model, the files it reads and the programs it builds as untrusted. The following are considered vulnerabilities:
 
-## Known limits
+- Writing outside the work folder and `~/.bloody-code`, or reading locations restricted by [`share/sandbox.sb`](share/sandbox.sb).
+- Disclosure of the OpenRouter key through files, logs, saved sessions or the screen.
+- Modifying files or executing code without the required approval.
+- Control of the terminal through text produced by a model or read from a file.
 
-- The sandbox does not block the network: a program that you allow to run can connect to the internet.
-- `sandbox-exec` is marked as deprecated by Apple, although macOS still includes it.
-- Programs can read what is outside your home folder, such as system files.
-- The tests include attacks on all of the above, but there has been no independent security review.
+## Known limitations
+
+- The sandbox does not restrict network access. An approved program can connect to the internet.
+- Files outside the home folder, such as system files, can be read.
+- The sandbox relies on `sandbox-exec`, which Apple has deprecated but still includes in macOS.
+- The test suite includes attacks on the restrictions above. No independent security review has been carried out.

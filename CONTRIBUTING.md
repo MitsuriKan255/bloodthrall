@@ -1,16 +1,16 @@
 # Contributing
 
-Bug reports, ideas and pull requests are welcome.
+Bug reports, suggestions and pull requests are welcome.
 
-## Reporting a bug
+## Reporting issues
 
-Say what you typed, what you expected and what happened, with your macOS version, `blood --version` and `bloody-code --version`. Remove keys and personal data from what you paste. For a security problem, follow [SECURITY.md](SECURITY.md) instead.
+Include the steps to reproduce the issue, the expected and actual results, and the output of `blood --version` and `bloody-code --version`, together with your macOS version. Remove credentials and personal data before submitting. Security vulnerabilities must be reported as described in [SECURITY.md](SECURITY.md).
 
-## Changing the code
+## Submitting changes
 
-1. Install Blood 0.0.30 and the Xcode Command Line Tools, as in the [README](README.md#quick-install).
-2. Make the change, with a `test` for the behaviour that matters. Everything is in English: interface, code, comments and tests.
-3. Run everything. It uses temporary folders and a fake OpenRouter, so it needs no key and costs nothing:
+1. Install the requirements listed in the [README](README.md#requirements).
+2. Implement the change and add tests for the affected behaviour. The interface, code, comments and tests are written in English.
+3. Run all checks. They use temporary folders and a simulated OpenRouter server, require no API key and incur no cost:
 
    ```bash
    blood check && blood test && blood lint
@@ -20,13 +20,12 @@ Say what you typed, what you expected and what happened, with your macOS version
    blood build --release && python3 tests/run.py
    ```
 
-   `python3 tests/run.py errors` runs one case by name.
-4. Open a pull request that says what changes for the person using it.
+   To run a single end-to-end case, pass its name: `python3 tests/run.py errors`.
+4. Open a pull request that describes the change and its effect on users.
 
-[AGENTS.md](AGENTS.md) explains what each file does and the rules that must not be broken. It is for coding agents, and it is just as useful for people.
+## Guidelines
 
-## Good to know
-
-- A change in `src/tools.blood`, `src/paths.blood`, `src/openrouter.blood`, `bin/` or `share/sandbox.sb` touches the safety of whoever uses the program: add a case that attacks it to `tests/run.py`.
-- If the interface changes, draw the pictures of the README again with `python3 docs/images/make.py`.
-- Contributions are published under the [MIT License](LICENSE).
+- [AGENTS.md](AGENTS.md) describes the structure of the code and the rules that apply to it.
+- Changes to `src/tools.blood`, `src/paths.blood`, `src/openrouter.blood`, `bin/` or `share/sandbox.sb` affect the security of the application and require a corresponding attack case in `tests/run.py`.
+- Changes to the interface require the README images to be regenerated with `python3 docs/images/make.py`.
+- Contributions are accepted under the [MIT License](LICENSE).

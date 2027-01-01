@@ -280,7 +280,7 @@ def stop_everything(c):
     t.wait("Esc")
     t.pump(0.5)
     t.send("\x1b")
-    t.wait("how to go on", 3)
+    t.wait("Enter a new request", 3)
     t.line("text")
     t.wait("Hello from the fake model.")
     t.line("stall")
@@ -329,7 +329,7 @@ def undo_and_resume(c):
     t.wait("Changed.")
     assert c.read("greeter/notes.md") == "after\n"
     t.line("/undo")
-    t.wait("Back as they were")
+    t.wait("Restored")
     assert c.read("greeter/notes.md") == "before\n"
     t.line("/exit")
     assert t.finish() == 0
@@ -411,13 +411,13 @@ def first_run(c):
         t.pump(0.4)
         assert "OpenRouter key" not in t.text(), bad
     t.line("~/code here")
-    t.wait("Paste it")
+    t.wait("Paste the key")
     t.line("bad key;")
-    t.wait("other characters")
+    t.wait("unexpected characters")
     t.line("sk-wrong")
-    t.wait("does not accept it")
+    t.wait("rejected the key")
     t.line("sk-good-1234")
-    t.wait("it works")
+    t.wait("valid.")
     t.wait("Press Enter to start")
     t.line("")
     t.wait("[Version]")

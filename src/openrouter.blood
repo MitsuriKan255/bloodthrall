@@ -250,7 +250,7 @@ priv fn status_failure(status: u16, body: str, key: str, after: u64) -> Failure 
     } else if status == 401u16 {
         "OpenRouter refused the API key. Run `bloody-code key` to set a new one."
     } else if status == 402u16 {
-        "No credit left on OpenRouter. Add some at openrouter.ai/credits."
+        "Insufficient OpenRouter credit. Add credit at openrouter.ai/credits."
     } else if status == 403u16 {
         "OpenRouter blocked this request${detail}. Check your account or use /model."
     } else if status == 404u16 {
@@ -449,7 +449,7 @@ pub fn Reply.to_message(r: Reply) -> str {
 
 priv fn list_models(key: str, base: str) -> Vec<ModelInfo>
     needs { http.Client, Front, std.tasks.Tasks } fails { ApiError, Stopped } {
-    if !base_is_allowed(base) { fail ApiError { text: "Refusing to talk to an unknown server." } }
+    if !base_is_allowed(base) { fail ApiError { text: "Connection to an unknown server refused." } }
     let url = "${base}/models"
     loop (attempt: u64 = 1u64) {
         stop_check()?

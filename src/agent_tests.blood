@@ -191,7 +191,7 @@ test "compact keeps only the summary, and a failure keeps everything" {
             assert !s.bodies[1].contains("\"tools\"")
         }?
         play(Script { replies: [says("one"), Reply { text: "half", finish: "" }] }, ["a", "/compact"]) { w, s =>
-            assert w.chat.messages.len() == 2 && shows(s, "stays as it was")
+            assert w.chat.messages.len() == 2 && shows(s, "was not changed")
         }?
     }
 }
@@ -217,7 +217,7 @@ test "resume, new, project, skills, cost and unknown orders" {
             assert w.desk.project == "demo" && shows(s, "no project called nope")
             assert shows(s, "/review  Finds bugs") && s.bodies[1].contains("LOOK CLOSELY") && s.bodies[1].contains("the parser")
             assert s.bodies[1].contains("remember this")
-            assert shows(s, "$$0.00") && shows(s, "always asks") && shows(s, "I do not know /nope") && shows(s, "no file changes")
+            assert shows(s, "$$0.00") && shows(s, "always asks") && shows(s, "Unknown command: /nope") && shows(s, "no file changes")
         }?
     }
 }

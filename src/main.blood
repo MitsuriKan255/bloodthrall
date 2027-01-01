@@ -5,7 +5,7 @@ namespace bloody_code
 
 priv const FRAME_MS: u64 = 60
 
-priv const USAGE: str = "Bloody Code ${VERSION}: a coding agent that only programs in Blood.\n\n  bloody-code              open it\n  bloody-code \"prompt\"     open it and start with that request\n  bloody-code --continue   go on with the last conversation\n  bloody-code key          save your OpenRouter key in the Keychain\n  bloody-code folder       see or choose the folder where it works\n  bloody-code --version\n"
+priv const USAGE: str = "Bloody Code ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloody-code                 start a conversation\n  bloody-code \"prompt\"        start with a request\n  bloody-code --continue      resume the last conversation\n  bloody-code key             store or replace the OpenRouter key\n  bloody-code folder [path]   show or change the work folder\n  bloody-code --version       show the version\n"
 
 /// Answers go from the screen to the worker, which waits for them inside a layer.
 priv fn release_answers(move shared: std.sync.Shared<std.sync.Channel<Answer>>) {

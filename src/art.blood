@@ -1,5 +1,5 @@
-/// The start screen: "ANSI Shadow" letters that drip blood. A pure function of time, ported
-/// number by number from sketch 47, with the two words in a line or one under the other.
+/// The start screen: "ANSI Shadow" letters that drip blood. A pure function of time, with
+/// the two words side by side or stacked.
 namespace bloody_code
 
 /// Columns of a frame: three empty ones and the letters in a line.
@@ -40,8 +40,8 @@ priv const LETTERS: [[str; 6]; 2] = [
     ],
 ]
 
-/// Columns the blood drips from: the sketch picks them with `noise(x, 1) > 0.62` among the blocks
-/// of the last row of letters.
+/// Columns the blood drips from: a fixed choice among the blocks of the
+/// last row of letters.
 priv const LINE_DRIPS: [u64; 16] = [0, 4, 8, 13, 18, 31, 36, 45, 54, 59, 63, 67, 71, 75, 79, 83]
 priv const STACKED_DRIPS: [u64; 5] = [2, 6, 10, 18, 31]
 
@@ -70,7 +70,7 @@ pub fn blood_red(brightness: f64) -> u32 {
 
 priv fn mix(a: f64, b: f64, k: f64) -> u32 { std.f64.floor(a + (b - a) * k + 0.5).to_u32() }
 
-/// The sketch's repeatable noise, from 0 to 1.
+/// Repeatable noise, from 0 to 1.
 priv fn noise(a: u64, b: f64) -> f64 {
     let q = std.f64.sin(a.to_f64() * 127.1 + b * 311.7) * 43758.5453
     q - std.f64.floor(q)

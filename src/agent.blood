@@ -53,7 +53,7 @@ pub fn Worker.finish(mut w: Worker, how: Outcome) needs { Front, std.sys.Fs } {
     w.open_calls.clear()
     match how {
         .Ok => {},
-        .Stopped => say(.Note, "Stopped. Tell me how to go on."),
+        .Stopped => say(.Note, "Stopped. Enter a new request to continue."),
         .Failed { text } => say(.Problem, text.clone()),
     }
     w.chat.project = w.desk.project.clone()
@@ -94,7 +94,7 @@ priv fn Worker.order(mut w: Worker, line: str) needs { Brain, Front, std.sys.Fs,
                 return w.request("Follow this skill (${s.name}):\n\n${text}\n\nThe user asks: ${ask}")?
             }
         }
-        say(.Note, "I do not know ${word}. Type /help to see what there is.")
+        say(.Note, "Unknown command: ${word}. Type /help for the list of commands.")
     }
 }
 
@@ -133,7 +133,7 @@ priv fn Worker.request(mut w: Worker, text: str) needs { Brain, Front, std.sys.F
         }
         let r = w.ask_model(true)?
         if r.text.len() == 0 && r.calls.len() == 0 {
-            fail ApiError { text: if r.finish == "length" { "The model ran out of room while thinking. Try a smaller step." } else { "The model sent an empty reply. Try again, or choose another with /model." } }
+            fail ApiError { text: if r.finish == "length" { "The model reached its length limit while reasoning. Try a smaller step." } else { "The model sent an empty reply. Try again, or choose another with /model." } }
         }
         w.chat.messages.push(r.to_message())
         w.open_calls = [c.id.clone() for c in r.calls]
@@ -147,17 +147,17 @@ priv fn Worker.request(mut w: Worker, text: str) needs { Brain, Front, std.sys.F
         w.chat.save(w.desk.settings)?
         Front.tell(.Status { status: w.status() })
         if r.calls.len() > 0 { continue }
-        if r.finish == "length" { say(.Note, "The reply was cut because it was too long. Ask me to go on."); return }
-        if r.finish == "" { say(.Note, "The connection closed before the reply ended. Ask me to go on."); return }
+        if r.finish == "length" { say(.Note, "The reply reached the length limit. Ask to continue."); return }
+        if r.finish == "" { say(.Note, "The connection closed before the reply ended. Ask to continue."); return }
         let .Some(report) = w.verify()? else { return }
         fixes += 1
         if fixes > MAX_FIXES {
-            say(.Problem, "It still fails after ${MAX_FIXES} attempts, so I stopped. What is there does not work yet.")
+            say(.Problem, "The checks still fail after ${MAX_FIXES} attempts. The project does not work yet.")
             return
         }
         w.chat.messages.push(message("user", "${OWN}Your work does not pass yet. Fix it.\n${report}"))
     }
-    say(.Note, "I stopped after ${MAX_STEPS} steps. Ask me to go on if it is going well.")
+    say(.Note, "Stopped after ${MAX_STEPS} steps. Ask to continue if the work is on track.")
 }
 
 /// Whether this call was a `blood test`, which also compiles everything.
@@ -199,11 +199,11 @@ priv fn Worker.compact(mut w: Worker) needs { Brain, Front, std.sys.Fs } fails {
     }
     if r.text.trim_view().len == 0 || r.finish == "" || r.finish == "length" {
         let _ = w.chat.messages.pop() ?? ""
-        fail ApiError { text: "The summary did not arrive whole, so the conversation stays as it was." }
+        fail ApiError { text: "The summary was incomplete, so the conversation was not changed." }
     }
     w.chat.messages = [message("user", "${OWN}Summary of the conversation so far:\n\n${r.text}"), message("assistant", "Understood. I will go on from here.")]
     w.chat.tokens = 0
-    say(.Note, "Done: I go on from that summary.")
+    say(.Note, "The conversation has been summarised.")
 }
 
 priv fn Worker.start_again(mut w: Worker) needs { Front, std.sys.Clock } {
@@ -303,11 +303,11 @@ priv fn Worker.pick_project(mut w: Worker, name: str) needs { Front, std.sys.Fs 
     let all = projects(w.desk.root)
     if name.len() > 0 && all.contains(name) {
         w.desk.project = name.clone()
-        say(.Note, "Working on ${name}.")
+        say(.Note, "Current project: ${name}.")
         return
     }
-    if all.len() == 0 { say(.Note, "There are no projects yet. Ask for a program and I will create one."); return }
-    let list = if name.len() > 0 { "There is no project called ${name}. These are yours:" } else { "Projects in ${w.desk.root}:" }
+    if all.len() == 0 { say(.Note, "There are no projects yet. Describe a program to create one."); return }
+    let list = if name.len() > 0 { "There is no project called ${name}. Available projects:" } else { "Projects in ${w.desk.root}:" }
     for p in all { list.push(if p == w.desk.project { "\n› ${p}" } else { "\n  ${p}" }) }
     list.push("\nType /project and a name to work on it.")
     say(.Note, move list)
@@ -324,7 +324,7 @@ priv fn Worker.permissions(mut w: Worker, rest: str) needs { Front } {
     if rest == "reset" {
         w.desk.edits_ok = false
         w.desk.runs_ok = false
-        say(.Note, "From now on I ask before every change and before running anything.")
+        say(.Note, "Permissions reset. Every change and every run requires approval.")
         return
     }
     let edits = if w.desk.edits_ok { "allowed for this session" } else { "asks" }
@@ -338,7 +338,7 @@ priv fn Worker.undo_last(mut w: Worker) needs { Front, std.sys.Fs } {
     let list = std.text.join(back, ", ")
     // The model has to know, or it would go on as if its changes were there.
     w.chat.messages.push(message("user", "${OWN}The user undid your last changes. These files are back as they were: ${list}"))
-    say(.Note, "Back as they were: ${list}")
+    say(.Note, "Restored: ${list}")
 }
 
 priv fn Worker.cost(w: Worker) needs { Front } {

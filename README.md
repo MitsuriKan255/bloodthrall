@@ -2,189 +2,209 @@
   <img src="docs/images/banner.svg" alt="Bloody Code" width="100%">
 </p>
 
-<h1 align="center">Bloody Code 🩸</h1>
+<h1 align="center">Bloody Code</h1>
 
-<p align="center"><strong>The terminal coding agent that only programs in <a href="https://blood-lang.org">Blood</a>, and is written in it.</strong></p>
+<p align="center"><strong>A terminal coding agent for the <a href="https://blood-lang.org">Blood</a> programming language, written in Blood.</strong></p>
 
 <p align="center">
-  <a href="#quick-install">Install</a> ·
-  <a href="#first-run">First run</a> ·
-  <a href="#commands">Commands</a> ·
-  <a href="#safety">Safety</a> ·
+  <a href="#platforms">Platforms</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#security">Security</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="LICENSE">MIT License</a>
+  <a href="LICENSE">License</a>
 </p>
 
-Ask for a program and Bloody Code writes it in Blood, shows you every change before it touches a file, then compiles it, tests it and fixes what fails. You choose the model: it works with any on [OpenRouter](https://openrouter.ai) that can use tools. Blood is so new that models barely know it, so Bloody Code ships with the language's official skill and looks things up in the compiler's own guide as it writes.
+Bloody Code turns a request in plain language into a working Blood project. It writes the code and its tests, presents every change for approval, runs the compiler and the test suite, and corrects the errors they report. It works with any model on [OpenRouter](https://openrouter.ai) that supports tool calling.
+
+Blood is a recent language, and most models have little knowledge of it. Bloody Code includes the official Blood skill and gives the model access to the compiler's own documentation.
 
 > [!WARNING]
-> Early software, for an early language. Version 0.1.0 is built for **Blood 0.0.30** and runs on **Macs with Apple Silicon** only.
+> Bloody Code is at an early stage of development, as is Blood itself. Version 0.1.0 targets **Blood 0.0.30** and supports **macOS on Apple Silicon** only. A desktop app and versions for Linux and Windows are [coming soon](#platforms).
 
-<details open>
-<summary><strong>What can Bloody Code do?</strong></summary>
-<br>
+## Features
 
 <table>
-<tr><td width="200"><b>Only Blood</b></td><td>It creates projects, writes the code and its tests, and never falls back to another language. If Blood cannot do something, it says so.</td></tr>
-<tr><td><b>Checks its own work</b></td><td>After every change it runs <code>blood check</code> and <code>blood test</code>. If they fail, the errors go back to the model, up to five times, before it tells you it is done.</td></tr>
-<tr><td><b>Knows the language</b></td><td>Blood's official skill is included, with its reference and examples. The model can also read <code>blood guide</code>, search signatures and find packages.</td></tr>
-<tr><td><b>Asks first</b></td><td>You see the diff of each change and say yes, yes for this session, or no. <code>/undo</code> takes the last changes back.</td></tr>
-<tr><td><b>Stays in one folder</b></td><td>It runs inside a macOS sandbox that only lets it write in the work folder you choose.</td></tr>
-<tr><td><b>Keeps your key safe</b></td><td>The key lives in the macOS Keychain. It is never in a file, in the environment or on screen.</td></tr>
-<tr><td><b>Any model</b></td><td>Change it with <code>/model</code>. The cost of the conversation is always on screen, and requests only go to providers that, according to OpenRouter, do not collect your data.</td></tr>
-<tr><td><b>Picks up where you left</b></td><td>Sessions are saved on your Mac: <code>/resume</code> or <code>bloody-code --continue</code>.</td></tr>
+<tr><td width="200"><b>Blood only</b></td><td>Creates and maintains projects written exclusively in Blood, including their tests.</td></tr>
+<tr><td><b>Automatic verification</b></td><td>Runs <code>blood check</code> and <code>blood test</code> on changed projects. Failures are returned to the model for correction, up to five times per request.</td></tr>
+<tr><td><b>Language reference</b></td><td>Includes the official Blood skill, with its reference and examples, and searches the compiler guide, the standard library and the package catalog.</td></tr>
+<tr><td><b>Approval of changes</b></td><td>Shows a diff of each change and requests permission once or for the session. <code>/undo</code> reverts the changes of the last request.</td></tr>
+<tr><td><b>Sandboxed execution</b></td><td>Runs in a macOS sandbox that restricts writing to the work folder and the application's own data.</td></tr>
+<tr><td><b>Protected credentials</b></td><td>Stores the OpenRouter key in the macOS Keychain, never in files or environment variables.</td></tr>
+<tr><td><b>Model choice</b></td><td>Switches models with <code>/model</code>, displays the cost of the conversation, and requests only providers that, according to OpenRouter, do not collect user data.</td></tr>
+<tr><td><b>Saved sessions</b></td><td>Stores conversations locally, to be resumed with <code>/resume</code> or <code>bloody-code --continue</code>.</td></tr>
 </table>
 
-</details>
-
 <p align="center">
-  <img src="docs/images/permission.svg" alt="Bloody Code shows a new file as a diff and asks: yes, yes for this session, or no" width="88%">
+  <img src="docs/images/permission.svg" alt="A proposed change shown as a diff, with the options yes, yes for this session, and no" width="88%">
 </p>
 
 <details>
-<summary><strong>A moment later: it finds its own mistake, fixes it and adds a test</strong></summary>
+<summary><strong>Example: a compiler error detected, corrected and tested</strong></summary>
 <br>
 <p align="center">
-  <img src="docs/images/session.svg" alt="The compiler finds an error, Bloody Code fixes it, adds a test, and both check and test pass" width="88%">
+  <img src="docs/images/session.svg" alt="The compiler reports an error, Bloody Code corrects it, adds a test, and both check and test pass" width="88%">
 </p>
 </details>
 
----
+## Platforms
 
-## Quick Install
+| Platform | Status |
+|---|---|
+| Terminal, macOS (Apple Silicon) | Available |
+| Terminal, Linux | Coming soon |
+| Terminal, Windows | Coming soon |
+| Desktop app | Coming soon |
 
-You need:
+## Installation
 
-- A Mac with Apple Silicon and macOS 15 or later
-- Xcode Command Line Tools: `xcode-select --install`
+### Requirements
+
+- macOS 15 or later on Apple Silicon
+- Xcode Command Line Tools (`xcode-select --install`)
 - [Blood](https://blood-lang.org) 0.0.30
-- An [OpenRouter](https://openrouter.ai) account with some credit
+- An [OpenRouter](https://openrouter.ai) account with available credit
 
-**1. Install Blood**, if you do not have it:
+### Steps
 
-```bash
-curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
-```
+1. Install Blood 0.0.30, if it is not already installed:
 
-**2. Get Bloody Code and build it:**
+   ```bash
+   curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
+   ```
 
-```bash
-git clone https://github.com/MitsuriKan255/bloody-code.git
-cd bloody-code
-./install.sh
-```
+2. Clone the repository and run the installer:
 
-**3. Open it:**
+   ```bash
+   git clone https://github.com/MitsuriKan255/bloody-code.git
+   cd bloody-code
+   ./install.sh
+   ```
 
-```bash
-bloody-code
-```
+3. Start Bloody Code:
 
-`install.sh` builds the program where you cloned it and links the command into `~/.local/bin`, so keep the folder. If that is not in your `PATH`, it tells you how to add it.
+   ```bash
+   bloody-code
+   ```
 
-## First run
+The installer builds the program in the cloned folder and links the command into `~/.local/bin`. The cloned folder must therefore be kept. If `~/.local/bin` is not in your `PATH`, the installer shows how to add it.
 
-The first time, `bloody-code` asks for two things and then opens:
+## Getting started
+
+The first time it runs, `bloody-code` requests the two settings it needs:
 
 ```text
-BLOODY CODE · a coding agent that only programs in Blood
+BLOODY CODE · the coding agent for the Blood language
 
 1. Work folder
-   Your projects go here. It is the only place where Bloody Code can change your files.
+   Location for your projects. Bloody Code can only modify files in this folder.
    Folder [~/Bloody-Code]:
 
 2. OpenRouter key
-   Create one at https://openrouter.ai/settings/keys (give it a spending limit).
-   It is kept in the macOS Keychain, and it is not shown while you paste it.
-   Paste it and press Enter:
-   Checking it… it works.
+   Create a key at https://openrouter.ai/settings/keys. Setting a spending limit is recommended.
+   The key is stored in the macOS Keychain. Input is hidden.
+   Paste the key and press Enter:
+   Validating… valid.
 ```
 
-Then type what you want, for example `a tip calculator with tests`. To change your answers later:
-
-```bash
-bloody-code key
-```
-
-```bash
-bloody-code folder ~/Projects/blood
-```
+Once the setup is complete, describe the program you need, for example: `Create a tip calculator with tests`.
 
 > [!NOTE]
-> If you use a firewall such as LuLu or Little Snitch, allow `bloody_code` to connect to `openrouter.ai`. It may ask again after each update, because the program has changed. Until you allow it, you will see "Connection failed".
+> Application firewalls such as LuLu or Little Snitch must allow `bloody_code` to connect to `openrouter.ai`. They may request authorization again after an update. While the connection is blocked, Bloody Code reports "Connection failed".
 
-## Commands
+## Usage
 
-| In the terminal | |
+### Command line
+
+| Command | Description |
 |---|---|
-| `bloody-code` | Open it |
-| `bloody-code "a snake game"` | Open it and start with that request |
-| `bloody-code --continue` | Go on with the last conversation |
-| `bloody-code key` | Save or change your OpenRouter key |
-| `bloody-code folder [path]` | See or change the work folder |
+| `bloody-code` | Start a conversation |
+| `bloody-code "prompt"` | Start with a request |
+| `bloody-code --continue` | Resume the last conversation |
+| `bloody-code key` | Store or replace the OpenRouter key |
+| `bloody-code folder [path]` | Show or change the work folder |
+| `bloody-code --version` | Show the version |
 
-| Inside | |
+### Slash commands
+
+| Command | Description |
 |---|---|
-| `/help` | List the commands |
-| `/new`, `/clear` | Start again |
-| `/model [name]` | See, search or change the model |
-| `/project [name]` | See or change the project |
-| `/resume` | Go on with an earlier session |
-| `/compact` | Summarise the conversation to free space |
-| `/init` | Write the project's `AGENTS.md` |
-| `/skills` | See the skills |
-| `/permissions` | See or reset what you allowed |
-| `/undo` | Undo the last file changes |
-| `/cost` | What this session has cost |
-| `/exit`, `/quit` | Close it |
+| `/help` | List the available commands |
+| `/new`, `/clear` | Start a new conversation |
+| `/model [name]` | Show, search or change the model |
+| `/project [name]` | Show or change the current project |
+| `/resume` | Resume an earlier session |
+| `/compact` | Summarise the conversation to reduce its length |
+| `/init` | Generate the project's `AGENTS.md` |
+| `/skills` | List the installed skills |
+| `/permissions` | Show or reset the permissions granted |
+| `/undo` | Revert the file changes of the last request |
+| `/cost` | Show the cost of the session |
+| `/exit`, `/quit` | Close Bloody Code |
 
-`Enter` sends, `Esc` stops what it is doing and `Ctrl+C` exits.
+### Keyboard
 
-## Skills and instructions
-
-Three skills are included. They are copied to `~/.bloody-code/skills` the first time, and from then on they are yours to edit:
-
-| Skill | For |
+| Key | Action |
 |---|---|
-| `blood` | Writing Blood: the official skill of the language, for version 0.0.30 |
-| `review` | Finding real bugs in a project, without editing anything |
-| `privacy` | Looking for keys and personal data before you share a project |
+| `Enter` | Send the request |
+| `Esc` | Stop the current operation |
+| `Ctrl+C` | Exit |
 
-To add one, create `~/.bloody-code/skills/<name>/SKILL.md` with a `name` and a `description` at the top.
+## Configuration
 
-Your own rules go in any of these files, and the model always reads them:
+### Model
 
-- `~/.bloody-code/memory.md`: how you like to work
-- `AGENTS.md` in the work folder: rules for all your projects
-- `AGENTS.md` in a project: rules for that one
+The default model is **DeepSeek V4.1 Flash 1214** (`deepseek/deepseek-v4.1-flash-1214`). Run `/model` followed by part of a name to search for alternatives. Usage is billed by OpenRouter at the rates of the selected model.
 
-## Models and cost
+### Instructions
 
-The default model is `deepseek/deepseek-v4.1-flash`, chosen for its low price. OpenRouter charges you for what you use; Bloody Code adds nothing. `/model` followed by part of a name searches the ones available.
+The following files are included in the instructions given to the model:
 
-## Safety
+| File | Scope |
+|---|---|
+| `~/.bloody-code/memory.md` | Personal preferences |
+| `AGENTS.md` in the work folder | All projects |
+| `AGENTS.md` in a project | That project |
 
-The model never gets a shell. It has twelve tools, for files, the Blood compiler, its documentation and the skills. Every file path is checked, and the whole program runs under `sandbox-exec` with the rules in [`share/sandbox.sb`](share/sandbox.sb), which the programs it builds and runs inherit:
+### Skills
 
-- They can write only in the work folder and in `~/.bloody-code`, and cannot change your rules or skills.
-- In your home folder they can read only those two, Blood and Bloody Code itself. `.env` files are never readable.
-- They cannot reach the Keychain, the clipboard, SSH or other apps.
+| Skill | Purpose |
+|---|---|
+| `blood` | Official Blood language skill, for version 0.0.30 |
+| `review` | Reports defects in a project without modifying it |
+| `privacy` | Detects credentials and personal data before a project is shared |
 
-What it does **not** do:
+Skills are copied to `~/.bloody-code/skills` on first run, where they can be edited. To add a skill, create `~/.bloody-code/skills/<name>/SKILL.md` with a `name` and a `description` in its front matter.
 
-- **It does not block the network.** A program written by the model could connect to the internet when you allow it to run. Read the code before you say yes.
-- What you type and the files the model reads go to OpenRouter and the provider of the model.
-- Nobody independent has reviewed its security yet. See [SECURITY.md](SECURITY.md).
+## Security
 
-## Update or uninstall
+The model has no shell access. It is limited to twelve tools that cover files, the Blood compiler, documentation and skills. Every file path is validated, and the application runs under `sandbox-exec` with the policy defined in [`share/sandbox.sb`](share/sandbox.sb). Programs built and run by Bloody Code inherit that policy:
 
-To update, in the folder you cloned:
+- **Writing** is limited to the work folder and `~/.bloody-code`. Instruction files and skills in those locations are read-only.
+- **Reading** within the home folder is limited to those locations, the Blood installation and Bloody Code itself. `.env` files cannot be read.
+- **Access** to the Keychain, the clipboard, SSH and other applications is denied.
+
+### Limitations
+
+- Network access is not blocked. A generated program can connect to the internet once its execution is approved, so its code should be reviewed first.
+- Requests, and the files read by the model, are sent to OpenRouter and to the provider of the selected model.
+- The project has not undergone an independent security review.
+
+See [SECURITY.md](SECURITY.md) for the security policy and instructions for reporting vulnerabilities.
+
+## Updating
+
+Run the following command in the cloned folder:
 
 ```bash
 git pull && ./install.sh
 ```
 
-To uninstall, remove the command and the key. Your projects stay where they are:
+## Uninstalling
+
+Remove the command and the stored key:
 
 ```bash
 rm ~/.local/bin/bloody-code
@@ -194,30 +214,34 @@ rm ~/.local/bin/bloody-code
 security delete-generic-password -s bloody-code -a openrouter
 ```
 
-Then delete the cloned folder, `~/.bloody-code` (sessions, skills and settings) and `~/.config/bloody-code`.
+Then delete the cloned folder, `~/.bloody-code` (sessions, skills and settings) and `~/.config/bloody-code`. The projects in the work folder are not affected.
 
 ## Development
 
-```text
-bin/        the bloody-code command: first run, key and sandbox
-src/        the program, in Blood, with its unit tests
-share/      the sandbox rules, the skills and the files copied on first run
-tests/      the real program against a fake OpenRouter
-docs/       the pictures of this page, and the script that draws them
-```
+| Path | Contents |
+|---|---|
+| `bin/` | Launcher: initial setup, credentials and sandbox |
+| `src/` | Application source and unit tests |
+| `share/` | Sandbox policy, skills and default instruction files |
+| `tests/` | End-to-end tests against a simulated OpenRouter server |
+| `docs/` | Images used in this document and the script that generates them |
+
+Run the unit tests and static checks:
 
 ```bash
 blood check && blood test && blood lint
 ```
 
+Run the end-to-end tests:
+
 ```bash
 blood build --release && python3 tests/run.py
 ```
 
-The tests use no key and cost nothing. [CONTRIBUTING.md](CONTRIBUTING.md) has the details.
+The tests require no API key and incur no cost. See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution process.
 
 ## License
 
-[MIT](LICENSE). The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, also under [MIT](share/skills/blood/LICENSE).
+Bloody Code is released under the [MIT License](LICENSE).
 
-Bloody Code is an independent project. It is not made or endorsed by Anomaly or OpenRouter.
+The `blood` skill is part of the Blood project, Copyright (c) 2026 Anomaly, and is distributed under its own [MIT License](share/skills/blood/LICENSE). Bloody Code is an independent project and is not affiliated with or endorsed by Anomaly or OpenRouter.

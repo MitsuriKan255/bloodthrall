@@ -1,13 +1,13 @@
 # Bloody Code
 
-A coding agent for the terminal, written in Blood 0.0.30, that only programs in Blood. Everything is in English: interface, code, comments, tests.
+A terminal coding agent for the Blood language, written in Blood 0.0.30. The interface, code, comments and tests are in English. Use a professional tone in documentation and interface text.
 
 ## Commands
 
 - `blood check`, `blood test`, `blood lint`: after every edit.
 - `blood build --release`: makes `./bloody_code`, which is what the `bloody-code` command opens.
-- `python3 tests/run.py [case…]`: the real program in its sandbox against a fake OpenRouter on this Mac. Build first. It spends nothing.
-- `python3 docs/images/make.py`: draws the README's pictures from the real program.
+- `python3 tests/run.py [case…]`: the real program in its sandbox against a fake OpenRouter on this Mac. Requires a release build. Incurs no cost.
+- `python3 docs/images/make.py`: generates the README images from the real program.
 - `blood guide <topic>` and `blood map --sig '<pattern>'` for syntax and signatures. Do not trust memory: the language changes. `share/skills/blood` has the official skill.
 
 ## Parts
@@ -16,10 +16,10 @@ A coding agent for the terminal, written in Blood 0.0.30, that only programs in 
 - `src/main.blood`: start, arguments, key, and the three threads (screen, animation, worker).
 - `src/agent.blood`: the conversation loop, slash commands, limits, and the check and test it always runs.
 - `src/openrouter.blood`: the only place that talks to the network.
-- `src/tools.blood`, `src/paths.blood`, `src/diff.blood`, `src/privacy.blood`: what the model can do, and where.
-- `src/screen.blood`, `src/markdown.blood`, `src/art.blood`: what is drawn.
+- `src/tools.blood`, `src/paths.blood`, `src/diff.blood`, `src/privacy.blood`: the tools of the model and their restrictions.
+- `src/screen.blood`, `src/markdown.blood`, `src/art.blood`: rendering.
 - `src/store.blood`, `src/prompt.blood`: sessions, settings, skills and instructions.
-- `src/types.blood`: what the parts share.
+- `src/types.blood`: shared types and services.
 - `share/`: the sandbox rules, and the skills, memory and folder rules copied on first run.
 
 ## Rules
@@ -28,5 +28,5 @@ A coding agent for the terminal, written in Blood 0.0.30, that only programs in 
 - Every path from the model goes through `locate`. Every tool result and model text is cleaned before it is drawn.
 - A change to `src/tools.blood`, `src/paths.blood`, `src/openrouter.blood`, `bin/` or `share/sandbox.sb` needs its attack case in `tests/run.py`.
 - Tests never use the real OpenRouter, a real key or `~/.bloody-code`.
-- The start screen is finished: do not change the letters, colors or drips without being asked.
+- Do not change the design of the start screen unless requested.
 - `share/skills/blood` is a copy of Blood's own skill: do not edit it. Replace it whole when the version of Blood changes.

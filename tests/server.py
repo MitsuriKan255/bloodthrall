@@ -104,7 +104,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "pricing": {"prompt": prompt, "completion": completion}}
 
         self.send_json(200, {"data": [
-            model("deepseek/deepseek-v4.1-flash"),
+            model("deepseek/deepseek-v4.1-flash-1214"),
             model("fake/no-tools", tools=False),
             model("fake/router", prompt="-1", completion="-1"),
             model("fake/free", prompt="0", completion="0"),

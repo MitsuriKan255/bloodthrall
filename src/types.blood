@@ -2,7 +2,7 @@
 namespace bloody_code
 
 pub const VERSION: str = "0.1.0"
-pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash"
+pub const DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
 
 /// The user pressed Esc, or the program is closing.
 @derive(Copy, std.Eq)

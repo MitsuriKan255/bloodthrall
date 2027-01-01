@@ -396,7 +396,7 @@ priv fn change(mut desk: Desk, place: Place, before: Option<str>, after: str) ->
     let verb = if before.is_none() { "Create" } else { "Change" }
     show_diff(name, before, after)
     if is_manifest(place) {
-        permit(mut desk, .EveryTime, "$verb $name?", "This file decides the rules, packages or permissions of the project, so I always ask.", "${verb.lower()} $name")?
+        permit(mut desk, .EveryTime, "$verb $name?", "This file decides the rules, packages or permissions of the project, so it always requires approval.", "${verb.lower()} $name")?
     } else {
         permit(mut desk, .Edits, "$verb $name?", "", "${verb.lower()} $name")?
     }
@@ -452,7 +452,7 @@ priv fn delete_file(mut desk: Desk, path: str) -> ToolResult
         if !place.is_file() { fail Refused { why: "$name is not a normal file" } }
         let before = text_if_any(place)
         if before is .Some(_) { show_diff(name, before, "") }
-        let detail = if before is .Some(_) { "/undo can bring it back." } else { "It is not a small text file: /undo cannot bring it back." }
+        let detail = if before is .Some(_) { "/undo can restore it." } else { "This is not a small text file: /undo cannot restore it." }
         permit(mut desk, .EveryTime, "Delete $name?", detail, "delete $name")?
         let now = locate(desk.root, place.rel)?
         if !now.is_file() || !same_file(now, place) || text_if_any(now) != before {

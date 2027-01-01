@@ -1,7 +1,6 @@
 namespace bloody_code
 
-/// FNV-1a over glyph and colour. The numbers come from running `bocetos/terminal.js` in node with
-/// the word changed, and the same formulas with one word under the other.
+/// FNV-1a over glyph and colour. The expected values come from the reference design.
 priv fn digest(cells: Vec<Cell>) -> u64 {
     let h = 0xcbf29ce484222325u64
     for c in cells {
@@ -16,7 +15,7 @@ priv fn glyphs(cells: Vec<Cell>, row: u64) -> str {
     out
 }
 
-test "in a line it is the sketch's, cell by cell and colour by colour" {
+test "the single-line layout matches the reference design, cell by cell" {
     let want: [(u64, u64); 21] = [
         (0, 0x37b9198d43efe09b), (1, 0x809ad4d57dac35e9), (3, 0x876bd3037d0038c2), (7, 0xc99959d81904180),
         (12, 0xc0e4065e0fee2e02), (16, 0xe747575c873a9970), (20, 0xa9b4f97d508e2475), (25, 0x30f535ff7b79e4fe),

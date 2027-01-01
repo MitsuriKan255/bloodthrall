@@ -6,9 +6,9 @@ here=$(pwd -P)
 blood="$HOME/.blood/bin/blood"
 bin="$HOME/.local/bin"
 
-[ "$(uname -sm)" = "Darwin arm64" ] || { echo "Bloody Code needs a Mac with Apple Silicon." >&2; exit 1; }
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "Bloody Code requires a Mac with Apple Silicon." >&2; exit 1; }
 if [ ! -x "$blood" ]; then
-  echo "Bloody Code needs Blood 0.0.30. Install it with:" >&2
+  echo "Bloody Code requires Blood 0.0.30. Install it with:" >&2
   echo "  curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30" >&2
   exit 1
 fi
@@ -19,13 +19,13 @@ echo "Building Bloody Code…"
 
 mkdir -p "$bin"
 if [ -e "$bin/bloody-code" ] && [ ! -L "$bin/bloody-code" ]; then
-  echo "$bin/bloody-code already exists and is not a link, so it was left alone." >&2
+  echo "$bin/bloody-code already exists and is not a symbolic link. It was not modified." >&2
   exit 1
 fi
 ln -sfn "$here/bin/bloody-code" "$bin/bloody-code"
 
-echo "Done. Start it with: bloody-code"
+echo "Installation complete. Run: bloody-code"
 case ":$PATH:" in
   *":$bin:"*) ;;
-  *) printf 'First add %s to your PATH:\n  echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> ~/.zshrc && exec zsh\n' "$bin" ;;
+  *) printf 'Add %s to your PATH first:\n  echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> ~/.zshrc && exec zsh\n' "$bin" ;;
 esac

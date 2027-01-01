@@ -67,13 +67,13 @@ test "80x24 shows the whole start screen" {
     assert t.row(0).starts_with("   ${BLOODY_TOP}") && t.row(6).starts_with("   ${CODE_TOP}")
     // The last row of letters, which the blood comes out over.
     assert t.row(10).starts_with("   ╚██████╗╚██████╔╝██████╔╝███████╗") && t.row(11).contains("═")
-    assert t.contains("[Version] 0.1.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash")
+    assert t.contains("[Version] 0.1.0 · Blood 0.0.30") && t.contains("[Model]   deepseek/deepseek-v4.1-flash-1214")
     assert t.contains("[Project] none yet") && t.contains("[Keys]    Enter sends · Esc stops · Ctrl+C exits")
-    assert t.row(21).contains("❯ ask for something and I'll build it in Blood…")
-    assert t.row(23).contains("deepseek/deepseek-v4.1-flash") && t.row(23).trim_end().ends_with("$$0.0000 · /help")
+    assert t.row(21).contains("❯ describe what to build in Blood…")
+    assert t.row(23).contains("deepseek/deepseek-v4.1-flash-1214") && t.row(23).trim_end().ends_with("$$0.0000 · /help")
 }
 
-test "in a wide window the art is where the sketch has it" {
+test "a wide window places the art as designed" {
     let a = app()
     a.ms = 60000
     let t = look(mut a, 120, 40)
@@ -93,7 +93,7 @@ test "the title follows the window: in a line, stacked or as text" {
         t.resize(w, h)
         paint(mut t, mut a)
         assert title(t) == want
-        assert t.contains("[Version]") && t.contains("[Keys]") && t.contains("❯ ask for")
+        assert t.contains("[Version]") && t.contains("[Keys]") && t.contains("❯ describe what")
         assert row_with(t, "· /help") is .Some(_)
     }
 }
@@ -368,7 +368,7 @@ test "a long permission is read whole above its panel" {
     for i in 0..50u64 { detail.push("step ${i}.\n") }
     let _ = receive(mut a, .Ask { ask: Ask { title: "Add package?", detail: move detail, session: false } })
     let t = look(mut a, 80, 24)
-    assert t.contains("Add package?") && t.contains("step 49.") && t.contains("All of it is above · PgUp") && t.contains("3 No")
+    assert t.contains("Add package?") && t.contains("step 49.") && t.contains("Full change above · PgUp") && t.contains("3 No")
     let pages = 0u64
     while !t.contains("step 0.") && pages < 9 { let _ = press_key(mut a, terminal.KEY_PAGE_UP); paint(mut t, mut a); pages += 1 }
     assert t.contains("step 0.")
