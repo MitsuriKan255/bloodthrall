@@ -689,12 +689,145 @@ migrate.script = [
 ]
 
 
+def install_desktop_linux(c):
+    """The same on Linux, in the home folder: with its command and its entry in the menu."""
+    root, site, home = os.path.dirname(HERE), c.dir + "/site", c.dir + "/a home"
+    share, name = home + "/.local/share", "bloodthrall-desktop"
+    place, command, menu = share + "/" + name, home + "/.local/bin/" + name, share + "/applications/bloodthrall.desktop"
+    file = name + "-%s.tar.gz" % ("linux-x86_64" if os.uname().machine == "x86_64" else "linux-arm64")
+    inside = site + "/" + name + "/Resources/bloodthrall"
+    os.makedirs(site + "/" + name + "/bin")
+    for folder in ("bin", "share"):
+        shutil.copytree(root + "/" + folder, inside + "/" + folder)
+    shutil.copy(root + "/bloodthrall", inside + "/bloodthrall")
+    for source in ("bloodthrall-desktop", "bloodthrall.desktop"):
+        shutil.copy(root + "/desktop/linux/" + source, site + "/" + name + ("/bin/" if "-" in source else "/"))
+    # The window itself is for `desktop/tests/window.py`.
+    shutil.copy("/bin/true", site + "/" + name + "/bin/Bloodthrall")
+    subprocess.run(["tar", "-czf", file, name], cwd=site, check=True)
+    good = subprocess.run(["sha256sum", file], cwd=site, capture_output=True, text=True, check=True).stdout
+    web = subprocess.Popen([sys.executable, "-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "-d", site], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        port = web.stdout.readline().split(" port ")[1].split()[0]
+
+        def go(sums=good, home=home):
+            with open(site + "/SHA256SUMS.txt", "w") as f:
+                f.write(sums)
+            with open(root + "/install.sh") as script:
+                return subprocess.run(["/bin/sh", "-s", "--", "--desktop"], stdin=script, cwd=c.dir, start_new_session=True, capture_output=True, text=True,
+                                      env={"HOME": home, "PATH": "/usr/bin:/bin", "BLOODTHRALL_RELEASE": "http://127.0.0.1:" + port})
+
+        def put(path, text):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+
+        os.makedirs(home)
+        r = go("0" * 64 + "  " + file + "\n")
+        assert r.returncode == 1 and "checksum" in r.stderr and os.listdir(share) == [], r
+        # What belongs to somebody else stays as it is.
+        for path in (command, menu, place + "/mine"):
+            put(path, "mine")
+            r = go()
+            assert r.returncode == 1 and "not modified" in r.stderr and open(path).read() == "mine", (path, r)
+            os.remove(path)
+        os.rmdir(place)
+        for bad in ('/a"; touch x; "', "/a$(id)", "/a%u", "/a\\b"):
+            r = go(home=c.dir + bad)
+            assert r.returncode == 1 and "Nothing was installed" in r.stderr and not os.path.exists(c.dir + bad), (bad, r)
+        for _ in range(2):  # the second time, it updates
+            r = go()
+            assert r.returncode == 0 and "Installation complete" in r.stdout and sorted(os.listdir(share)) == ["applications", name], r
+        assert os.readlink(command) == place + "/bin/" + name
+        with open(menu) as f:
+            lines = f.read().splitlines()
+        assert 'Exec="%s/bin/bloodthrall-desktop"' % place in lines and "Icon=%s/Resources/icon.png" % place in lines and "@" not in "".join(lines), lines
+        if shutil.which("desktop-file-validate"):
+            subprocess.run(["desktop-file-validate", menu], check=True)
+        v = subprocess.run([place + "/Resources/bloodthrall/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        assert v.stdout.strip() == "0.4.0" and not os.path.exists(home + "/.local/bin/bloodthrall"), v
+        assert subprocess.run([command], env={"HOME": home, "PATH": "/usr/bin:/bin"}).returncode == 0
+    finally:
+        web.terminate()
+        web.wait()
+
+
+def desktop_orders(c):
+    """What the window asks the desktop of Linux for: only folders and https pages, and nothing is an option or a mark."""
+    script, tools, home, log = os.path.dirname(HERE) + "/share/desktop-linux", c.dir + "/tools", c.dir + "/home", c.dir + "/asked"
+    os.makedirs(home + "/a folder")
+    os.makedirs(tools)
+    for name in ("run.desktop", "a folder/run.sh"):
+        with open(home + "/" + name, "w") as f:
+            f.write("#!/bin/sh\ntouch %s/ran\n" % c.dir)
+        os.chmod(home + "/" + name, 0o755)
+
+    def tool(name, answer=""):
+        with open(tools + "/" + name, "w") as f:
+            f.write('#!/bin/bash\n[[ ${1-} != --help ]] || { echo "  -A, --action"; exit 0; }\nprintf "%%s\\n" %s "$@" >> "%s"\n%s\n' % (name, log, answer))
+        os.chmod(tools + "/" + name, 0o755)
+
+    def go(*args, **more):
+        open(log, "w").close()
+        r = subprocess.run([script, *args], env={"HOME": home, "PATH": tools + ":/usr/bin:/bin", **more}, capture_output=True, text=True, timeout=20)
+        with open(log) as f:
+            return r, f.read().splitlines()
+
+    tool("xdg-open")
+    for bad in ("", "file:///etc/passwd", "http://example.com", "--help", "https://a b", "https://a\nb", "javascript:alert(1)", "/bin/sh", " https://a"):
+        r, asked = go("open", bad)
+        assert r.returncode == 1 and "Invalid address" in r.stderr and asked == [], (bad, r, asked)
+    r, asked = go("open", "https://example.com/$(id)?a=1&b=2")
+    assert r.returncode == 0 and asked == ["xdg-open", "https://example.com/$(id)?a=1&b=2"], (r, asked)
+    for path, shown in (("~/run.desktop", home), (home + "/a folder/run.sh", home + "/a folder"), ("~/a folder", home + "/a folder"), (home + "/no/such/file", home), ("/nowhere", "/")):
+        r, asked = go("reveal", path)
+        assert r.returncode == 0 and asked == ["xdg-open", shown], (path, r, asked)
+    for bad in ("", "-x", "a folder", "file:///etc"):
+        r, asked = go("reveal", bad)
+        assert r.returncode == 1 and asked == [], (bad, r, asked)
+    assert not os.path.exists(c.dir + "/ran")
+    tool("xdg-open", "exit 3")
+    r, _ = go("open", "https://example.com")
+    assert r.returncode == 1 and "https://example.com" in r.stderr and "no application" in r.stderr, r
+    tool("xdg-open", "echo $$ > %s/pid; exec sleep 60" % c.dir)  # a browser that stays open
+    began = time.time()
+    r, _ = go("open", "https://example.com")
+    assert r.returncode == 0 and time.time() - began < 10, r
+    with open(c.dir + "/pid") as f:
+        os.kill(int(f.read()), 15)
+
+    tool("notify-send", "echo default")
+    r, asked = go("notify", "--hint=x", "<b>&$(id)</b>\\n -x")
+    assert r.returncode == 0 and r.stdout == "default\n" and asked[-3:] == ["--", "--hint=x", "&lt;b&gt;&amp;$(id)&lt;/b&gt;n -x"], (r, asked)
+
+    tool("zenity", "echo '/home/you/My projects'")
+    r, asked = go("folder")
+    assert r.returncode == 0 and r.stdout == "/home/you/My projects\n" and "--directory" in asked, (r, asked)
+    tool("zenity", "exit 1")
+    r, _ = go("folder")
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), r
+    tool("zenity", "exit 255")
+    r, _ = go("folder")
+    assert r.returncode == 1 and "did not open" in r.stderr, r
+    tool("kdialog", "echo /home/you/kde")
+    r, asked = go("folder", XDG_CURRENT_DESKTOP="KDE")
+    assert r.stdout == "/home/you/kde\n" and asked[0] == "kdialog", (r, asked)
+    for order in ("", "sh", "/bin/sh"):
+        r, asked = go(order, "x")
+        assert r.returncode == 1 and asked == [], r
+    # The launcher passes them on, and only on Linux.
+    r = subprocess.run([os.path.dirname(HERE) + "/bin/bloodthrall", "desktop", "open", "file:///etc"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert r.returncode == 1 and ("Invalid address" if LINUX else "interactive terminal") in r.stderr, r
+
+
 def install_desktop(c):
     """`curl … | sh -s -- --desktop`: only a whole image of the app, and never over something else. Needs `scripts/desktop.sh`."""
     root, site, home, folder = os.path.dirname(HERE), c.dir + "/site", c.dir + "/home", c.dir + "/Apps"
     file, place = "bloodthrall-desktop-macos-arm64.dmg", folder + "/Bloodthrall.app"
     image = root + "/.blood/desktop/" + file
-    if not LINUX and not os.path.exists(image):
+    if LINUX:
+        return install_desktop_linux(c)
+    if not os.path.exists(image):
         return print("     there is no image of the app: skipped")
     for d in (site, home, folder):
         os.makedirs(d)
@@ -714,10 +847,6 @@ def install_desktop(c):
                 f.write(good if sums is None else sums)
 
         assert "unknown option" in go("--desk").stderr
-        if LINUX:
-            r = go("--desktop")
-            assert r.returncode == 1 and "only available for macOS" in r.stderr, r
-            return
         serve(image, "0" * 64 + "  " + file + "\n")
         r = go("--desktop")
         assert r.returncode == 1 and "checksum" in r.stderr and os.listdir(folder) == [], r
@@ -1344,7 +1473,7 @@ anthropic.plain, openai.plain = "anthropic", "openai"
 anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "Second answer."}, {"text": "Third answer."}, {"text": "Fourth answer."}]
 
 
-CASES = [first_run, install, install_desktop, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
+CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, stop_everything, stop_a_running_program, undo_and_resume, errors,
          app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, app_stops_everything, app_goes_away, app_launcher]
 
 

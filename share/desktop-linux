@@ -1,0 +1,64 @@
+#!/bin/bash -p
+# What the window of Bloodthrall Desktop asks the desktop of Linux for: to choose a folder, to open
+# one or a page, and to notify. It runs outside the sandbox, so everything it gets is data: nothing
+# is taken as an option, and it opens only folders and https pages. What cannot be done is explained
+# on standard error, and the window shows it.
+set -u
+here=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd -P) || exit 1
+# The window may have gone through X11 (see `bloodthrall-desktop`). The rest does not have to.
+[[ -z ${BLOODTHRALL_WAYLAND-} ]] || export WAYLAND_DISPLAY=$BLOODTHRALL_WAYLAND
+unset BLOODTHRALL_WAYLAND
+there() { command -v "$1" >/dev/null 2>&1; }
+die() { printf '%s\n' "$1" >&2; exit 1; }
+
+# A browser may stay open here, so it only waits to see whether it fails.
+show() {
+  local child i
+  there xdg-open || die "$2 Install xdg-utils to open it from here."
+  xdg-open "$1" </dev/null >/dev/null 2>&1 &
+  child=$!
+  for ((i = 0; i < 30; i++)); do kill -0 $child 2>/dev/null || break; sleep 0.1; done
+  ((i < 30)) || exit 0
+  wait $child || die "$2 This desktop has no application to open it."
+}
+
+case ${1-} in
+  folder)
+    if [[ ${XDG_CURRENT_DESKTOP-} == *KDE* ]] && there kdialog || ! there zenity; then
+      there kdialog || die "Choosing a folder here needs zenity or kdialog. Install one of them, or choose it in a terminal and come back: '$here/bin/bloodthrall' folder ~/Bloodthrall"
+      kdialog --title "Work folder" --getexistingdirectory "$HOME"
+    else
+      zenity --file-selection --directory --title="Work folder" --filename="$HOME/" 2>/dev/null
+    fi
+    # 1 is that it was closed without choosing.
+    code=$?
+    ((code < 2)) || die "The window to choose a folder did not open. Choose it in a terminal and come back: '$here/bin/bloodthrall' folder ~/Bloodthrall" ;;
+  reveal)
+    path=${2-}
+    [[ $path != '~/'* ]] || path=$HOME${path#'~'}
+    [[ $path == /* ]] || die "Invalid path."
+    # A file, or what does not exist yet, is shown by its folder.
+    while [[ ! -d $path ]]; do path=${path%/*}; path=${path:-/}; done
+    show "$path" "The folder is $path." ;;
+  open)
+    [[ ${2-} == https://* && $2 != *[[:space:][:cntrl:]]* ]] || die "Invalid address."
+    show "$2" "The address is $2." ;;
+  notify)
+    there notify-send || die "Notifications need notify-send. Install libnotify-bin, or libnotify in some distributions."
+    # The body can have marks like those of HTML, and escapes.
+    title=${2-} body=$(printf '%s' "${3-}" | sed 's/\\//g; s/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+    about=(--app-name=Bloodthrall --icon="$here/../icon.png")
+    # It prints `default` when it is pressed. The old ones cannot tell.
+    if notify-send --help 2>/dev/null | grep -q -- --action; then about+=(--action=default=Open); fi
+    exec notify-send "${about[@]}" -- "$title" "$body" ;;
+  broken)
+    text="Bloodthrall could not open its window. It needs a desktop with Wayland or X11, and the Vulkan driver of the graphics card: mesa-vulkan-drivers on Debian and Ubuntu."
+    printf '%s\n' "$text" >&2
+    if there zenity; then zenity --error --no-markup --title=Bloodthrall --text="$text" 2>/dev/null
+    elif there kdialog; then kdialog --title Bloodthrall --error "$text" 2>/dev/null
+    elif there notify-send; then notify-send --app-name=Bloodthrall -- Bloodthrall "$text"
+    fi
+    exit 0 ;;
+  *) die "Unknown order." ;;
+esac
+exit 0

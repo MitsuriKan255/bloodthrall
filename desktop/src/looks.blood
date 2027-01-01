@@ -114,10 +114,10 @@ fn fonts_of(mut v: ui.View<Msg>, skin: Skin, key: str, list: [(str, str)], first
 }
 fn other_font(mut v: ui.View<Msg>, skin: Skin, key: str, now: str, listed: bool, missing: bool, written: str, type_it: (move str) -> Msg, move use_it: Msg) {
     v.row(key, ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 0.0, 0.0, 4.0) }) { mut v =>
-        field(mut v, skin, "f", "Another font on this Mac, by its name", written, type_it)
+        field(mut v, skin, "f", "Another font on this $COMPUTER, by its name", written, type_it)
         press(mut v, skin, "use", "Use", "", if written.trim().len() > 0 { .Plain } else { .Off }, move use_it)
     }
-    if missing { note(mut v, skin, "${key}-now", "“${written.trim()}” is not installed on this Mac. Check its name in Font Book.") }
+    if missing { note(mut v, skin, "${key}-now", "“${written.trim()}” is not installed on this $COMPUTER. $FONT_LIST") }
     else if !listed { note(mut v, skin, "${key}-now", "In use: $now") }
 }
 fn listed(list: [(str, str)], name: str) -> bool { for (n, _) in list { if n == name { return true } }; false }
@@ -176,7 +176,7 @@ fn welcome(mut v: ui.View<Msg>, skin: Skin) {
 fn looks(mut v: ui.View<Msg>, skin: Skin, s: State) {
     v.col("looks", ui.Box { h: .Fill }) { mut v =>
         v.scroll("all", ui.Box { h: .Fill }) { mut v => v.col("middle", ui.Box { align: .Center }) { mut v =>
-            v.col("page", ui.Box { max_w: 688.0, pad: space(24.0, 46.0, 24.0, 16.0) }) { mut v =>
+            v.col("page", ui.Box { max_w: 688.0, pad: space(24.0, TOP, 24.0, 16.0) }) { mut v =>
                 heading(mut v, skin, "h", "Make it yours", true)
                 themes(mut v, skin, s)
                 v.row("accent", ui.Box { gap: 8.0, align: .Center, pad: space(0.0, 26.0, 0.0, 10.0) }) { mut v =>

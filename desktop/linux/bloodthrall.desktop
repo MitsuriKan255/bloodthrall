@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodthrall
+GenericName=Coding agent
+Comment=A coding agent for the Blood language
+Exec="@place@/bin/bloodthrall-desktop"
+Icon=@place@/Resources/icon.png
+Terminal=false
+StartupWMClass=Bloodthrall
+Categories=Development;
+Keywords=Blood;agent;code;

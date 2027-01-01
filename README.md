@@ -4,7 +4,7 @@
 
 <h1 align="center">Bloodthrall</h1>
 
-<p align="center"><strong>A coding agent for the <a href="https://blood-lang.org">Blood</a> programming language, written in Blood.<br>As a Mac app, or in your terminal.</strong></p>
+<p align="center"><strong>A coding agent for the <a href="https://blood-lang.org">Blood</a> programming language, written in Blood.<br>As a desktop app, or in your terminal.</strong></p>
 
 <p align="center"><a href="https://bloodthrall.pages.dev"><strong>bloodthrall.pages.dev</strong></a></p>
 
@@ -32,9 +32,9 @@ It is the same agent in two forms. Install either, or both: they share the proje
 <td width="50%" valign="top">
 <img src="docs/images/icon-desktop.svg" width="32" height="32" alt=""><br>
 <b>Bloodthrall Desktop</b><br>
-A native Mac app: sessions in tabs, the changes next to the conversation, and themes.<br><br>
+A native app: sessions in tabs, the changes next to the conversation, and themes.<br><br>
 <a href="#bloodthrall-desktop"><b>Download Desktop →</b></a><br>
-<sub>macOS on Apple Silicon</sub>
+<sub>macOS on Apple Silicon, and Linux as a beta</sub>
 </td>
 <td width="50%" valign="top">
 <img src="docs/images/icon-cli.svg" width="32" height="32" alt=""><br>
@@ -94,22 +94,43 @@ And one of these systems:
 | System | Desktop | CLI | Also needed |
 |---|---|---|---|
 | macOS 15 or later, on Apple Silicon | Available | Available | The Xcode Command Line Tools: `xcode-select --install` |
-| Linux with glibc 2.38 or later, such as Ubuntu 24.04, on x86_64 or ARM64 | No | Beta | Git, `bubblewrap` and Clang: version 16 or later on x86_64, and 18 or later on ARM64. On x86_64, a processor with AVX2. Debian and Ubuntu: `sudo apt install clang git bubblewrap` |
+| Linux with glibc 2.38 or later, such as Ubuntu 24.04, on x86_64 or ARM64 | [Beta](#desktop-on-linux) | Beta | Git, `bubblewrap` and Clang: version 16 or later on x86_64, and 18 or later on ARM64. On x86_64, a processor with AVX2. Debian and Ubuntu: `sudo apt install clang git bubblewrap` |
 | Windows | No | Coming soon | |
 
 ### Bloodthrall Desktop
 
-For macOS on Apple Silicon. There are two ways to install it, with the same result.
+For macOS on Apple Silicon and, as a beta, for [Linux](#desktop-on-linux).
 
-**With a command.** It verifies the download and places Bloodthrall in the Applications folder. Run it again to update:
+**With a command.** It verifies the download and places Bloodthrall in the Applications folder or, on Linux, in the menu of applications. Run it again to update:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/MitsuriKan255/bloodthrall/main/install.sh | sh -s -- --desktop
 ```
 
-**With a download.** Get [**bloodthrall-desktop-macos-arm64.dmg**](https://github.com/MitsuriKan255/bloodthrall/releases/latest/download/bloodthrall-desktop-macos-arm64.dmg), open it and drag Bloodthrall to Applications. The app is not notarised by Apple, so macOS blocks the first opening of a copy downloaded with a browser. To allow it, try to open it once, and then choose **Open Anyway** in System Settings › Privacy & Security.
+**With a download, on macOS.** Get [**bloodthrall-desktop-macos-arm64.dmg**](https://github.com/MitsuriKan255/bloodthrall/releases/latest/download/bloodthrall-desktop-macos-arm64.dmg), open it and drag Bloodthrall to Applications. The app is not notarised by Apple, so macOS blocks the first opening of a copy downloaded with a browser. To allow it, try to open it once, and then choose **Open Anyway** in System Settings › Privacy & Security.
 
 The app contains everything it uses from Bloodthrall, so the CLI is not needed. It does not add the `bloodthrall` command to the terminal.
+
+### Desktop on Linux
+
+It installs in the home folder, without root: the app in `~/.local/share/bloodthrall-desktop`, its entry in the menu of applications and the `bloodthrall-desktop` command in `~/.local/bin`. Besides what the table above says, it uses:
+
+- A desktop with X11 or Wayland, and a Vulkan driver for the graphics card. Without a card, Mesa can draw with the processor.
+- A keyring, such as the ones of GNOME and KDE, and `secret-tool` to store the keys. Without them, it only works with providers that need no key, such as Ollama.
+- `zenity` or `kdialog` to choose the work folder, `notify-send` for the notifications and `xdg-open` to open folders and links. When one is missing, the window says so.
+
+The installer lists what your system lacks. On Debian and Ubuntu, this is all of it:
+
+```bash
+sudo apt install clang git bubblewrap zenity libnotify-bin xdg-utils libsecret-tools gnome-keyring mesa-vulkan-drivers
+```
+
+What is different from macOS in this beta:
+
+- It has no support for screen readers.
+- Under Wayland, the input methods for languages such as Chinese or Japanese do not work.
+- On GNOME with Wayland, the window goes through XWayland, because GNOME does not draw the title bar of a window like this one. With a fractional scale, it may look less sharp.
+- It has been tested in containers with Ubuntu 24.04 and a virtual screen, and not yet with the graphics card of a real computer.
 
 ### Bloodthrall CLI
 
@@ -143,7 +164,7 @@ sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmo
 sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 ```
 
-Docker and other containers do not let it either, unless they are given more privileges.
+This step is the same for Desktop and for the CLI. Docker and other containers do not let it either, unless they are given more privileges.
 
 ### Build from source
 
@@ -163,7 +184,7 @@ git clone https://github.com/MitsuriKan255/bloodthrall.git && cd bloodthrall
 ./install.sh
 ```
 
-**Desktop.** This builds the app in `.blood/desktop` and opens that folder. Drag Bloodthrall to Applications:
+**Desktop.** On macOS, this builds the app in `.blood/desktop` and opens that folder. The one for Linux is built with Docker, with `scripts/release.sh linux`. Drag Bloodthrall to Applications:
 
 ```bash
 zsh scripts/desktop.sh && open .blood/desktop
@@ -173,9 +194,9 @@ zsh scripts/desktop.sh && open .blood/desktop
 
 ### Desktop
 
-The first time it opens, Bloodthrall Desktop offers a theme and then asks for the work folder, the model provider and its key, which it stores in the macOS Keychain. If the CLI is already set up, it uses the same settings and asks for nothing more.
+The first time it opens, Bloodthrall Desktop offers a theme and then asks for the work folder, the model provider and its key, which it stores in the macOS Keychain or in the keyring of the Linux desktop. If the CLI is already set up, it uses the same settings and asks for nothing more.
 
-Press `⌘N` for a session and describe the program you need, for example: `Create a tip calculator with tests`. The panel on the right shows what changes in each file.
+Press `⌘N`, or `Ctrl+N` on Linux, for a session and describe the program you need, for example: `Create a tip calculator with tests`. The panel on the right shows what changes in each file.
 
 The name of the model, under the text field, opens the list of models: the recent ones, and then those of each provider that has a key and of the local servers that are running. Choosing a model of another provider continues the same conversation with it.
 
@@ -229,8 +250,8 @@ Both run the same agent, in the same sandbox, with the same tools and limits.
 
 | | Desktop | CLI |
 |---|---|---|
-| Systems | macOS | macOS, and Linux as a beta |
-| How it opens | From the Applications folder | `bloodthrall` in a terminal |
+| Systems | macOS, and Linux as a beta | macOS, and Linux as a beta |
+| How it opens | From the Applications folder, or the menu of applications on Linux | `bloodthrall` in a terminal |
 | Several sessions at once | In tabs | In several terminals |
 | Several providers | In the same conversation, or one in each tab | One at a time |
 | Changes | In a panel, next to the conversation | As diffs within the conversation |
@@ -422,7 +443,11 @@ Built from source: run `git pull` in the cloned folder, and then build it again.
 
 ## Uninstalling
 
-**Desktop.** Move Bloodthrall from Applications to the Trash.
+**Desktop.** On macOS, move Bloodthrall from Applications to the Trash. On Linux:
+
+```bash
+rm -r ~/.local/share/bloodthrall-desktop ~/.local/bin/bloodthrall-desktop ~/.local/share/applications/bloodthrall.desktop
+```
 
 **CLI.** Remove the command, and the program in `~/.local/share/bloodthrall` or in the cloned folder:
 
@@ -477,6 +502,12 @@ The tests require no API key and incur no cost. See [CONTRIBUTING.md](CONTRIBUTI
 
 ```bash
 zsh scripts/desktop.sh && python3 desktop/tests/window.py .blood/desktop/Bloodthrall.app/Contents/MacOS/Bloodthrall
+```
+
+On Linux, they run in a container with a screen in memory, from a Mac with Docker:
+
+```bash
+zsh scripts/release.sh linux-arm64 && desktop/tests/linux.sh linux-arm64
 ```
 
 ## Support the project

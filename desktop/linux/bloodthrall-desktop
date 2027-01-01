@@ -1,0 +1,10 @@
+#!/bin/bash -p
+# Opens Bloodthrall Desktop on Linux.
+here=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd -P) || exit 1
+# GNOME does not draw the title bar of the windows of Wayland, so there it goes through X11. What the
+# window opens gets Wayland back.
+if [[ ${XDG_CURRENT_DESKTOP-} == *GNOME* && -n ${DISPLAY-} && -n ${WAYLAND_DISPLAY-} ]]; then
+  export BLOODTHRALL_WAYLAND=$WAYLAND_DISPLAY
+  unset WAYLAND_DISPLAY
+fi
+exec "$here/Bloodthrall" "$@"

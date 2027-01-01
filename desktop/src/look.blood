@@ -5,6 +5,17 @@ pub const MONO: u8 = 16
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 fn ink(mut v: ui.View<Msg>, skin: Skin, c: u32, f: ui.Font) -> ui.StyleId { v.style(ui.Style { color: .Some(rgb(c)), font: f }) }
+/// What a letter takes in the font of macOS, for a size of one point.
+fn breadth(c: std.text.Char) -> f32 {
+    match c {
+        'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | 'I' | ' ' => 0.28,
+        'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '-' | '/' => 0.38,
+        'm' | 'w' | 'M' | 'W' | '@' => 0.88,
+        x if x >= 'A' && x <= 'Z' => 0.68,
+        x if x <= '~' => 0.535,
+        _ => 0.95,
+    }
+}
 /// The text in one line of about `wide` points, ending in … when it does not fit. The library
 /// does not do it, and a name that wraps pushes everything under it.
 pub fn fit(text: str, wide: f32, size: f32, face: u8 = 0) -> str {
@@ -12,16 +23,7 @@ pub fn fit(text: str, wide: f32, size: f32, face: u8 = 0) -> str {
     let out = ""
     for c in text.chars() {
         let one: std.text.Char = if c == '\n' || c == '\t' { std.text.Char(' ') } else { c }
-        used += size * if face == MONO { 0.603 } else {
-            match one {
-                'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | 'I' | ' ' => 0.28,
-                'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '-' | '/' => 0.38,
-                'm' | 'w' | 'M' | 'W' | '@' => 0.88,
-                x if x >= 'A' && x <= 'Z' => 0.68,
-                x if x <= '~' => 0.535,
-                _ => 0.95,
-            }
-        }
+        used += size * if face == MONO { 0.603 } else { breadth(one) }
         if used > wide - size * 0.9 { return "${out.trim_end()}…" }
         out.push_char(one)
     }
@@ -34,10 +36,11 @@ fn line(mut v: ui.View<Msg>, skin: Skin, key: str, upright: bool) {
     if upright { v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: s }) } else { v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: s }) }
 }
 fn symbol(mut v: ui.View<Msg>, skin: Skin, key: str, name: str, size: f32, c: u32) {
-    let s = ink(mut v, skin, c, skin.font(size))
     // Whole points: on a screen that is not Retina, half a point stretches the drawing and blurs it.
     // The room around it keeps the wide ones from being shrunk.
     let side = (size + 6.0).round()
+    if LINUX { own_symbol(mut v, skin, key, name, side, size, c); return }
+    let s = ink(mut v, skin, c, skin.font(size))
     v.icon_styled(key, name, ui.Size { w: side, h: side }, ui.IconSpec { pt_size: size, weight: 1 }, s)
 }
 
@@ -66,7 +69,7 @@ fn entry(mut v: ui.View<Msg>, skin: Skin, key: str, icon: str, label: str, hint:
         v.on_click(move msg)
         if icon.len() > 0 { symbol(mut v, skin, "i", icon, 14.0, if on { skin.mark } else { skin.dim }) }
         let t = ink(mut v, skin, if on { skin.strong } else { skin.bone }, skin.font(13.0)); v.text_box("t", label, .Fill, .Fixed { pt: 17.0 }, t)
-        if hint.len() > 0 { let k = ink(mut v, skin, skin.dim, skin.font(11.0)); v.text("k", hint, k) }
+        if hint.len() > 0 { let k = ink(mut v, skin, skin.dim, skin.font(11.0)); v.text("k", keys(hint), k) }
     }
 }
 
@@ -77,7 +80,7 @@ fn press(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, hint: str, weigh
     v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 6.5), style: st }) { mut v =>
         if weight != .Off { v.on_click(move msg) }
         let t = ink(mut v, skin, if weight == .Main { skin.on_fill } else { skin.strong }, skin.font(12.5)); v.text("t", label, t)
-        if hint.len() > 0 { let k = ink(mut v, skin, if weight == .Main { skin.on_fill_soft } else { skin.dim }, skin.font(11.0)); v.text("k", hint, k) }
+        if hint.len() > 0 { let k = ink(mut v, skin, if weight == .Main { skin.on_fill_soft } else { skin.dim }, skin.font(11.0)); v.text("k", keys(hint), k) }
     }
 }
 /// A word that can be pressed.

@@ -267,6 +267,11 @@ show_status() {
 
 [[ -x $program/bloodthrall ]] || die "the program is not installed correctly. Install it again: $site#installation"
 if [[ ${1-} == status ]]; then show_status; exit 0; fi
+# What the window asks the desktop for. On macOS it does it by itself.
+if [[ ${1-} == desktop && $system == Linux ]]; then
+  shift
+  exec "$program/share/desktop-linux" "$@"
+fi
 # A provider for this run only: the saved one is neither used nor changed.
 given=
 case ${1-} in
@@ -305,7 +310,11 @@ case ${1-} in
   key)
     [[ ${2-} == --stdin || -t 0 ]] || die "this command requires an interactive terminal."
     [[ $wants != never ]] || die "$name has no encryption (http), so a key cannot be sent to it."
-    can_keep || die "there is no keyring here to store a key. Run bloodthrall, and it requests the key each time."
+    if ! can_keep; then
+      # The window has nowhere to ask for a key each time.
+      [[ ${2-} != --stdin ]] || die "there is no keyring here to store the key. Install secret-tool (libsecret-tools) and a keyring, such as gnome-keyring, or use a local model."
+      die "there is no keyring here to store a key. Run bloodthrall, and it requests the key each time."
+    fi
     if [[ ${2-} == --stdin ]]; then
       # From a pipe, never from an argument.
       IFS= read -r key || [[ -n $key ]] || die "no key was received."

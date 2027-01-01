@@ -1,0 +1,99 @@
+/// What changes from macOS to Linux: names, shortcuts, fonts, and what the system does for the window.
+namespace desktop
+
+pub const LINUX: bool = std.os.target() is .Linux
+
+/// Where the keys are kept.
+const VAULT: str = if LINUX { "the keyring of your desktop" } else { "the macOS Keychain" }
+const FILES: str = if LINUX { "the file manager" } else { "Finder" }
+const COMPUTER: str = if LINUX { "computer" } else { "Mac" }
+const FONT_LIST: str = if LINUX { "`fc-list : family` prints the ones there are." } else { "Check its name in Font Book." }
+/// The room that the buttons of the window need over the sidebar. On Linux they are in a bar of their own.
+const TOP: f32 = if LINUX { 18.0 } else { 46.0 }
+
+/// The code font that comes chosen, and the one of the system.
+pub const USUAL_CODE: str = if LINUX { "Monospace" } else { "Menlo" }
+const SYSTEM_CODE: str = if LINUX { "Monospace" } else { "SF Mono" }
+const LINUX_LETTERS: [(str, str); 6] = [("System", ""), ("Noto Sans", "Noto Sans"), ("DejaVu Sans", "DejaVu Sans"), ("Liberation Sans", "Liberation Sans"), ("Ubuntu", "Ubuntu"), ("DejaVu Serif", "DejaVu Serif")]
+const LINUX_CODES: [(str, str); 6] = [("Monospace", ""), ("DejaVu Sans Mono", "DejaVu Sans Mono"), ("Liberation Mono", "Liberation Mono"), ("Noto Sans Mono", "Noto Sans Mono"), ("Ubuntu Mono", "Ubuntu Mono"), ("JetBrains Mono", "JetBrains Mono")]
+
+/// A shortcut as the keyboard of this system has it. They are written as on a Mac.
+pub fn keys(text: str, linux: bool = LINUX) -> str {
+    if !linux { return text.clone() }
+    if text == "esc" { return "Esc" }
+    text.replace("⌘", "Ctrl+").replace("⇧", "Shift+").replace("↩", "Enter").replace("⌫", "Backspace")
+}
+
+/// The symbols of the interface, in the order of `logos/symbols.py`. Only macOS brings its own.
+const SYMBOLS: [str; 28] = ["checkmark", "xmark", "chevron.down", "chevron.left", "arrow.up", "circle.fill", "stop.fill", "play.fill", "checkmark.circle.fill", "xmark.circle.fill", "checkmark.seal", "magnifyingglass", "square.and.pencil", "gearshape", "folder", "exclamationmark.triangle", "info.circle", "network", "slider.horizontal.3", "textformat.size", "bell", "key", "cpu", "lock", "doc.text", "book", "keyboard", "arrow.uturn.backward"]
+const FIRST_SYMBOL: u32 = 0xE000 + 15
+/// A symbol from `icons.ttf`. One that is not there is a dot, as in the library.
+fn own_symbol(mut v: ui.View<Msg>, skin: Skin, key: str, name: str, side: f32, size: f32, c: u32) {
+    let at = SYMBOLS[..].find_index({ x => x == name }) ?? SYMBOLS[..].find_index({ x => x == "circle.fill" }) ?? 0
+    let letter = ""
+    letter.push_char(std.text.Char.check(FIRST_SYMBOL + at.to_u32()) ?? ' ')
+    // The drawings of macOS are a little larger than their letters.
+    let big = size * 1.2
+    let s = ink(mut v, skin, c, ui.Font { size_pt: big, face: LOGOS, explicit_face: true, line_height: big })
+    v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v => v.text_box("t", letter, .Fixed { pt: big }, .Fixed { pt: big }, s) }
+}
+
+/// An order for the desktop of Linux, which the launcher passes on. The library only has them for macOS.
+struct Helper { wish: Wish, run: Engine }
+/// Notifications wait until they are pressed or closed.
+const HELPERS: u64 = 8
+
+/// What the launcher is asked for.
+fn desktop_order(wish: Wish) -> Vec<str> {
+    match wish {
+        .Open { url } => ["desktop", "open", url.clone()],
+        .Reveal { path } => ["desktop", "reveal", path.clone()],
+        .Notify { title, body, .. } => ["desktop", "notify", title.clone(), body.clone()],
+        .PickFolder => ["desktop", "folder"],
+        .Copy { .. } => [],
+    }
+}
+fn ask_desktop(mut s: State, mut helpers: Vec<Helper>, bin: str, wish: Wish) needs { std.sys.Process } {
+    // One window to choose a folder is enough.
+    if wish is .PickFolder && helpers.find_index({ h => h.wish is .PickFolder }) is .Some(_) { return }
+    if helpers.len() >= HELPERS {
+        // The oldest notification makes room. What the user asked for is never the one to go.
+        let old = helpers.find_index { h => h.wish is .Notify { .. } }
+        if old is .None { return }
+        let gone: Option<Helper> = try helpers.remove(old ?? 0)
+        if move gone is .Some(h) { let Helper { wish: _, run } = move h; run.child.abort() }
+    }
+    match start_program(bin, desktop_order(wish)) {
+        .Some(child) => { child.close_stdin(); helpers.push(Helper { wish: wish.clone(), run: Engine { key: 0, child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() } }) },
+        .None => { s.told = "Bloodthrall is not installed correctly."; s.told_ok = false },
+    }
+}
+/// Takes what the finished ones answered. Returns whether something changed.
+fn hear_desktop(mut s: State, mut helpers: Vec<Helper>) -> bool needs { std.sys.Process } {
+    let changed = false
+    let n = 0u64
+    while n < helpers.len() {
+        let open = listen(mut helpers[n].run)
+        listen_errors(mut helpers[n].run)
+        if open { n += 1; continue }
+        let done: Option<Helper> = try helpers.remove(n)
+        if move done is .Some(h) {
+            let Helper { wish, run } = move h
+            let (ok, said) = result_of(move run)
+            answered(mut s, wish, ok, said)
+            changed = true
+        }
+    }
+    changed
+}
+/// What the desktop answered to an order.
+fn answered(mut s: State, wish: Wish, ok: bool, said: str) {
+    let text = said.trim()
+    if !ok { if text.len() > 0 { s.told = text; s.told_ok = false }; return }
+    match wish {
+        .PickFolder => if text.starts_with("/") { let _ = act(mut s, .Folder { path: text }) },
+        // It answers only when it was pressed.
+        .Notify { key, .. } => if text == "default" { let _ = act(mut s, .Show { key }) },
+        _ => {},
+    }
+}

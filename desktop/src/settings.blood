@@ -6,7 +6,7 @@ const SITE: str = "https://github.com/MitsuriKan255/bloodthrall"
 
 fn places(mut v: ui.View<Msg>, skin: Skin, s: State) {
     let st = v.style(ui.Style { bg: .Some(rgb(skin.panel)) })
-    v.col("places", ui.Box { w: .Fixed { pt: 248.0 }, h: .Fill, pad: space(10.0, 46.0, 10.0, 12.0), gap: 2.0, style: st }) { mut v =>
+    v.col("places", ui.Box { w: .Fixed { pt: 248.0 }, h: .Fill, pad: space(10.0, TOP, 10.0, 12.0), gap: 2.0, style: st }) { mut v =>
         entry(mut v, skin, "back", "chevron.left", "Back to sessions", "esc", false, .Page { page: .Session })
         v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
         v.col("list", ui.Box { gap: 2.0 }) { mut v =>
@@ -113,14 +113,14 @@ fn key_row(mut v: ui.View<Msg>, skin: Skin, s: State) {
     let key = key_of(s, id)
     let about = match key {
         "saved" => match health(s, id) {
-            .Good => "Verified. Saved in the macOS Keychain, and never shown again",
+            .Good => "Verified. Saved in $VAULT, and never shown again",
             .Refused => "$name rejected it. Paste another one",
-            .Unreached => "Saved in the macOS Keychain. $name could not be reached to verify it",
-            _ => "Saved in the macOS Keychain. It is never shown again",
+            .Unreached => "Saved in $VAULT. $name could not be reached to verify it",
+            _ => "Saved in $VAULT. It is never shown again",
         },
         "unneeded" => if health(s, id) == .Silent { "$name does not need one. Open it on this computer to use its models" } else { "$name does not need one" },
         "optional" => "Only if this service asks for one",
-        _ => "It is stored in the macOS Keychain and never written to a file",
+        _ => "It is stored in $VAULT and never written to a file",
     }
     setting(mut v, skin, 10, "$name key", about, if key == "missing" && page.len() > 0 { Side.Button { text: "Create one", msg: .Open { url: move page } } } else { Side.Plain { text: if key == "saved" { "Saved" } else { "" } } })
     if key == "unneeded" { return }
@@ -194,7 +194,7 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
             setting(mut v, skin, 2, "Show the cost of each session", "", Side.Switch { on: s.prefs.cost, msg: .Pref { which: 1 } })
             heading(mut v, skin, "h2", "Work folder", false)
             setting(mut v, skin, 10, "Projects", skin.fit(s.setup.folder, 530.0, 12.5), Side.Button { text: "Change", msg: .PickFolder })
-            setting(mut v, skin, 11, "Show in Finder", "", Side.Button { text: "Show", msg: .Reveal { path: s.setup.folder.clone() } })
+            setting(mut v, skin, 11, "Show in $FILES", "", Side.Button { text: "Show", msg: .Reveal { path: s.setup.folder.clone() } })
             told(mut v, skin, s)
         },
         1 => appearance(mut v, skin, s),
@@ -223,7 +223,7 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
             if s.lists.skills.len() == 0 { note(mut v, skin, "none", "There are no skills yet.") }
             v.row("where", ui.Box { pad: space(0.0, 12.0, 0.0, 0.0) }) { mut v => press(mut v, skin, "b", "Show the skills folder", "", .Plain, .Reveal { path: "~/.bloodthrall/skills" }) }
         },
-        8 => for i in 0..SHORTCUTS.len() { let (keys, what) = SHORTCUTS[i]; setting(mut v, skin, if i == 0 { 0 } else { i * 10 + 1 }, what, "", Side.Plain { text: keys.clone() }) },
+        8 => for i in 0..SHORTCUTS.len() { let (combo, what) = SHORTCUTS[i]; setting(mut v, skin, if i == 0 { 0 } else { i * 10 + 1 }, what, "", Side.Plain { text: keys(combo) }) },
         _ => {
             setting(mut v, skin, 0, "Bloodthrall Desktop", "A coding agent that only writes Blood. MIT License", Side.Plain { text: version_of(s.setup.version) })
             setting(mut v, skin, 1, "Blood", "", Side.Plain { text: if has { s.tabs[s.front].status.blood.clone() } else { "" } })
@@ -231,6 +231,8 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
             setting(mut v, skin, 3, "Report a problem", "", Side.Button { text: "Open", msg: .Open { url: "$SITE/issues" } })
         },
     }
+    // On Linux the desktop may have nothing to open a folder, a page or a notification with.
+    if LINUX && s.section != 0 && s.section != 3 { told(mut v, skin, s) }
 }
 /// `bloodthrall 0.4.0` is `0.4.0`.
 fn version_of(text: str) -> str { let parts = text.split(" "); parts[parts.len() - 1].clone() }
@@ -240,7 +242,7 @@ const SHORTCUTS: [(str, str); 10] = [("⌘N", "New session"), ("⌘K", "Search s
 fn settings(mut v: ui.View<Msg>, skin: Skin, s: State) {
     // Each section starts from its top, and a scroll does not centre what it holds.
     v.scroll("settings${s.section}", ui.Box { h: .Fill }) { mut v => v.col("middle", ui.Box { align: .Center }) { mut v =>
-        v.col("page", ui.Box { max_w: 688.0, pad: space(24.0, 46.0, 24.0, 40.0) }) { mut v => section(mut v, skin, s) }
+        v.col("page", ui.Box { max_w: 688.0, pad: space(24.0, TOP, 24.0, 40.0) }) { mut v => section(mut v, skin, s) }
     } }
 }
 

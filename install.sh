@@ -2,7 +2,7 @@
 # Installs Bloodthrall, or updates it.
 #   In a clone of the repository:  ./install.sh   builds the program.
 #   Anywhere else:                 curl … | sh    downloads the latest release, already built.
-#   With --desktop:                curl … | sh -s -- --desktop    downloads Bloodthrall Desktop, for macOS.
+#   With --desktop:                curl … | sh -s -- --desktop    downloads Bloodthrall Desktop.
 set -eu
 
 repository=https://github.com/MitsuriKan255/bloodthrall
@@ -43,6 +43,29 @@ need_blood() {
   fi
 }
 
+# What the window uses on Linux, added to `packages`. The names are those of Debian, Fedora or Arch.
+check_desktop() {
+  if command -v dnf >/dev/null 2>&1; then
+    secret=libsecret notify=libnotify driver=mesa-vulkan-drivers
+    libraries="libwayland-client libxkbcommon libxcb freetype harfbuzz fontconfig vulkan-loader"
+  elif command -v pacman >/dev/null 2>&1; then
+    secret=libsecret notify=libnotify driver=vulkan-swrast
+    libraries="wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig vulkan-icd-loader"
+  else
+    secret=libsecret-tools notify=libnotify-bin driver=mesa-vulkan-drivers
+    libraries="libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libfreetype6 libharfbuzz0b libfontconfig1 libvulkan1"
+  fi
+  # The library of Vulkan is opened by the window itself, so `ldd` does not name it.
+  if ldd "$1/bin/Bloodthrall" 2>&1 | grep -q 'not found' || ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so\.1'; then
+    packages="$packages $libraries"
+  fi
+  ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json 2>/dev/null | grep -q . || packages="$packages $driver"
+  [ -x /usr/bin/secret-tool ] || packages="$packages $secret"
+  command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1 || packages="$packages zenity"
+  command -v notify-send >/dev/null 2>&1 || packages="$packages $notify"
+  command -v xdg-open >/dev/null 2>&1 || packages="$packages xdg-utils"
+}
+
 # What Blood and the sandbox use from the system. Leaves in `lacks` what there is to do.
 check_system() {
   lacks=
@@ -60,6 +83,7 @@ check_system() {
   [ "${have:-0}" -ge "$oldest" ] || packages=" clang"
   command -v git >/dev/null 2>&1 || packages="$packages git"
   [ -x /usr/bin/bwrap ] || packages="$packages bubblewrap"
+  [ -z "$window" ] || check_desktop "$window"
   if [ -n "$packages" ]; then
     lacks="Some packages of your system are missing (clang has to be version $oldest or later):"
     if command -v apt-get >/dev/null 2>&1; then lacks="$lacks
@@ -77,19 +101,20 @@ See $repository#sandbox-on-linux"
 
 # Before anything else, so that nothing is left half installed.
 can_link() {
-  if [ -e "$bin/bloodthrall" ] && [ ! -L "$bin/bloodthrall" ]; then
-    fail "$bin/bloodthrall already exists and is not a symbolic link. It was not modified."
+  if [ -e "$bin/$1" ] && [ ! -L "$bin/$1" ]; then
+    fail "$bin/$1 already exists and is not a symbolic link. It was not modified."
   fi
 }
 
+# link FOLDER COMMAND
 link() {
   mkdir -p "$bin"
-  ln -sfn "$1/bin/bloodthrall" "$bin/bloodthrall"
+  ln -sfn "$1/bin/$2" "$bin/$2"
 }
 
 build() {
   cd "$1"
-  can_link
+  can_link bloodthrall
   need_blood
   [ -z "$missing" ] || exit 1
   check_system
@@ -97,7 +122,7 @@ build() {
   case "$lacks" in *--install|*packages*) fail "$lacks" ;; esac
   echo "Building Bloodthrall…"
   "$blood" build --release
-  link "$(pwd -P)"
+  link "$(pwd -P)" bloodthrall
 }
 
 # Leaves a file of the latest release in `temporary`, if its checksum is right.
@@ -114,7 +139,6 @@ fetch() {
 ours() { [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null)" = dev.pages.bloodthrall.desktop ]; }
 
 desktop() {
-  [ "$system" = Darwin ] || fail "Bloodthrall Desktop is only available for macOS. Without --desktop, this script installs the CLI."
   # Tests replace this folder.
   folder="${BLOODTHRALL_APPLICATIONS:-/Applications}"
   [ -w "$folder" ] || folder="$HOME/Applications"
@@ -140,15 +164,33 @@ desktop() {
   [ -z "$lacks" ] || printf '\nBefore that:\n%s\n\n' "$lacks"
 }
 
+# Bloodthrall Desktop for Linux: all in the home folder, without root.
+desktop_linux() {
+  place="$HOME/.local/share/bloodthrall-desktop"
+  menu="$HOME/.local/share/applications/bloodthrall.desktop"
+  # The entry of the menu cannot hold them.
+  case "$HOME" in *[\"\`\$\\%]*) fail "the path of your home folder has characters that the menu does not accept. Nothing was installed." ;; esac
+  if [ -e "$menu" ] && ! grep -q '^Exec=.*/bin/bloodthrall-desktop"$' "$menu"; then
+    fail "$menu exists and is not of Bloodthrall Desktop. It was not modified."
+  fi
+  app="$place" window="$place"
+  download bloodthrall-desktop
+  mkdir -p "$(dirname "$menu")"
+  sed "s|@place@|$(printf '%s' "$place" | sed 's/[&|]/\\&/g')|" "$place/bloodthrall.desktop" > "$temporary/entry"
+  mv "$temporary/entry" "$menu"
+  update-desktop-database "$(dirname "$menu")" >/dev/null 2>&1 || :
+}
+
+# download NAME: the release for this system, whose command has the same name.
 download() {
   case "$system $processor" in
-    Darwin*) file=bloodthrall-macos-arm64.tar.gz ;;
-    *x86_64) file=bloodthrall-linux-x86_64.tar.gz ;;
-    *) file=bloodthrall-linux-arm64.tar.gz ;;
+    Darwin*) file=$1-macos-arm64.tar.gz ;;
+    *x86_64) file=$1-linux-x86_64.tar.gz ;;
+    *) file=$1-linux-arm64.tar.gz ;;
   esac
-  can_link
+  can_link "$1"
   [ ! -e "$app/.git" ] || fail "$app is a clone of the repository. Run ./install.sh there instead."
-  if [ -e "$app" ] && [ ! -x "$app/bin/bloodthrall" ]; then
+  if [ -e "$app" ] && [ ! -x "$app/bin/$1" ]; then
     fail "$app exists and is not a Bloodthrall installation. It was not modified."
   fi
   mkdir -p "$(dirname "$app")"
@@ -157,17 +199,17 @@ download() {
   # If it stops halfway, the previous version goes back to its place.
   trap 'if [ -e "$temporary/old" ] && [ ! -e "$app" ]; then mv "$temporary/old" "$app"; fi; rm -rf "$temporary"' EXIT
   trap 'exit 1' HUP INT TERM
-  echo "Downloading Bloodthrall CLI…"
+  if [ -n "$window" ]; then echo "Downloading Bloodthrall Desktop…"; else echo "Downloading Bloodthrall CLI…"; fi
   fetch "$file"
   tar -xzf "$temporary/$file" -C "$temporary"
-  [ -x "$temporary/bloodthrall/bin/bloodthrall" ] || fail "the download is not complete. Nothing was installed."
-  if ! "$temporary/bloodthrall/bloodthrall" --version >/dev/null 2>&1; then
+  [ -x "$temporary/$1/bin/$1" ] || fail "the download is not complete. Nothing was installed."
+  if ! "$temporary/$1/${window:+Resources/bloodthrall/}bloodthrall" --version >/dev/null 2>&1; then
     [ "$system" = Darwin ] || fail "the program does not run on this system: it needs glibc 2.38 or later. Nothing was installed."
     fail "the program does not run on this Mac. Nothing was installed."
   fi
   if [ -e "$app" ]; then mv "$app" "$temporary/old"; fi
-  mv "$temporary/bloodthrall" "$app"
-  link "$app"
+  mv "$temporary/$1" "$app"
+  link "$app" "$1"
   need_blood
   check_system
 }
@@ -176,6 +218,7 @@ download() {
 main() {
   missing=
   lacks=
+  window=
   system=$(uname -s) processor=$(uname -m)
   sums="shasum -a 256" profile=.zshrc
   case "$system $processor" in
@@ -187,12 +230,22 @@ main() {
   esac
   case "${1:-}" in
     "") ;;
-    --desktop) desktop; return ;;
+    --desktop)
+      if [ "$system" = Darwin ]; then desktop; return; fi
+      desktop_linux
+      echo "Installation complete. Open Bloodthrall from the menu of applications, or run: bloodthrall-desktop"
+      before
+      return ;;
     *) fail "unknown option: $1. The only one is --desktop." ;;
   esac
   here=$(dirname "$0")
-  if [ -f "$0" ] && [ -f "$here/package.blood" ] && [ -f "$here/src/main.blood" ]; then build "$here"; else download; fi
+  if [ -f "$0" ] && [ -f "$here/package.blood" ] && [ -f "$here/src/main.blood" ]; then build "$here"; else download bloodthrall; fi
   echo "Installation complete. Run: bloodthrall"
+  before
+}
+
+# What is left to do before opening it.
+before() {
   [ -z "$lacks" ] || printf '\nBefore that:\n%s\n\n' "$lacks"
   case ":$PATH:" in
     *":$bin:"*) ;;

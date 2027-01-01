@@ -19,8 +19,8 @@ const READ_BOLD: u8 = 18
 const FIRST_LETTER: u8 = 20
 const FIRST_CODE: u8 = 30
 /// What the user sees, and its family. Empty is the font of the system.
-pub const LETTERS: [(str, str); 6] = [("System", ""), ("Avenir Next", "Avenir Next"), ("Helvetica Neue", "Helvetica Neue"), ("Verdana", "Verdana"), ("Charter", "Charter"), ("Georgia", "Georgia")]
-pub const CODES: [(str, str); 6] = [("Menlo", "Menlo"), ("SF Mono", ""), ("Monaco", "Monaco"), ("Courier New", "Courier New"), ("Andale Mono", "Andale Mono"), ("PT Mono", "PT Mono")]
+pub const LETTERS: [(str, str); 6] = if LINUX { LINUX_LETTERS } else { [("System", ""), ("Avenir Next", "Avenir Next"), ("Helvetica Neue", "Helvetica Neue"), ("Verdana", "Verdana"), ("Charter", "Charter"), ("Georgia", "Georgia")] }
+pub const CODES: [(str, str); 6] = if LINUX { LINUX_CODES } else { [("Menlo", "Menlo"), ("SF Mono", ""), ("Monaco", "Monaco"), ("Courier New", "Courier New"), ("Andale Mono", "Andale Mono"), ("PT Mono", "PT Mono")] }
 /// Where a font is. One that is not in the lists is looked for by its name.
 fn source_of(list: [(str, str)], name: str) -> str {
     for (shown, from) in list { if shown == name { return from.clone() } }
@@ -168,7 +168,7 @@ pub fn Skin.of(p: Prefs) -> Skin {
         k.less = mix(k.ground, red, 0.18); k.less_ink = readable(mix(red, k.bone, 0.45), k.less, 4.5)
     }
     if p.letters != "System" { k.read = READ; k.read_bold = READ_BOLD }
-    if p.coding == "SF Mono" { k.mono = ui.FACE_MONO }
+    if p.coding == SYSTEM_CODE { k.mono = ui.FACE_MONO }
     let (_, text) = TEXTS[p.text]; k.text = text
     let (_, code) = TEXTS[p.code]; k.code = code
     let (_, wide) = WIDTHS[p.width]; k.wide = wide
@@ -182,6 +182,8 @@ fn Skin.fit(k: Skin, text: str, wide: f32, size: f32, face: u8 = 0) -> str { fit
 fn Skin.gauge(mut k: Skin, mut v: ui.View<Msg>) {
     let sample = "The quick brown fox jumps over 13 lazy dogs"
     let plain = ui.Font { size_pt: 13.0, line_height: 0.0 }
-    if k.read != 0 { k.girth = std.num.max<f32>(1.0, v.measure_text(sample, k.font(13.0)) / std.num.max<f32>(1.0, v.measure_text(sample, plain))) }
+    // The widths of `breadth` are of the font of macOS, which Linux does not have to compare with.
+    if LINUX { let usual: f32 = 0.0; for c in sample.chars() { usual += 13.0 * breadth(c) }; k.girth = std.num.max<f32>(1.0, v.measure_text(sample, k.font(13.0)) / usual) }
+    else if k.read != 0 { k.girth = std.num.max<f32>(1.0, v.measure_text(sample, k.font(13.0)) / std.num.max<f32>(1.0, v.measure_text(sample, plain))) }
     k.cell = std.num.max<f32>(1.0, v.measure_text("mmmmmmmmmm", k.font(10.0, MONO)) / 60.3)
 }

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The window against the real engine, in its sandbox, with a made-up OpenRouter, home and Keychain.
+"""The window against the real engine, in its sandbox, with a made-up OpenRouter, home and keychain.
 
     window.py <bloodthrall-desktop> [case...]     SHOTS=<folder> keeps the screenshots
 
-It moves the window with the orders of `src/drive.blood`. macOS only, and it needs a screen.
+It moves the window with the orders of `src/drive.blood`. It needs a screen: on Linux, `linux.sh`
+next to this file makes one in a container.
 """
 import glob, json, os, shlex, subprocess, sys, time, zlib
 
@@ -14,6 +15,10 @@ import term  # noqa: E402
 
 WINDOW = os.path.realpath(sys.argv[1])
 SHOTS = os.environ.get("SHOTS")
+# Where the clicks go. On Linux the sidebars and the settings start higher, because the buttons of the window are not over them.
+UP = 28 if run.LINUX else 0
+# The desktop, which on macOS needs no names.
+DESKTOP = {k: os.environ[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS") if run.LINUX and k in os.environ}
 
 
 def window(c, launcher, orders, home=None, prefs=None, wait=True):
@@ -27,7 +32,7 @@ def window(c, launcher, orders, home=None, prefs=None, wait=True):
             json.dump(prefs or {"met": True}, f)
     with open(c.dir + "/orders.txt", "w") as f:
         f.write("\n".join(o.replace("SHOT", SHOTS or c.dir) for o in orders))
-    env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "BLOODTHRALL_DRIVE": c.dir + "/orders.txt"}
+    env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "BLOODTHRALL_DRIVE": c.dir + "/orders.txt", **DESKTOP}
     if launcher:
         env["BLOODTHRALL_BIN"] = launcher
     p = subprocess.Popen([WINDOW], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -117,7 +122,7 @@ def builds_a_program(c):
     """Asks, approves, tests, comes back to it from the sidebar."""
     window(c, engine(c), ["idle", "type make a program that greets", "key enter", "asks", "wait 800", "shot SHOT/real-1.png", "key enter",
                           "wait 700", "asks", "wait 800", "shot SHOT/real-2.png", "key cmd+enter", "wait 700", "asks", "wait 800", "key cmd+enter", "idle", "wait 500", "shot SHOT/real-3.png",
-                          "key cmd+n", "idle", "wait 300", "click 80 163", "idle", "wait 500", "shot SHOT/real-4.png", "quit"])
+                          "key cmd+n", "idle", "wait 300", "click 80 %d" % (163 - UP), "idle", "wait 500", "shot SHOT/real-4.png", "quit"])
     assert c.read("greeter/main.blood") == run.MAIN and c.read("greeter/greeter_tests.blood") == run.TESTS
     assert not alive(c), alive(c)
 
@@ -137,7 +142,7 @@ denies.script = run.build_a_program.script
 
 def permissions(c):
     """What is always allowed does not ask: one since the start, the other chosen in the settings."""
-    window(c, engine(c), ["idle", "key cmd+,", "wait 300", "click 95 271", "wait 300", "shot SHOT/allow-1.png", "click 1051 108", "idle", "wait 300", "shot SHOT/allow-2.png", "key esc", "wait 300",
+    window(c, engine(c), ["idle", "key cmd+,", "wait 300", "click 95 %d" % (271 - UP), "wait 300", "shot SHOT/allow-1.png", "click 1051 %d" % (108 - UP), "idle", "wait 300", "shot SHOT/allow-2.png", "key esc", "wait 300",
                           "type make a program that greets", "key enter", "idle", "wait 500", "shot SHOT/allow-3.png", "quit"], prefs={"met": True, "always": "run"})
     with open(c.dir + "/home/.config/bloodthrall/desktop.json") as f:
         assert json.load(f)["always"] == "files,run"
@@ -168,7 +173,7 @@ def two_providers(c):
         assert open(c.dir + "/default").read() == "openai" and len([n for n in os.listdir(c.settings + "/sessions") if n.endswith(".jsonl")]) == 1, os.listdir(c.settings + "/sessions")
         with open(c.dir + "/default", "w") as f:
             f.write("openrouter")
-        window(c, launcher, ["idle", "wait 300", "click 80 163", "wait 300", "idle", "wait 300", "type my third question", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/two-4.png", "quit"], prefs=prefs)
+        window(c, launcher, ["idle", "wait 300", "click 80 %d" % (163 - UP), "wait 300", "idle", "wait 300", "type my third question", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/two-4.png", "quit"], prefs=prefs)
         assert len(asked(c)) == 1 and len(asked(other)) == 2 and "my third question" in json.dumps(asked(other)[1])
         assert not alive(c), alive(c)
     finally:
@@ -184,7 +189,7 @@ def first_steps(c):
     os.makedirs(c.dir + "/projects")
     done = subprocess.run(cmd + ["folder", c.dir + "/projects"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    window(c, cmd[0], ["wait 1500", "shot SHOT/welcome-1.png", "key enter", "wait 300", "click 870 130", "wait 300", "shot SHOT/welcome-2.png", "key enter", "wait 400", "shot SHOT/first-1.png", "click 500 659", "wait 200", "type sk-or-good-made-up", "wait 200", "shot SHOT/first-2.png", "click 934 659", "wait 2000", "shot SHOT/first-3.png",
+    window(c, cmd[0], ["wait 1500", "shot SHOT/welcome-1.png", "key enter", "wait 300", "click 870 %d" % (130 - UP), "wait 300", "shot SHOT/welcome-2.png", "key enter", "wait 400", "shot SHOT/first-1.png", "click 500 659", "wait 200", "type sk-or-good-made-up", "wait 200", "shot SHOT/first-2.png", "click 934 659", "wait 2000", "shot SHOT/first-3.png",
                        "click 933 747", "wait 300", "idle", "wait 300", "type are you there", "key enter", "wait 300", "idle", "wait 500", "shot SHOT/first-4.png", "quit"], home=home, prefs="none")
     # The mark of "Verified" under the name of the provider. Before it there was none.
     marks = [sum(g > 140 and g > r + 60 and g > b + 40 for r, g, b in colors("%s/first-%d.png" % (SHOTS or c.dir, n), 362, 365, 376, 378)) for n in (2, 3)]
@@ -214,7 +219,7 @@ first_steps.script = [{"text": "Yes, I am here."}]
 
 def packaged(c):
     """The finished app, if WINDOW is inside one, with its own launcher and a server on this computer."""
-    if "/Contents/MacOS/" not in WINDOW:
+    if "/Contents/MacOS/" not in WINDOW and "/bloodthrall-desktop/bin/" not in WINDOW:
         return print("     not an app: skipped")
     launcher = os.path.realpath(WINDOW + "/../../Resources/bloodthrall/bin/bloodthrall")
     home = c.dir + "/home"

@@ -85,7 +85,7 @@ pub struct Prefs {
     /// The colours that the user made, to come back to them.
     pub mine: Option<Seeds> = .None,
     /// One of `LETTERS` and one of `CODES`, or the name of another font.
-    pub letters: str = "System", pub coding: str = "Menlo",
+    pub letters: str = "System", pub coding: str = USUAL_CODE,
     /// Places in the lists of `Knob`.
     pub size: u64 = 1, pub text: u64 = 1, pub code: u64 = 1, pub width: u64 = 1, pub space: u64 = 1, pub corner: u64 = 1, pub diff: u64 = 0,
     /// The last models that were used, and the last address that is not of a known provider.
@@ -518,7 +518,7 @@ pub fn read_prefs(text: str) -> Prefs {
         p.seeds = seeds_in(c.str_or("colors", "")?) ?? theme(0)
         p.mine = seeds_in(c.str_or("mine", "")?)
         p.letters = c.str_or("letters", "System")?
-        p.coding = c.str_or("coding", "Menlo")?
+        p.coding = c.str_or("coding", USUAL_CODE)?
         for (k, name) in KNOBS { p.turn(k, c.u64_or(name, p.knob(k))?) }
         p.custom = c.str_or("custom", "")?
         for r in read_table(c, "recent", 4) { if p.recent.len() < RECENTS { p.recent.push(Recent { provider: r[0].clone(), id: r[1].clone(), name: r[2].clone(), effort: r[3].clone() }) } }

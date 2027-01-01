@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds desktop/icons.ttf from the provider logos in this folder."""
+"""Builds desktop/icons.ttf from the provider logos in this folder and the icons of symbols.py."""
 
 import math
 import re
@@ -7,14 +7,17 @@ import struct
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# Glyph order; code points are consecutive from FIRST.
+from symbols import SYMBOLS, pen
+
+# Glyph order; code points are consecutive from FIRST. The symbols come after the logos.
 NAMES = ("openrouter anthropic openai gemini deepseek xai mistral groq "
          "moonshot zai cerebras together fireworks ollama lmstudio").split()
 FIRST = 0xE000
 EM = 1920
 SCALE = EM / 24
 NOTICE = ("Logos belong to their owners. Drawings from "
-          "lobehub/icons-static-svg 1.107.0, MIT License.")
+          "lobehub/icons-static-svg 1.107.0, MIT License. Icons of the interface: "
+          "Bloodthrall, MIT License.")
 
 NUMBER = re.compile(r"[\s,]*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)")
 FLAG = re.compile(r"[\s,]*([01])")
@@ -68,8 +71,8 @@ def arc(start, rx, ry, angle, large, sweep, end):
     return curves
 
 
-def parse(d):
-    """Path data as contours: lists of cubics (p0, p1, p2, p3) in SVG units."""
+def parse(d, fill=True):
+    """Path data as contours: lists of cubics (p0, p1, p2, p3) in SVG units. To fill them, all are closed."""
     contours, cubics = [], []
     here = start = (0, 0)
     command = previous = ""
@@ -86,9 +89,10 @@ def parse(d):
         if p != here:
             add(mix(here, p, 1 / 3), mix(here, p, 2 / 3), p)
 
-    def close():
+    def close(joined=fill):
         nonlocal cubics
-        line(start)
+        if joined:
+            line(start)
         if cubics:
             contours.append(cubics)
         cubics = []
@@ -112,7 +116,7 @@ def parse(d):
             here = start = pairs[0]
             command = "l" if command.islower() else "L"
         elif kind == "Z":
-            close()
+            close(True)
             here = start
             command = ""
         elif kind == "L":
@@ -218,6 +222,21 @@ def load(name):
     return contours
 
 
+def symbol(pieces):
+    result = []
+    for piece in pieces:
+        if isinstance(piece, str):
+            result += glyph(piece)
+            continue
+        path, wide = piece
+        for curves in parse(path, False):
+            for shape in pen(curves, wide, flatten):
+                points = [(round(x * SCALE), round(EM - y * SCALE), True) for x, y in shape]
+                area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(points, points[1:] + points[:1]))
+                result.append(points if area < 0 else points[::-1])
+    return result
+
+
 def encode(contours):
     if not contours:
         return b""
@@ -297,5 +316,5 @@ def font(glyphs):
 
 if __name__ == "__main__":
     target = Path(__file__).resolve().parent.parent / "icons.ttf"
-    target.write_bytes(font([[]] + [load(name) for name in NAMES]))
+    target.write_bytes(font([[]] + [load(name) for name in NAMES] + [symbol(s) for s in SYMBOLS.values()]))
     print(f"{target.name}: {target.stat().st_size} bytes")

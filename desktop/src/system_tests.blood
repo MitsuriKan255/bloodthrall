@@ -1,0 +1,39 @@
+/// What changes on Linux. These run on any system.
+namespace desktop
+
+test "the shortcuts have the names of the keyboard" {
+    assert keys("⌘N", false) == "⌘N"
+    assert keys("⌘N", true) == "Ctrl+N"
+    assert keys("⌘1 – ⌘9", true) == "Ctrl+1 – Ctrl+9"
+    assert keys("⇧↩", true) == "Shift+Enter"
+    assert keys("⌘⌫", true) == "Ctrl+Backspace"
+    assert keys("esc", true) == "Esc"
+    assert keys("escrow", true) == "escrow"
+}
+
+test "what the desktop of Linux answers" {
+    let s = State {}
+    answered(mut s, .PickFolder, true, "")
+    answered(mut s, .PickFolder, true, "relative\n")
+    assert s.jobs.len() == 0
+    answered(mut s, .PickFolder, true, "/home/you/My projects\n")
+    assert s.jobs.len() == 1
+    assert s.jobs[0].args == ["folder", "/home/you/My projects"]
+    let key = open_tab(mut s, "")
+    let _ = open_tab(mut s, "openai")
+    let notice = Wish.Notify { title: "T", body: "B", key }
+    let front = s.front
+    answered(mut s, notice, true, "")
+    assert s.front == front
+    answered(mut s, notice, true, "default\n")
+    assert s.tabs[s.front].key == key
+    answered(mut s, notice, false, "")
+    assert s.told == ""
+    answered(mut s, .Open { url: "https://example.com" }, false, "No browser.\n")
+    assert s.told == "No browser." && !s.told_ok
+}
+
+test "the symbols of the lists are drawn for Linux" {
+    for (_, glyph) in SECTIONS { assert SYMBOLS[..].find_index({ x => x == glyph }) is .Some(_) }
+    for (glyph, _) in PROMISES { assert SYMBOLS[..].find_index({ x => x == glyph }) is .Some(_) }
+}

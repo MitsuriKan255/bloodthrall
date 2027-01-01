@@ -217,6 +217,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
     // One at most.
     let errands: Vec<Errand> = []
     let lookups: Vec<Lookup> = []
+    let helpers: Vec<Helper> = []
     let follow = Follow {}
     let watched = 0u64
     let typing = ""
@@ -227,7 +228,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
     defer r.close()
     let fonts = ui.app.FontSet.new()
     fonts.add(LOGOS, logos_file())
-    if coding != "SF Mono" { fonts.add(MONO, source_of(CODES[..], coding)) }
+    if coding != SYSTEM_CODE { fonts.add(MONO, source_of(CODES[..], coding)) }
     if letters != "System" { fonts.add(READ, source_of(LETTERS[..], letters)); fonts.add(READ_BOLD, source_of(LETTERS[..], letters), 2) }
     // Each name of the lists is written in its own font.
     for i in 1..LETTERS.len() { let (_, from) = LETTERS[i]; fonts.add(FIRST_LETTER + i.to_u8(), from) }
@@ -328,18 +329,19 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
 
         let wishes = s.wishes.clone()
         s.wishes.clear()
-        for w in wishes { carry_out(mut r, mut s, home, w); changed = true }
+        for w in wishes { if LINUX && !(w is .Copy { .. }) { ask_desktop(mut s, mut helpers, bin, w) } else { carry_out(mut r, mut s, home, w) }; changed = true }
+        if hear_desktop(mut s, mut helpers) { changed = true }
         let clicked: Option<Option<str>> = try ui.desktop.poll_notification_click()
         if clicked is .Some(.Some(which)) { let _ = act(mut s, .Show { key: std.num.parse_u64(which) ?? 0 }); changed = true }
         // A font that is not installed goes back to the usual one. The first time all are looked at.
         if s.prefs.letters != letters {
             letters = s.prefs.letters.clone()
-            if letters != "System" && !wear(mut r, READ, READ_BOLD, source_of(LETTERS[..], letters)) { s.prefs.letters = "System"; s.no_letters = true }
+            if letters != "System" && !wear(mut r, READ, READ_BOLD, source_of(LETTERS[..], letters)) { s.other_letters = letters.clone(); s.prefs.letters = "System"; s.no_letters = true }
             changed = true
         }
         if s.prefs.coding != coding {
             coding = s.prefs.coding.clone()
-            if coding != "SF Mono" && !wear(mut r, MONO, MONO, source_of(CODES[..], coding)) { s.prefs.coding = "Menlo"; s.no_code = true }
+            if coding != SYSTEM_CODE && !wear(mut r, MONO, MONO, source_of(CODES[..], coding)) { s.other_code = coding.clone(); s.prefs.coding = USUAL_CODE; s.no_code = true }
             changed = true
         }
         let now = write_prefs(s.prefs)
@@ -388,10 +390,15 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
         if changed { r.invalidate_all() }
     }
 
+    // There is no window to say it in.
+    let broken = LINUX && r.has_open_error(ui.app.MAIN)
+    if broken { if start_program(bin, ["desktop", "broken"]) is .Some(child) { child.close_stdin(); let _ = try child.close_exit() } }
+    // A notification that nobody pressed must not keep this program open.
+    for h in move helpers { let Helper { wish: _, run } = move h; run.child.abort() }
     // All are told to close before waiting for any.
     for i in 0..engines.len() { engines[i].child.close_stdin() }
     for e in move engines { let_go(move e) }
     for x in move errands { let Errand { job: _, run: e } = move x; let_go(move e) }
     for x in move lookups { let Lookup { query: _, run: e } = move x; let_go(move e) }
-    0
+    if broken { 1 } else { 0 }
 }
