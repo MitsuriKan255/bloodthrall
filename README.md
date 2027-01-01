@@ -6,6 +6,8 @@
 
 <p align="center"><strong>A terminal coding agent for the <a href="https://blood-lang.org">Blood</a> programming language, written in Blood.</strong></p>
 
+<p align="center"><a href="https://bloodthrall.pages.dev"><strong>bloodthrall.pages.dev</strong></a></p>
+
 <p align="center">
   <a href="#platforms">Platforms</a> ·
   <a href="#installation">Installation</a> ·

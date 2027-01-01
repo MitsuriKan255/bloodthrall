@@ -1,7 +1,6 @@
-// The website: static files only. Publish it with `wrangler deploy`.
+// The website: static files only, on Cloudflare Pages. Publish it with `wrangler pages deploy --branch main`.
 {
   "name": "bloodthrall",
   "compatibility_date": "2026-12-17",
-  "workers_dev": true,
-  "assets": { "directory": "site", "not_found_handling": "404-page" }
+  "pages_build_output_dir": "site"
 }
