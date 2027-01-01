@@ -428,6 +428,15 @@ def run_from_the_launcher(c):
     c.terms.append(t)
     t.wait("args [] terminal true", 30)
     assert "ESCAPED" not in t.text()
+    with open(work + "/greeter/main.blood", "w") as f:
+        f.write(LOOP)
+    t = Term(None, None, cmd=cmd + ["run", "greeter"], env=env)
+    c.terms.append(t)
+    t.wait("tick", 30)
+    t.send("\x03")
+    assert t.finish() != 0
+    with open(work + "/greeter/main.blood", "w") as f:
+        f.write(ECHO)
 
     os.makedirs(work + "/empty")
     os.makedirs(work + "/.hidden")
@@ -458,6 +467,10 @@ def run_from_the_launcher(c):
     with open(home + "/.zshrc", "w") as f:
         f.write("private")
     code = HOSTILE.replace("OF_THE_SYSTEM", OF_LINUX if LINUX else OF_MACOS).replace("OUTSIDE", c.dir).replace("WORK", work).replace("SETTINGS", home + "/.bloodthrall").replace("PROGRAM", app).replace("PID", str(os.getpid())).replace("UID", str(os.getuid())).replace("ABOVE", c.dir)
+    # Here the processes above the program can be read, because they have no key. Nor anything else of the user.
+    above = '"/bin/cat", "/proc/1/environ", "/proc/2/environ"'
+    assert not LINUX or above in code
+    code = code.replace(above, '"/bin/sh", "-c", "cat /proc/[0-9]*/environ | grep -aq -e SECRET -e provider -e KEY"')
     with open(work + "/greeter/main.blood", "w") as f:
         f.write(code)
     with open(work + "/greeter/.env", "w") as f:

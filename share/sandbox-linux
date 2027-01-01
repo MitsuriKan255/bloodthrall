@@ -82,4 +82,8 @@ while IFS= read -r -d '' secret; do
 done < <(find "$work" -type f \( -iname '.env' -o -iname '.env.*' ! -iname '.env.example' -o -iname '*.rtf' \) -print0 2>/dev/null)
 box+=(--remount-ro / --setenv HOME "$home" --chdir "$work" --seccomp 11)
 
+# With `/run`, Ctrl+C is for the program that has the terminal. The system sends it to bwrap too, which
+# would end and take Bloodthrall with it. Ignoring it passes on to the command, and Bloodthrall undoes it.
+[[ $1 != "$program/bloodthrall" ]] || trap '' INT QUIT
+
 exec /usr/bin/bwrap "${box[@]}" -- "$@" 11< <(filter)

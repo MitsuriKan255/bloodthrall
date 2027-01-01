@@ -106,11 +106,18 @@ priv extern service Prctl {
     fn set(option: i32, value: u64) -> i32 = "prctl"
 }
 
+/// What to do with Ctrl+C (2) and Ctrl+\ (3): 0 is to end, and 1 is nothing.
+priv extern service Interrupt {
+    fn set(number: i32, action: u64) -> u64 = "signal"
+}
+priv fn interrupts(action: u64) needs { Interrupt } { for n in [2i32, 3] { let _ = Interrupt.set(n, action) } }
+
 pub fn main() -> u8 {
     // On Linux, a program can read the memory of another of the same user. With this, not even the
     // ones that Bloodthrall runs can look for the key in it. macOS already refuses it.
-    if std.os.target() is .Linux { provide { Prctl } { let _ = Prctl.set(4, 0) } }
-    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, crypto.awslc.Sys, tls.awslc.Sys } {
+    // `sandbox-linux` opens it with Ctrl+C and Ctrl+\ ignored: back to normal, here and in what it runs.
+    if std.os.target() is .Linux { provide { Prctl } { let _ = Prctl.set(4, 0) }; provide { Interrupt } { interrupts(0) } }
+    provide { std.sys.Host, Interrupt, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, crypto.awslc.Sys, tls.awslc.Sys } {
         let args = std.os.args()
         // The desktop window talks through pipes, with JSON lines instead of a screen.
         let app = args.len() > 0 && args[0] == "--app"
@@ -210,7 +217,7 @@ pub fn main() -> u8 {
 }
 
 /// Opens the screen and stays until the user leaves. Returns the exit status.
-priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, http.Client } {
+priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs { std.sys.Host, Interrupt, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, http.Client } {
     let config = tui.RunConfig { title: "Bloodthrall", mouse: false }
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -265,7 +272,7 @@ priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs 
 }
 
 /// `/run`: the program of a project with the whole terminal. Returns what to say about it.
-priv fn run_here(desk: Desk, project: str, args: Vec<str>) -> Entry needs { std.sys.Host } {
+priv fn run_here(desk: Desk, project: str, args: Vec<str>) -> Entry needs { std.sys.Host, Interrupt } {
     if project.len() == 0 { return Entry.new(.Note, "Choose a project first with /project <name>.") }
     let found = try { Option.Some(blood_project(desk, project)?) } catch { Refused { why } => return Entry.new(.Problem, why) }
     let .Some(p) = found else { return Entry.new(.Problem, "") }
@@ -285,6 +292,10 @@ priv fn run_here(desk: Desk, project: str, args: Vec<str>) -> Entry needs { std.
         let keys = std.sys.Signals.open([.Int, .Quit])?
         defer std.sys.Signals.close(move keys) ?? ()
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        // On Linux, `keys` holds it only in this thread, and any other one would end Bloodthrall. Once
+        // the program has started, because it would ignore it too.
+        if std.os.target() is .Linux { interrupts(1) }
+        defer if std.os.target() is .Linux { interrupts(0) }
         let end = match std.sys.IoChild.wait(move child)? {
             .Code { code } => "ended with code ${code}",
             _ => "was stopped",
