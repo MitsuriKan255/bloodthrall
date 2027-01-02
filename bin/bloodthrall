@@ -9,6 +9,10 @@ settings=$HOME/.bloodthrall
 # choose which server gets the key.
 choice=$HOME/.config/bloodthrall/folder
 provider=$HOME/.config/bloodthrall/provider
+# Whether the programs of the sandbox have internet. Anything but `on` there is no.
+internet_file=$HOME/.config/bloodthrall/internet
+internet=on
+if [[ -e $internet_file ]] && [[ ! -r $internet_file || $(<"$internet_file") != on ]]; then internet=off; fi
 service=bloodthrall
 openrouter=https://openrouter.ai/api/v1
 site=https://github.com/MitsuriKan255/bloodthrall
@@ -255,6 +259,7 @@ show_status() {
   say "key $key"
   say "keys $page"
   say "version $("$program/bloodthrall" --version)"
+  say "internet $internet"
   # The program is not asked about each one: this has to be quick.
   while IFS='|' read -r id called about page base; do
     account=$base state=missing
@@ -265,6 +270,35 @@ show_status() {
   done < <("$program/bloodthrall" --providers)
 }
 
+# Without internet, each program goes in a sandbox of its own, inside the one of Bloodthrall.
+can_cut() {
+  [[ $system == Darwin ]] || /usr/bin/bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev \
+    /usr/bin/bwrap --unshare-user --unshare-net --dev-bind / / true 2>/dev/null
+}
+
+# `bloodthrall internet [on|off]`. It is kept where nothing in the sandbox can write.
+set_internet() {
+  case ${1-} in
+    "") ;;
+    on|off)
+      if [[ $1 == off ]]; then
+        check_sandbox
+        can_cut || die "this system does not let bubblewrap create a sandbox inside another, so programs cannot be kept away from the internet. Nothing was changed."
+      fi
+      mkdir -p -- "${internet_file%/*}" && say "$1" > "$internet_file" || die "the change could not be saved."
+      internet=$1 ;;
+    *) die "type: bloodthrall internet on, or: bloodthrall internet off" ;;
+  esac
+  say "Internet access for programs: $internet"
+  if [[ $internet == on ]]; then say "The programs that Bloodthrall builds and runs can connect to any address."
+  else
+    if [[ $system == Darwin ]]; then say "The programs that Bloodthrall builds and runs can only connect to this Mac."
+    else say "The programs that Bloodthrall builds and runs have no network."; fi
+    say "What Bloodthrall reads, including what they print, is still sent to the provider of the model."
+  fi
+  [[ -z ${1-} ]] || say "It applies to the conversations opened from now on."
+}
+
 # The sandbox of Linux needs a program of the system.
 check_sandbox() {
   if [[ $system != Darwin ]]; then
@@ -272,6 +306,7 @@ check_sandbox() {
     # Some systems, such as Ubuntu 24.04, only let the programs they choose make a sandbox.
     /usr/bin/bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true 2>/dev/null \
       || die "this system does not let bubblewrap create a sandbox, and Bloodthrall does not run without it. See $site#sandbox-on-linux"
+    [[ $internet == on ]] || can_cut || die "this system does not let bubblewrap create a sandbox inside another, so programs cannot be kept away from the internet. To let them use it, type: bloodthrall internet on"
   fi
 }
 
@@ -323,14 +358,14 @@ prepare() {
 # A clean environment: whatever keys your terminal holds stay out of its reach.
 make_box() {
   local variable
-  clean=("HOME=$HOME" PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null "XDG_CACHE_HOME=$settings/cache")
+  clean=("HOME=$HOME" PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null "XDG_CACHE_HOME=$settings/cache" "BLOODTHRALL_INTERNET=$internet")
   for variable in TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION LANG LC_ALL LC_CTYPE NO_COLOR; do
     [[ -z ${!variable-} ]] || clean+=("$variable=${!variable}")
   done
   settings=$(real_path "$settings")
   if [[ $system == Darwin ]]; then
     clean+=("TMPDIR=$settings/tmp")
-    box=(/usr/bin/sandbox-exec -D "HOME=$(real_path "$HOME")" -D "WORK=$work" -D "PARENT=${work%/*}" -D "SETTINGS=$settings" -D "PROGRAM=$program" -D "LOCKS=/private/tmp/blood-locks-$UID" -f "$program/share/sandbox.sb")
+    box=(/usr/bin/sandbox-exec -D "HOME=$(real_path "$HOME")" -D "WORK=$work" -D "PARENT=${work%/*}" -D "SETTINGS=$settings" -D "PROGRAM=$program" -D "LOCKS=/private/tmp/blood-locks-$UID" -D "INTERNET=$internet" -f "$program/share/sandbox.sb")
   else
     clean+=(TMPDIR=/tmp)
     box=("$program/share/sandbox-linux" "$work" "$settings" "$program")
@@ -378,6 +413,7 @@ run_project() {
 
 [[ -x $program/bloodthrall ]] || die "the program is not installed correctly. Install it again: $site#installation"
 if [[ ${1-} == status ]]; then show_status; exit 0; fi
+if [[ ${1-} == internet ]]; then set_internet "${2-}"; exit 0; fi
 # What the window asks the desktop for. On macOS it does it by itself.
 if [[ ${1-} == desktop && $system == Linux ]]; then
   shift

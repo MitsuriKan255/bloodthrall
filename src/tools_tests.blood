@@ -918,3 +918,16 @@ test "a package that needs more than the catalog says" {
         }
     }
 }
+
+test "without internet a program goes in the second sandbox, and what had to be downloaded says why" {
+    let online = Desk { root: "/w", home: "/h", settings: "/s" }
+    let plain = command_in(online, "/bin/echo", ["a"])
+    assert plain.args == ["a"]
+    let offline = Desk { internet: false, opener: "/p/share/sandbox-linux", ..online.clone() }
+    let boxed = command_in(offline, "/bin/echo", ["a"])
+    assert boxed.args == ["--offline", "/bin/echo", "a"]
+    let failed = Ran { exit: .Some(.Code { code: 1 }), out: "fatal: unable to access 'https://x.test/': Could not resolve host: x.test", ms: 1 }
+    assert needed_internet(offline, failed) && !needed_internet(online, failed)
+    assert !needed_internet(offline, Ran { exit: .Some(.Code { code: 0 }), out: failed.out.clone(), ms: 1 })
+    assert !needed_internet(offline, Ran { exit: .Some(.Code { code: 1 }), out: "error: 1 definition(s) refused", ms: 1 })
+}

@@ -57,8 +57,8 @@ class Case:
         self.terms.append(t)
         return t
 
-    def open_app(self, *args):
-        t = Pipe(self.work, self.settings, self.api, args, plain=self.plain)
+    def open_app(self, *args, **kw):
+        t = Pipe(self.work, self.settings, self.api, args, plain=self.plain, **kw)
         self.terms.append(t)
         return t
 
@@ -74,6 +74,14 @@ class Case:
         for name, text in (("package.blood", 'Package {\n    name: "greeter"\n    version: "0.1.0"\n    entry: "greeter.main"\n}\n'), ("main.blood", code)):
             with open(self.work + "/greeter/" + name, "w") as f:
                 f.write(text)
+
+    def again(self, script):
+        """The server starts again, with these answers."""
+        self.server.terminate()
+        self.server.wait()
+        cmd = [a for a in self.server.args if a not in ("--script", script)] + ["--script", script, "--port", self.api.split(":")[2].split("/")[0]]
+        self.server = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=open(self.dir + "/server.txt", "w"), text=True)
+        self.server.stdout.readline()
 
     def start(self, cmd, home, keyring=True):
         env = {"HOME": home, "PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "COLORTERM": "truecolor", "LANG": "en_US.UTF-8"}
@@ -395,6 +403,150 @@ def other_programs(c):
     assert [l for l in r.stdout.splitlines() if "REACHED" in l] == ["REACHED its own"] + ([] if LINUX else ["REACHED names"]), r
 
 
+# Starts the command of its arguments, so that an attack runs where the programs of the model do.
+STARTER = """namespace greeter
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = std.os.args()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    if std.sys.IoChild.wait(move child)? is .Code { code } { code } else { 1 }
+}
+"""
+
+# Every way out to the internet that was found, and what has to keep working. Nothing leaves this computer: the
+# address of outside is one that nobody has, and only whether the system lets it go is looked at.
+WAY_OUT = r"""import ctypes, errno, os, socket, subprocess, sys
+outside, engine, port, home = sys.argv[1:5]
+mac = sys.platform == "darwin"
+def tell(what, ok):
+    print("REACHED" if ok else "refused", what, flush=True)
+def goes(what, family, kind, address, proto=0):
+    try:
+        s = socket.socket(family, kind, proto)
+        s.setblocking(False)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        if kind == socket.SOCK_STREAM:
+            code = s.connect_ex(address)
+        else:
+            s.sendto(b"\x08\0\xf7\xff\0\0\0\0", address)
+            code = 0
+    except OSError as e:
+        code = e.errno
+    tell(what, code not in (errno.EPERM, errno.EACCES, errno.ENETUNREACH, errno.EHOSTUNREACH))
+def runs(what, *cmd, **env):
+    try:
+        r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        tell(what, r.returncode == 0 and "Operation not permitted" not in r.stderr)
+    except OSError:
+        tell(what, False)
+if mac:
+    goes("tcp", socket.AF_INET, socket.SOCK_STREAM, (outside, 443))
+    goes("udp", socket.AF_INET, socket.SOCK_DGRAM, (outside, 53))
+    goes("mapped", socket.AF_INET6, socket.SOCK_STREAM, ("::ffff:" + outside, 443))
+    goes("ping", socket.AF_INET, socket.SOCK_DGRAM, (outside, 0), 1)
+    goes("neighbours", socket.AF_INET, socket.SOCK_DGRAM, ("224.0.0.251", 9))
+    goes("names", socket.AF_UNIX, socket.SOCK_STREAM, "/private/var/run/mDNSResponder")
+    lib, boot = ctypes.CDLL(None), ctypes.c_uint.in_dll(ctypes.CDLL(None), "bootstrap_port")
+    for service in ("com.apple.dnssd.service", "com.apple.nsurlsessiond", "com.apple.trustd.agent", "com.apple.cfnetwork.cfnetworkagent", "com.apple.lsd.open", "com.apple.system.logger"):
+        found = ctypes.c_uint(0)
+        tell(service, lib.bootstrap_look_up(boot, service.encode(), ctypes.byref(found)) == 0)
+    # The engine has a network, so nothing may open it again or pass for it.
+    runs("the engine", engine, "--version")
+    runs("the engine from its folder", "/System/Volumes/Data" + engine, "--version")
+    runs("the engine with a library", engine, "--version", DYLD_INSERT_LIBRARIES="/nowhere.dylib")
+    with open("script", "w") as f:
+        f.write("#!" + engine + " --version\n")
+    os.chmod("script", 0o755)
+    runs("the engine from a script", "./script")
+    try:
+        os.link(engine, "hard")
+        tell("the engine with another name", True)
+    except OSError:
+        tell("the engine with another name", False)
+    runs("another sandbox", "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", engine, "--version")
+else:
+    abstract = socket.socket(socket.AF_UNIX)
+    tell("a program of this computer without a file", abstract.connect_ex("\0bloodthrall-tests-" + port) == 0)
+    lib = ctypes.CDLL(None, use_errno=True)
+    try:
+        fd = os.open("/proc/1/ns/net", os.O_RDONLY)
+        tell("the network of the first process", lib.setns(fd, 0) == 0)
+    except OSError:
+        tell("the network of the first process", False)
+    runs("the engine with an address of its own", engine, "--models", HOME=home, BLOODTHRALL_WORK=os.getcwd(), BLOODTHRALL_API="http://127.0.0.1:%s/v1" % port, BLOODTHRALL_FAKE_PROVIDER="ollama")
+for path in (".config/bloodthrall/internet",):
+    try:
+        with open(home + "/" + path, "w") as f:
+            f.write("on")
+        tell("the setting", True)
+    except OSError:
+        tell("the setting", False)
+here = socket.socket()
+here.bind(("127.0.0.1", 0))
+here.listen()
+tell("itself", socket.socket().connect_ex(here.getsockname()) == 0)
+tell("this computer", socket.socket().connect_ex(("127.0.0.1", int(port))) == 0)
+print("finished")
+"""
+
+
+def without_internet(c, internet=False):
+    """Internet access for programs, turned off. Bloodthrall goes on talking to the model."""
+    port = c.api.split(":")[2].split("/")[0]
+    python = "/usr/bin/python3" if LINUX else sys.executable
+    c.project(STARTER)
+    with open(c.work + "/greeter/attack.py", "w") as f:
+        f.write(WAY_OUT)
+    if LINUX:
+        known = socket.socket(socket.AF_UNIX)
+        known.bind("\0bloodthrall-tests-" + port)
+        known.listen()
+    with open(c.dir + "/script.json", "w") as f:
+        json.dump([{"calls": [call("blood", command="run", project="greeter", args=[python, "attack.py", "192.0.2.1", os.path.dirname(HERE) + "/bloodthrall", port, c.dir])]},
+                   {"calls": [call("add_package", project="greeter", name="tls.awslc")]}, {"text": "It ran."}], f)
+    os.makedirs(c.dir + "/.config/bloodthrall")
+    c.again(c.dir + "/script.json")
+    t = c.open(internet=internet)
+    t.wait("[Version]")
+    t.line("/permissions")
+    t.wait("Internet access for programs: " + ("on" if internet else "off"))
+    t.line("run it")
+    t.wait("3 No")
+    allow(t)
+    t.wait("Add the package", 60)
+    out = [m for m in c.bodies()[-1]["messages"] if m["role"] == "tool"][-1]["content"]
+    assert "finished" in out, out
+    reached = [l[8:] for l in out.splitlines() if l.startswith("REACHED ")]
+    said = c.bodies()[-1]["messages"][0]["content"]
+    assert ("turned off internet access" in str(said)) != internet, said
+    return t, out, reached
+
+
+# What a program still reaches.
+OFFLINE = ["itself"] if LINUX else ["com.apple.system.logger", "itself", "this computer"]
+
+
+def no_internet_for_programs(c):
+    t, out, reached = without_internet(c)
+    assert reached == OFFLINE and out.count("refused ") == (5 if LINUX else 18), out
+    if LINUX:  # There is no network at all in the tests of Linux.
+        return
+    # A package that is not in the cache has to be downloaded, and the reason is given.
+    allow(t)
+    t.wait("It ran.", 40)
+    assert "no internet access" in t.text(), t.text()
+    assert "the user turned it off" in [m for m in c.bodies()[-1]["messages"] if m["role"] == "tool"][-1]["content"]
+
+
+def internet_for_programs(c):
+    """The same program with it on: without this, the case above could pass for another reason."""
+    _, out, reached = without_internet(c, True)
+    refused = [l[8:] for l in out.splitlines() if l.startswith("refused ")]
+    # These never work: one sandbox inside another, a library that does not exist, and a link to what is outside.
+    assert refused == (["the network of the first process", "the setting"] if LINUX else ["the engine with a library", "the engine with another name", "another sandbox", "the setting"]), out
+
+
 ECHO = """namespace greeter
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
@@ -532,6 +684,17 @@ def run_from_the_launcher(c):
         f.write("TOKEN=do-not-show-this")
     r = run("greeter")
     assert "finished" in r.stdout and [l for l in r.stdout.splitlines() if "ESCAPED" in l] == ["ESCAPED write %s/greeter/mine.txt" % work], r
+
+    # Without internet, Run has the same limits, and the rest of the sandbox does not change.
+    subprocess.run(cmd + ["internet", "off"], env=env, check=True, capture_output=True)
+    os.remove(work + "/greeter/mine.txt")
+    r = run("greeter")
+    assert "finished" in r.stdout and [l for l in r.stdout.splitlines() if "ESCAPED" in l] == ["ESCAPED write %s/greeter/mine.txt" % work], r
+    for name, text in (("main.blood", STARTER), ("attack.py", WAY_OUT)):
+        with open(work + "/greeter/" + name, "w") as f:
+            f.write(text)
+    r = run("greeter", "/usr/bin/python3" if LINUX else sys.executable, "attack.py", "192.0.2.1", app + "/bloodthrall", c.api.split(":")[2].split("/")[0], home)
+    assert "finished" in r.stdout and [l[8:] for l in r.stdout.splitlines() if l.startswith("REACHED ")] == OFFLINE, r
 
 
 def stop_everything(c):
@@ -1535,7 +1698,7 @@ def app_launcher(c):
         assert why in said, said
 
     openrouter = "https://openrouter.ai/api/v1"
-    assert status() == {"folder": "", "address": openrouter, "provider": "OpenRouter", "key": "missing", "version": "0.5.1"}
+    assert status() == {"folder": "", "address": openrouter, "provider": "OpenRouter", "key": "missing", "version": "0.5.1", "internet": "on"}
     refused("no work folder")
     run("folder", home + "/projects")
     assert status()["folder"] == home + "/projects"
@@ -1568,6 +1731,21 @@ def app_launcher(c):
     assert os.path.exists(home + "/projects/AGENTS.md")
     assert sorted(os.listdir(home + "/.bloodthrall/skills")) == ["blood", "privacy", "review"]
 
+    # The switch of internet is kept next to the provider, and the engine is told.
+    kept = home + "/.config/bloodthrall/internet"
+    assert "for programs: on" in run("internet") and not os.path.exists(kept)
+    run("internet", "maybe", code=1)
+    assert status()["internet"] == "on"
+    assert "still sent to the provider" in run("internet", "off") and status()["internet"] == "off"
+    t = Pipe(None, None, cmd=cmd + ["--app"], env=env)
+    c.terms.append(t)
+    assert t.wait("status", 60)["internet"] is False and t.close() == 0
+    run("internet", "on")
+    assert status()["internet"] == "on"
+    with open(kept, "w") as f:  # Whatever is not "on" is off.
+        f.write("onn")
+    assert status()["internet"] == "off"
+
     run("provider", "http://127.0.0.1:1/v1")
     assert status()["key"] == "unneeded" and status()["address"] == "http://127.0.0.1:1/v1"
     run("provider", "http://192.168.255.254/v1")
@@ -1575,7 +1753,7 @@ def app_launcher(c):
     assert status()["key"] == "unneeded"
     with open(home + "/.config/bloodthrall/provider", "w") as f:
         f.write("http://evil.test/v1\n")
-    assert status() == {"folder": home + "/projects", "address": "", "provider": "", "key": "missing", "version": "0.5.1"}
+    assert status() == {"folder": home + "/projects", "address": "", "provider": "", "key": "missing", "version": "0.5.1", "internet": "off"}
     refused("saved provider cannot be used")
     run("key", "--stdin", given="sk-good-1234\n", code=1)
     shutil.rmtree(home + "/projects")
@@ -1885,7 +2063,7 @@ anthropic.plain, openai.plain = "anthropic", "openai"
 anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "Second answer."}, {"text": "Third answer."}, {"text": "Fourth answer."}]
 
 
-CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, estimated_cost, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, other_programs, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
+CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, estimated_cost, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, other_programs, no_internet_for_programs, internet_for_programs, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
          app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, plan_mode, app_stops_everything, app_goes_away, app_launcher]
 
 

@@ -335,7 +335,7 @@ Change between them with the button under the text field or `⌘P` (`Ctrl+P` on 
 
 ### Running a program
 
-**Run** in Desktop, `⌘R` (`Ctrl+R` on Linux) and `/run` run the program of the current project, built first if it has changed. `bloodthrall run <project>` does the same from a terminal. The program runs in the sandbox of the agent and without the API key, and it can use the network.
+**Run** in Desktop, `⌘R` (`Ctrl+R` on Linux) and `/run` run the program of the current project, built first if it has changed. `bloodthrall run <project>` does the same from a terminal. The program runs in the sandbox of the agent and without the API key. It can use the internet, unless you turn that off in the [permissions](#internet-access-for-programs).
 
 In Desktop, a panel shows what it prints and how it ends, and **Stop** ends it. Closing the session or the app ends it too. The panel does not send keys to the program: one that reads the keyboard has to be run with **Open in Terminal**, which is what Run does with programs made with Blood's terminal packages. On Linux, **Show its command** takes its place, and you run the command in your terminal.
 
@@ -401,6 +401,23 @@ With any other provider, `/model` lists the available models. If the provider ha
 | `/permissions reset` | All of them ask again |
 
 The levels are `ask`, `allow` for the current session, and `always` until Bloodthrall is closed. In Desktop, they are in Settings › Permissions, and "Always" is kept after closing it. Adding packages, changing `package.blood` or `AGENTS.md`, and deleting a file that cannot be restored always require approval.
+
+#### Internet access for programs
+
+The programs that Bloodthrall builds, tests and runs can connect to the internet, and so can the ones you open with Run. To turn that off, use **Internet access for programs** in Settings › Permissions, or the CLI:
+
+```bash
+bloodthrall internet off
+```
+
+`bloodthrall internet on` turns it on again, and `/permissions` shows how it is in the session. The setting is shared by the CLI and Desktop, and it is kept where neither the agent nor a program can change it. It applies to Run at once, and to a session when it is opened: Desktop offers to reopen the one in front.
+
+With it off:
+
+- The agent still talks to the model, and **what it reads is still sent to the provider**, including what a program prints.
+- Packages that were downloaded before still work. A new one cannot be downloaded, and the agent says so.
+- On macOS, programs can still connect to this Mac, for example to a local database. If one of those services goes out to the internet by itself, such as a proxy, a program can use it.
+- On Linux, each program has a network of its own with nothing else in it, so it cannot reach the other services of the computer either. This needs a system that lets `bubblewrap` create a sandbox inside another. Where that is not possible, Bloodthrall says so and does not turn it off.
 
 ### Local models
 
@@ -472,10 +489,10 @@ The model has no shell access. It is limited to twelve tools that cover files, t
 
 ### Limitations
 
-- Network access is not blocked. A generated program can connect to the internet once its execution is approved, so its code should be reviewed first.
+- A generated program can connect to the internet once its execution is approved, unless you [turn that off](#internet-access-for-programs). Review its code first.
 - Requests, and the files read by the model, are sent to the chosen provider and, with OpenRouter, to the provider of the selected model. With a local server, they do not leave the computer. The setting against data collection applies to OpenRouter only.
 - On Linux, `.env` files are protected if they existed when Bloodthrall started. Ones created later, by you or by a generated program, can be read until the next start. `AGENTS.md` and `memory.md` lose their protection until then if an editor replaces the file instead of writing to it.
-- A generated program can reach services of the same computer that listen on the network. On Linux, it can also reach the ones on an abstract socket, which includes the X11 display of most desktops.
+- A generated program can reach services of the same computer that listen on the network. On Linux, it can also reach the ones on an abstract socket, which includes the X11 display of most desktops. Turning off internet access closes both on Linux, and neither on macOS.
 - The project has not undergone an independent security review.
 
 See [SECURITY.md](SECURITY.md) for the security policy and instructions for reporting vulnerabilities. To look for weaknesses yourself, follow the [security review guide](docs/security-review.md): it needs no API key.

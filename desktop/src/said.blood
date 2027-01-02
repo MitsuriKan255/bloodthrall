@@ -29,6 +29,8 @@ pub struct Status {
     pub edits_ok: bool = false,
     pub runs_ok: bool = false,
     pub deletes_ok: bool = false,
+    /// The programs of this session can reach the internet.
+    pub internet: bool = true,
 }
 
 pub struct Past { pub id: str, pub title: str, pub project: str }
@@ -72,7 +74,7 @@ priv fn read_line(line: str) -> Option<Said> fails { std.json.Bad } {
         "status" => .Some(.Status { status: Status {
             id: c.str_or("id", "")?, title: c.str_or("title", "")?, model: c.str_or("model", "")?, effort: c.str_or("effort", "")?, project: c.str_or("project", "")?,
             cost: c.f64_or("cost", 0.0)?, priced: c.bool_or("priced", false)?, estimated: c.bool_or("estimated", false)?, partial: c.bool_or("partial", false)?, learn: c.bool_or("learn", false)?, plan: c.bool_or("plan", false)?, run: c.str_or("run", "")?,
-            blood: c.str_or("blood", "")?, edits_ok: c.bool_or("edits_ok", false)?, runs_ok: c.bool_or("runs_ok", false)?, deletes_ok: c.bool_or("deletes_ok", false)?,
+            blood: c.str_or("blood", "")?, edits_ok: c.bool_or("edits_ok", false)?, runs_ok: c.bool_or("runs_ok", false)?, deletes_ok: c.bool_or("deletes_ok", false)?, internet: c.bool_or("internet", true)?,
         } }),
         "replace" => {
             let out: Vec<(Kind, str)> = []

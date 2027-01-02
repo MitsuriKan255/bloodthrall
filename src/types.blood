@@ -103,6 +103,8 @@ pub struct Status {
     pub edits_ok: bool = false,
     pub runs_ok: bool = false,
     pub deletes_ok: bool = false,
+    /// Programs can reach the internet.
+    pub internet: bool = true,
 }
 
 /// What does not need to be asked.
@@ -230,6 +232,11 @@ pub struct Desk {
     pub catalog: str = "",
     /// Folder for temporary files, from TMPDIR.
     pub tmp: str = "/tmp",
+    /// Programs can reach the internet. The launcher says it, because nothing in the sandbox may
+    /// change it. Bloodthrall itself always talks to the provider.
+    pub internet: bool = true,
+    /// What opens each program, when it needs a sandbox of its own to have no internet, or empty.
+    pub opener: str = "",
     /// Folder of the current project inside `root`, or empty.
     pub project: str = "",
     /// "Yes, for this session" given for file changes.

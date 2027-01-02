@@ -205,9 +205,17 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
         4 => models(mut v, skin, s),
         5 => {
             setting(mut v, skin, 0, "Create and change files", "Every change is shown before it is written, and can be undone", .Permit { which: 0, on: permit_level(s, 0) })
-            setting(mut v, skin, 1, "Build, test and run", "Inside the sandbox. An approved program can use the network", .Permit { which: 1, on: permit_level(s, 1) })
+            setting(mut v, skin, 1, "Build, test and run", "Inside the sandbox, ${if s.setup.internet { "with" } else { "without" }} internet access", .Permit { which: 1, on: permit_level(s, 1) })
             setting(mut v, skin, 2, "Delete files", "Only what Undo can bring back. Otherwise it asks", .Permit { which: 2, on: permit_level(s, 2) })
             note(mut v, skin, "when", if has && s.tabs[s.front].queue.len() > 0 { "This session is working. The change takes effect when it finishes." } else { "“This session” is for the one in front. “Always” is for all of them, also after closing the app." })
+            heading(mut v, skin, "h3", "Internet", false)
+            setting(mut v, skin, 30, "Internet access for programs", if s.setup.internet { "What the agent builds and runs can connect to any address" } else { OFFLINE }, Side.Switch { on: s.setup.internet, msg: .Internet { on: !s.setup.internet } })
+            if outdated(s) {
+                let now = if s.tabs[s.front].status.internet { "with" } else { "without" }
+                setting(mut v, skin, 31, "The session in front was opened $now it", "Reopen it to apply the change. The conversation is kept", if can_change(s.tabs[s.front]) { Side.Button { text: "Reopen", msg: .Retry } } else { Side.Plain { text: "Working" } })
+            }
+            note(mut v, skin, "net", "The change applies to Run, and to sessions opened afterwards. What the agent reads, including what a program prints, is always sent to the provider of the model.")
+            told(mut v, skin, s)
             heading(mut v, skin, "h1", "What cannot be changed", false)
             setting(mut v, skin, 20, "Read files and the Blood documentation", "Only inside the work folder", Side.Plain { text: "Allowed" })
             setting(mut v, skin, 21, "Add packages, or change package.blood and AGENTS.md", "These files decide the rules of a project", Side.Plain { text: "Always asks" })
@@ -248,7 +256,7 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
         },
     }
     // On Linux the desktop may have nothing to open a folder, a page or a notification with.
-    if LINUX && s.section != 0 && s.section != 3 { told(mut v, skin, s) }
+    if LINUX && s.section != 0 && s.section != 3 && s.section != 5 { told(mut v, skin, s) }
 }
 /// `bloodthrall 0.5.1` is `0.5.1`.
 fn version_of(text: str) -> str { let parts = text.split(" "); parts[parts.len() - 1].clone() }

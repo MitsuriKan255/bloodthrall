@@ -607,3 +607,23 @@ test "the picked model is found by its place, and the file keeps what was used" 
     assert write_prefs(back) == write_prefs(s.prefs) && back.recent.len() == 1 && back.recent[0].id == "gpt-6-mini" && back.custom == s.prefs.custom && back.places == [("1", "a\"b")]
     assert read_prefs("{\"last\":true,\"recent\":[[1]],\"places\":\"x\"}").last
 }
+
+test "the switch of internet is an order for the launcher, and says which sessions are older" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a/b\",\"internet\":true}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    s.tabs[0].shown.push(Shown { kind: .User, text: "hello" })
+    let _ = open_tab(mut s, "openrouter")
+    let _ = act(mut s, .Show { key: s.tabs[0].key })
+    let _ = act(mut s, .Section { at: 5 })
+    assert s.setup.internet && !outdated(s)
+    let _ = act(mut s, .Internet { on: false })
+    assert s.jobs.len() == 1 && s.jobs[0].args == ["internet", "off"] && s.setup.internet
+    // One that could not be carried out changes nothing.
+    finished(mut s, Job { args: ["internet", "off"], quiet: true }, false, "bloodthrall: no.")
+    assert s.setup.internet && s.told == "bloodthrall: no." && !s.told_ok
+    finished(mut s, Job { args: ["internet", "off"], quiet: true }, true, "Internet access for programs: off")
+    // The one in use stays in view, and the blank one is opened again when it is needed.
+    assert !s.setup.internet && outdated(s) && s.tabs.len() == 1 && s.front == 0 && s.page == .Settings && s.told == ""
+    assert read_setup("internet off\n").internet == false && read_setup("").internet
+}

@@ -333,6 +333,26 @@ def stops_what_it_runs(c):
     assert said.startswith("Ended with code ") and "code 0" not in said and "nothing" in said, said
 
 
+# What only reaches with internet: on macOS, who finds the addresses; on Linux, the rest of the computer.
+PROBE = "import socket,sys; mac = sys.platform == 'darwin'; s = socket.socket(socket.AF_UNIX if mac else socket.AF_INET); print('way out:', 'shut' if s.connect_ex('/private/var/run/mDNSResponder' if mac else ('127.0.0.1', PORT)) else 'open')"
+
+
+def turns_off_internet(c):
+    """The switch is kept out of the sandbox, the session in use says that it is older, and Run follows it at once."""
+    launcher, home = with_launcher(c)
+    python = "/usr/bin/python3" if run.LINUX else sys.executable
+    c.project(run.STARTER.replace("std.os.args()", '["%s", "-c", "%s"]' % (python, PROBE.replace("PORT", c.api.split(":")[2].split("/")[0]))))
+    window(c, launcher, ["idle", "type /project greeter", "key enter", "wait 300", "idle", "key cmd+r", "ran", "wait 300", "output " + c.dir + "/on",
+                         "key cmd+,", "wait 300", "click 95 %d" % (271 - UP), "wait 400", "shot SHOT/internet-1.png", "click 1067 %d" % (347 - UP), "wait 1500", "shot SHOT/internet-2.png",
+                         "key esc", "wait 300", "key cmd+r", "ran", "wait 300", "output " + c.dir + "/off", "shot SHOT/internet-3.png", "quit"], home=home)
+    with open(home + "/.config/bloodthrall/internet") as f:
+        assert f.read() == "off\n"
+    with open(c.dir + "/on") as a, open(c.dir + "/off") as b:
+        said = a.read(), b.read()
+    assert "way out: open" in said[0] and "way out: shut" in said[1], said
+    assert not alive(c), alive(c)
+
+
 def shows_an_estimate(c):
     """What Anthropic costs, over the session and in the list of models, also in a narrow window and with many sessions."""
     window(c, engine(c), ["idle", "type /model opus", "key enter", "wait 300", "idle", "type one", "key enter", "wait 300", "idle", "type /cost", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/cost-1.png",
@@ -474,7 +494,7 @@ def a_linux_desktop(c):
 
 a_linux_desktop.script = [{"text": "It is a señal."}, {"text": "Yes."}]
 
-CASES = [builds_a_program, denies, permissions, two_providers, first_steps, plans_builds_and_runs, stops_what_it_runs, turns_on_a_skill, shows_an_estimate, packaged, a_linux_desktop]
+CASES = [builds_a_program, denies, permissions, two_providers, first_steps, plans_builds_and_runs, stops_what_it_runs, turns_on_a_skill, turns_off_internet, shows_an_estimate, packaged, a_linux_desktop]
 if __name__ == "__main__":
     wanted = sys.argv[2:]
     bad = 0

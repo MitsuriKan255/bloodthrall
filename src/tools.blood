@@ -734,6 +734,7 @@ pub fn run_blood(desk: Desk, project: str, args: Vec<str>, seconds: u64) -> Tool
         let p = blood_project(desk, project)?
         let ran = launch(desk, compiler(desk), args, p.full, seconds)?
         let result = ran.result()
+        if needed_internet(desk, ran) { result.text.push(NO_INTERNET) }
         let about = ""
         if verb == "test" {
             if ran.out.contains("no matching tests") {
@@ -850,6 +851,7 @@ priv fn add_package(mut desk: Desk, project: str, name: str) -> ToolResult
     desk.project = p.rel.clone()
     step(ran.passed(), "${if ran.passed() { "added" } else { "could not add" }} the package $name")
     let result = ran.result()
+    if needed_internet(desk, ran) { result.text.push(NO_INTERNET); say(.Problem, "The package $name has to be downloaded, and programs have no internet access. Change it in the permissions, and open Bloodthrall again.") }
     if ran.out.contains("authority approval required") && ran.out.contains(" grants: ") {
         result.text.push("\nNothing was added yet. Put each `Grant { … }` above, as it is, in the list `grants: [ ]` of package.blood with edit_file (of workspace.blood, if the project belongs to one), then call add_package again. Leave `deps` and package.lock to add_package.")
     }
@@ -1028,6 +1030,20 @@ priv fn Ran.result(r: Ran) -> ToolResult {
     ToolResult { ok: r.passed(), text: if r.out.is_empty() { "$head, no output" } else { "$head\n${cut_middle(r.out, TEXT_MAX)}" } }
 }
 
+/// The command for a program, in the sandbox without internet if it goes in one.
+pub fn command_in(desk: Desk, program: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(if desk.opener.is_empty() { program } else { desk.opener })
+    if !desk.opener.is_empty() { cmd.args = ["--offline", program.clone()] }
+    for a in args { cmd.args.push(a.clone()) }
+    cmd
+}
+
+/// Git says it in one of these ways when it cannot download a package.
+priv fn needed_internet(desk: Desk, ran: Ran) -> bool {
+    !desk.internet && !ran.passed() && ["Could not resolve host", "failed to clone", "unable to access"][..].any({ w => ran.out.contains(w) })
+}
+priv const NO_INTERNET: str = "\nPrograms have no internet access, because the user turned it off in the permissions, and this needed to download something. Packages that were downloaded before still work. Do not look for a way around: tell the user."
+
 priv fn compiler(desk: Desk) -> str { "${desk.home}/.blood/bin/blood" }
 
 /// The beginning and the end of `s`, in at most `max` bytes, which are more than 60.
@@ -1044,8 +1060,7 @@ priv fn cut_middle(s: str, max: u64) -> str {
 /// `local` makes Blood open a project written for an older version.
 priv fn launch(desk: Desk, program: str, args: Vec<str>, cwd: str, seconds: u64, local: bool = false) -> Ran
     needs { std.sys.Process, std.sys.Clock } fails { Refused, Stopped } {
-    let cmd = std.sys.command(program)
-    cmd.args = args.clone()
+    let cmd = command_in(desk, program, args)
     cmd.cwd = cwd.clone()
     let env: Vec<str> = [
         "HOME=${desk.home}",

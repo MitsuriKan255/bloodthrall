@@ -7,6 +7,8 @@ pub const LINUX: bool = std.os.target() is .Linux
 const VAULT: str = if LINUX { "the keyring of your desktop" } else { "the macOS Keychain" }
 const FILES: str = if LINUX { "the file manager" } else { "Finder" }
 const COMPUTER: str = if LINUX { "computer" } else { "Mac" }
+/// What the programs can reach without internet. On Linux each one has a network of its own, and nothing else is in it.
+const OFFLINE: str = if LINUX { "What the agent builds and runs has no network" } else { "What the agent builds and runs can only connect to this Mac" }
 const FONT_LIST: str = if LINUX { "`fc-list : family` prints the ones there are." } else { "Check its name in Font Book." }
 /// How Run ends with a program for the terminal that it could not open. On Linux there is no common way to do it.
 const NO_TERMINAL: str = if LINUX { "To be run in a terminal" } else { "Terminal did not open" }

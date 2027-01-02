@@ -26,7 +26,7 @@ git ls-files -co --exclude-standard -z | xargs -0 tar --no-xattrs --no-mac-metad
     cases= windows=
     if [ "$EMULATED" = yes ]; then
       echo "EMULATED: the sandbox is tested without its filter of system calls, and no program is run with blood run."
-      sed -i "s/ --seccomp 11)/)/" share/sandbox-linux /build/bloodthrall-desktop/Resources/bloodthrall/share/sandbox-linux
+      sed -i "s/ --seccomp 11//" share/sandbox-linux /build/bloodthrall-desktop/Resources/bloodthrall/share/sandbox-linux
       cases=$(python3 -c "import sys; sys.path.insert(0, \"tests\"); import run
 print(*[c.__name__ for c in run.CASES if c.__name__ not in sys.argv[1:]])" a_hostile_program typing_in_the_terminal run_in_the_conversation run_from_the_launcher stop_a_running_program app_approves_nothing_else app_stops_everything)
       windows="builds_a_program denies permissions two_providers first_steps turns_on_a_skill packaged a_linux_desktop"

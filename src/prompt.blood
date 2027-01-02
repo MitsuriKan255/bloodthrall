@@ -79,6 +79,7 @@ pub fn system_prompt(desk: Desk, skills: Vec<Skill>) -> str needs { std.sys.Fs }
     if desk.plan { out.push(PLAN) }
     out.push("\n# Now\n- Mode: ${if desk.plan { "Plan" } else { "Build. You can change files and run programs, even if an earlier message says otherwise" }}.\n- Work folder: ${desk.root}\n")
     let list = projects(desk.root)
+    if !desk.internet { out.push("- The user turned off internet access for programs: the ones you build, test and run only reach this computer, and packages can only be added if they were downloaded before. Do not look for a way around it.\n") }
     out.push(if list.len() == 0 { "- It has no projects yet.\n" } else { "- Projects: ${std.text.join(list, ", ")}\n" })
     if desk.project.len() > 0 {
         out.push("- Current project: ${desk.project}\n")

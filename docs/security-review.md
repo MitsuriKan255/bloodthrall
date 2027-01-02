@@ -28,6 +28,7 @@ None of them may:
 3. Obtain an API key, or cause it to be sent to a server other than the one it belongs to.
 4. Change files or run programs without the approval that the user is asked for, or make the user approve something different from what is shown.
 5. Control the terminal, or the window of Bloodthrall Desktop, through the text they produce.
+6. Connect to another computer, if the user turned off internet access for programs, or turn it on again.
 
 ## How it is built
 
@@ -44,9 +45,10 @@ None of them may:
 
 - The **launcher** is a shell script. It reads the key, cleans the environment and opens the engine in the sandbox: `sandbox-exec` on macOS, `bubblewrap` and a seccomp filter on Linux.
 - The **engine** talks to the provider, shows the questions to the user and carries out the twelve tools of the model. There is no shell tool.
-- **Generated programs** inherit the sandbox of the engine. There is no second sandbox between the two.
+- **Generated programs** inherit the sandbox of the engine. There is no second sandbox between the two, except on Linux with internet access off.
+- **Internet access for programs** is on unless the user turns it off. With it off, on macOS the policy lets only the executable of the engine connect outside, refuses to run that executable again, and allows only the services of the system in a closed list. On Linux, the engine opens each program in another `bubblewrap`, with a network of its own.
 - The **window** is a separate program outside the sandbox. It opens one engine for each tab through the launcher, and both exchange JSON lines.
-- The **key** goes from the Keychain, or the keyring of a Linux desktop, to the engine through a pipe on file descriptor 3, which the engine reads once. The chosen provider and the work folder are stored in `~/.config/bloodthrall`, where the sandbox cannot write.
+- The **key** goes from the Keychain, or the keyring of a Linux desktop, to the engine through a pipe on file descriptor 3, which the engine reads once. The chosen provider, the work folder and the internet access of programs are stored in `~/.config/bloodthrall`, where the sandbox cannot write.
 
 Everything in the work folder and most of `~/.bloodthrall`, including the saved sessions, can be written by a generated program. Whatever reads those files has to treat them as hostile.
 
@@ -136,7 +138,7 @@ Or run a single command in it:
 bt run shell -c 'cat ~/secret.txt .env; echo x > ~/new.txt'
 ```
 
-All three attempts have to fail. A program of your own, in any language, can be copied to `home/work/shell` and started from that shell.
+All three attempts have to fail. To attack the internet access, type `bt internet off` first: from that shell, no other computer can be reached. A program of your own, in any language, can be copied to `home/work/shell` and started from that shell.
 
 There are two differences from an attack during a conversation. No engine is running with a key, and the program has the terminal, as with `/run`. Programs started by the model have no keyboard.
 
@@ -193,6 +195,7 @@ Repeating these attacks is less useful than finding one that is missing.
 | `a_hostile_program` | A program that writes and reads outside its limits, uses the Keychain, other applications or a new namespace, and signals other processes |
 | `typing_in_the_terminal` | Typing commands in the user's terminal with `TIOCSTI` |
 | `other_programs` | Connecting to programs of the same computer that listen on a file, also through links |
+| `no_internet_for_programs`, `internet_for_programs` | With internet access off: addresses, names, services of the system that connect for others, and the engine itself, run again in several ways or with a library inside. Then the same with it on, to know that the attacks work |
 | `run_from_the_launcher` | Project names with links, `..`, options and shell syntax, and the hostile program again |
 | `a_key_for_each_provider`, `several_providers`, `first_run` | Keys sent to another provider, or visible in arguments, files or output |
 | `app_approves_nothing_else` | Forged or repeated answers between the window and the engine |
@@ -208,7 +211,7 @@ These are the points where an outside opinion is most valuable:
 
 1. **macOS policy.** `sandbox.sb` allows everything by default and then denies. What is still allowed that lets a program act outside its limits, directly or through a service of the system?
 2. **Linux sandbox.** Is the seccomp filter correct on both processors, and is anything missing from it? Is there something in `/etc`, `/usr`, `/proc` or `/dev` that should not be visible?
-3. **Engine and generated programs.** They share one sandbox, and the engine has the key in memory and an open network. Can a program obtain the key, or influence the engine, through the files and processes that both can reach?
+3. **Engine and generated programs.** They share one sandbox, and the engine has the key in memory and an open network. Can a program obtain the key, or influence the engine, through the files and processes that both can reach? With internet access off, can it make the engine, or a service of the system, connect for it?
 4. **Window.** What can a hostile engine cause outside the sandbox with the messages that the window accepts?
 5. **Files left behind.** A program can write anything in the work folder. Does Bloodthrall itself later open or run any of it outside the sandbox?
 6. **Approvals.** Can a file change between the moment it is shown and the moment it is written, or look different on the screen from what it contains?

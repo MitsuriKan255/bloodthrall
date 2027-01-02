@@ -57,7 +57,7 @@ pub fn Worker.status(w: Worker) -> Status needs { std.sys.Fs } {
         effort: w.chat.effort.clone(),
         project: w.desk.project.clone(), cost: w.chat.cost, tokens: w.chat.tokens,
         priced: w.shows_cost(), estimated: w.chat.estimated, partial: w.chat.partial, learn: w.desk.learn, plan: w.desk.plan, run: way_to_run(w.desk), blood: installed_blood(w.desk.home),
-        id: w.chat.id.clone(), title: w.chat.title.clone(), edits_ok: w.desk.edits_ok, runs_ok: w.desk.runs_ok, deletes_ok: w.desk.deletes_ok,
+        id: w.chat.id.clone(), title: w.chat.title.clone(), edits_ok: w.desk.edits_ok, runs_ok: w.desk.runs_ok, deletes_ok: w.desk.deletes_ok, internet: w.desk.internet,
     }
 }
 
@@ -678,6 +678,8 @@ priv fn Worker.permissions(mut w: Worker, rest: str) needs { Front, std.sys.Fs }
     list.push("files   Create and change files: ${granted(w.desk.edits_ok, w.desk.always.files)}")
     list.push("\nrun     Build, test and run: ${granted(w.desk.runs_ok, w.desk.always.run)}")
     list.push("\ndelete  Delete files that /undo can restore: ${granted(w.desk.deletes_ok, w.desk.always.delete)}")
+    list.push("\nInternet access for programs: ${if w.desk.internet { "on. They can connect to any address, and send what they can read" } else { "off. They ${if w.desk.opener.is_empty() { "can only connect to this computer" } else { "have no network" }}. What Bloodthrall reads, including what they print, is still sent to the provider of the model" }}")
+    list.push("\n  It is kept outside the sandbox. Change it in the settings of the window, or with: bloodthrall internet ${if w.desk.internet { "off" } else { "on" }}. It applies to conversations opened afterwards.")
     list.push("\nAdd packages, change package.blood or AGENTS.md, delete what /undo cannot restore: always asks")
     list.push("\nTo change one, type /permissions, its name and ask, allow (this session) or always (until you close Bloodthrall). /permissions reset makes all of them ask.")
     say(.Note, move list)

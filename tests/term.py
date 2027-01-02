@@ -9,11 +9,11 @@ TOKEN = re.compile(r"\x1b\[([0-9;:?<>=]*)([ -/]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x
 
 
 class Term:
-    def __init__(self, work, settings, api=None, args=(), cols=100, rows=36, key=None, sandbox=True, cmd=None, env=None, plain=False):
+    def __init__(self, work, settings, api=None, args=(), cols=100, rows=36, key=None, sandbox=True, cmd=None, env=None, plain=False, internet=True):
         self.c, self.r, self.raw, self.rest, self.code = cols, rows, "", "", None
         self.reset()
         if cmd is None:
-            cmd, env = self.command(work, settings, api, args, sandbox, plain)
+            cmd, env = self.command(work, settings, api, args, sandbox, plain, internet)
         pipe = os.pipe() if key else None
         if pipe:
             os.write(pipe[1], key.encode())
@@ -30,11 +30,11 @@ class Term:
         self.size(cols, rows, False)
 
     @staticmethod
-    def command(work, settings, api, args, sandbox=True, plain=False):
+    def command(work, settings, api, args, sandbox=True, plain=False, internet=True):
         env = {"HOME": HOME, "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "TERM": "xterm-256color",
                "COLORTERM": "truecolor", "LANG": "en_US.UTF-8", "TMPDIR": settings + "/tmp",
                "XDG_CACHE_HOME": settings + "/cache", "BLOODTHRALL_WORK": work, "BLOODTHRALL_HOME": settings,
-               "BLOODTHRALL_SHARE": PROGRAM + "/share"}
+               "BLOODTHRALL_SHARE": PROGRAM + "/share", "BLOODTHRALL_INTERNET": "on" if internet else "off"}
         if api:
             env["BLOODTHRALL_API"] = api
             if not plain:
@@ -48,7 +48,7 @@ class Term:
             cmd = [PROGRAM + "/share/sandbox-linux", real, os.path.realpath(settings), PROGRAM, *cmd]
         elif sandbox:
             cmd = ["/usr/bin/sandbox-exec", "-D", "HOME=" + HOME, "-D", "WORK=" + real, "-D", "PARENT=" + os.path.dirname(real),
-                   "-D", "SETTINGS=" + os.path.realpath(settings), "-D", "PROGRAM=" + PROGRAM, "-D", "LOCKS=/private/tmp/blood-locks-%d" % os.getuid(), "-f", PROGRAM + "/share/sandbox.sb", *cmd]
+                   "-D", "SETTINGS=" + os.path.realpath(settings), "-D", "PROGRAM=" + PROGRAM, "-D", "LOCKS=/private/tmp/blood-locks-%d" % os.getuid(), "-D", "INTERNET=" + ("on" if internet else "off"), "-f", PROGRAM + "/share/sandbox.sb", *cmd]
         return cmd, env
 
     def reset(self):
@@ -211,9 +211,9 @@ class Term:
 
 class Pipe:
     """The same program as `Term`, with `--app` and pipes instead of a terminal: reads JSON lines."""
-    def __init__(self, work, settings, api=None, args=(), plain=False, cmd=None, env=None):
+    def __init__(self, work, settings, api=None, args=(), plain=False, cmd=None, env=None, internet=True):
         if cmd is None:
-            cmd, env = Term.command(work, settings, api, ("--app", *args), plain=plain)
+            cmd, env = Term.command(work, settings, api, ("--app", *args), plain=plain, internet=internet)
         self.p = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.pid, self.raw, self.rest, self.messages, self.at, self.ended = self.p.pid, b"", b"", [], 0, False
 

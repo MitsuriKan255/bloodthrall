@@ -56,8 +56,45 @@
 (deny network-outbound (remote unix-socket))
 (allow network-outbound
   (subpath (param "WORK"))
-  (subpath (param "SETTINGS"))
-  (literal "/private/var/run/mDNSResponder"))
+  (subpath (param "SETTINGS")))
+(define names (literal "/private/var/run/mDNSResponder"))
+(define engine (string-append (param "PROGRAM") "/bloodthrall"))
+(if (equal? (param "INTERNET") "on")
+  (allow network-outbound names)
+  ; Without internet for programs, only the engine has it. It is told apart by its file, which nothing
+  ; else can write, link or open again: `sandbox-exec` does it once, and does not work in here. The
+  ; computer itself can still be reached. A rule without a filter, such as the first one, does not
+  ; undo an earlier one that has it: that is why this is not added at the end.
+  (begin
+    (deny network*)
+    (allow network* (remote ip "localhost:*"))
+    (allow network-bind network-inbound (local ip "localhost:*"))
+    (allow network-bind (local unix-socket (subpath (param "WORK"))) (local unix-socket (subpath (param "SETTINGS"))))
+    (allow network-outbound
+      (require-all (process-path engine) (remote ip "*:*"))
+      (require-all (process-path engine) names))
+    (deny process-exec* (literal engine) (literal "/usr/bin/sandbox-exec"))
+    (allow process-exec* (require-all (literal engine) (process-path "/usr/bin/sandbox-exec")))
+    (deny file-link (literal engine))
+    (deny file-mount system-socket hid-control)
+    (deny mach-priv-task-port)
+    ; Services of the system reach the internet for whoever asks: web pages, downloads, names,
+    ; certificates. Only these are left, which do not.
+    (deny mach-lookup)
+    (allow mach-lookup
+      (global-name "com.apple.system.opendirectoryd.libinfo")
+      (global-name "com.apple.system.opendirectoryd.membership")
+      (global-name "com.apple.system.notification_center")
+      (global-name "com.apple.system.logger")
+      (global-name "com.apple.logd")
+      (global-name "com.apple.diagnosticd")
+      (global-name "com.apple.bsd.dirhelper")
+      ; What a window of its own needs to be drawn.
+      (global-name "com.apple.windowserver.active")
+      (global-name "com.apple.CARenderServer")
+      (global-name "com.apple.windowmanager.server")
+      (global-name "com.apple.coreservices.launchservicesd")
+      (xpc-service-name "com.apple.MTLCompilerService"))))
 
 ; A terminal accepts a system call that types commands in it as if the user had, for the shell to
 ; run later, outside the sandbox.

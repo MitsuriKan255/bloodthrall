@@ -20,7 +20,7 @@ A coding agent for the Blood language, written in Blood 0.0.30. It comes in two 
 
 ## Parts
 
-- `bin/bloodthrall`: the command. Asks for the folder, the provider and the key the first time, then opens the program in its sandbox. `--app --provider <id or address>` opens the engine with one provider without changing the default, `models <id or address>` verifies its key and prints its models, and `key [provider]` saves the key of any of them. `run [--terminal] [--] <project>` runs a program in the same sandbox, without provider or key.
+- `bin/bloodthrall`: the command. Asks for the folder, the provider and the key the first time, then opens the program in its sandbox. `--app --provider <id or address>` opens the engine with one provider without changing the default, `models <id or address>` verifies its key and prints its models, and `key [provider]` saves the key of any of them. `run [--terminal] [--] <project>` runs a program in the same sandbox, without provider or key. `internet [on|off]` decides whether programs have internet.
 - `src/main.blood`: start, arguments, key, and the three threads (screen, animation, worker).
 - `src/app.blood`: `--app`, the engine of the desktop window: JSON lines on standard input and output instead of a screen.
 - `src/agent.blood`: the conversation loop, slash commands, limits, and the check and test it always runs.
@@ -46,6 +46,7 @@ A coding agent for the Blood language, written in Blood 0.0.30. It comes in two 
 - `BLOODTHRALL_BIN` (the launcher to open) and `BLOODTHRALL_DRIVE` (orders that move the window, in `desktop/src/drive.blood`) are only for the tests of the window.
 - In Plan, the engine offers the model only the tools of `PLAN_TOOLS` and refuses the rest in `dispatch`. A new tool is not for Plan unless it changes and runs nothing. The instructions of the model are not the limit.
 - Run is an action of the user, never of the model. The window runs projects only through `bloodthrall run`, which checks the name inside the sandbox.
+- With internet off for programs, only the engine connects outside. On macOS `sandbox.sb` decides it by the path of its executable, so nothing else may run that file, and the services of the system go in a closed list: add one only after checking that it does not connect for others. On Linux the engine opens every program through `command_in`, in a second sandbox (`sandbox-linux --offline`). A system where it cannot be guaranteed refuses to turn it off.
 - Which optional skills are on is a setting that the sandbox can write, so it only chooses among the ones of `share/catalog`. Do not say that a skill is verified beyond what `tests/skills.py` checks.
 - Each key belongs to one provider and is never sent to another. One program has one provider and one key: to change the provider of a conversation, the window opens another program, which resumes the session. The chosen provider is stored where the sandbox cannot write.
 - The provider of each session is kept in `desktop.json`, outside the sandbox. Never take it from a file that the sandbox can write.

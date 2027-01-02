@@ -69,7 +69,7 @@ pub enum Wish { Copy { text: str }, Open { url: str }, Reveal { path: str }, Not
 pub struct Provider { pub id: str, pub name: str, pub about: str, pub keys: str = "", pub key: str = "" }
 
 /// What `bloodthrall status` says. `keys` is the page where the keys of this provider are made.
-pub struct Setup { pub known: bool = false, pub folder: str = "", pub address: str = "", pub provider: str = "", pub key: str = "", pub keys: str = "", pub version: str = "", pub blood: bool = true, pub providers: Vec<Provider> = [] }
+pub struct Setup { pub known: bool = false, pub folder: str = "", pub address: str = "", pub provider: str = "", pub key: str = "", pub keys: str = "", pub version: str = "", pub blood: bool = true, pub providers: Vec<Provider> = [], pub internet: bool = true }
 /// Which of the known ones is in use. Any other address is `.None`.
 pub fn Setup.current(x: Setup) -> Option<u64> { x.providers.find_index { p => p.name == x.provider } }
 
@@ -215,6 +215,7 @@ pub enum Msg {
     CopyRun,
     Skill { name: str, on: bool },
     Permit { which: u64, level: u64 },
+    Internet { on: bool },
     Provider { name: str },
     Address { text: str },
     Elsewhere,
@@ -525,6 +526,7 @@ pub fn read_setup(text: str) -> Setup {
             "key" => out.key = value,
             "keys" => out.keys = value,
             "version" => out.version = value,
+            "internet" => out.internet = value != "off",
             "known" => { let p = value.split("|"); if p.len() == 5 { out.providers.push(Provider { id: p[0].clone(), name: p[1].clone(), about: p[2].clone(), keys: p[3].clone(), key: p[4].clone() }) } },
             _ => {},
         }
@@ -628,6 +630,19 @@ fn refresh(mut s: State) {
     s.page = page
 }
 
+/// The same for a change that does not touch the sessions in use: the one in view stays.
+fn renew(mut s: State) {
+    if s.tabs.len() == 0 { return }
+    let front = s.tabs[s.front].key
+    s.tabs.retain { t => !is_blank(t) }
+    let page = s.page
+    if place_of(s, front) is .Some(at) { s.front = at } else { let provider = default_of(s); let _ = open_tab(mut s, provider) }
+    s.page = page
+}
+
+/// The session in front was opened with the other setting of internet, which it keeps.
+pub fn outdated(s: State) -> bool { s.front < s.tabs.len() && s.tabs[s.front].greeted && s.tabs[s.front].dead.len() == 0 && s.tabs[s.front].status.internet != s.setup.internet }
+
 /// The field of the key only ever holds dots, so the key is not in the window's text nor in what
 /// a screen reader gets. This is the key after an edit that left `now` in the field.
 pub fn unmasked(key: str, now: str) -> str {
@@ -680,6 +695,7 @@ pub fn finished(mut s: State, job: Job, ok: bool, text: str) {
     if ok {
         s.told = if what == "key" { "The key was saved." } else { "" }
         s.jobs.push(Job { args: ["status"], quiet: job.quiet })
+        if what == "internet" { s.setup.internet = job.args[1] != "off"; renew(mut s) }
         if what == "key" && job.args.len() > 1 {
             let provider = job.args[1].clone()
             if known_at(s, provider) is .Some(i) { s.setup.providers[i].key = "saved" }
@@ -908,6 +924,8 @@ fn carry(mut s: State, move msg: Msg) -> bool {
                 else if was { permit(mut s, i, which, "ask") }
             }
         },
+        // It is kept by the launcher, where the sandbox cannot write.
+        .Internet { on } => { if !s.working { run_job(mut s, ["internet", if on { "on" } else { "off" }], "", true) } },
         // In the first steps it is chosen. Afterwards it is only looked at: using one of its models chooses it.
         .Provider { name } => {
             s.elsewhere = false
