@@ -51,7 +51,7 @@ The <code>bloodthrall</code> command, for working entirely in the terminal.<br><
 </p>
 
 > [!WARNING]
-> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.5.1 targets **Blood 0.0.30**.
+> Bloodthrall is at an early stage of development, as is Blood itself. Version 0.6.0 targets **Blood 0.0.30**.
 
 ## Features
 

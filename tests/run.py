@@ -1171,7 +1171,7 @@ def install_desktop_linux(c):
         if shutil.which("desktop-file-validate"):
             subprocess.run(["desktop-file-validate", menu], check=True)
         v = subprocess.run([place + "/Resources/bloodthrall/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.5.1" and not os.path.exists(home + "/.local/bin/bloodthrall"), v
+        assert v.stdout.strip() == "0.6.0" and not os.path.exists(home + "/.local/bin/bloodthrall"), v
         assert subprocess.run([command], env={"HOME": home, "PATH": "/usr/bin:/bin"}).returncode == 0
     finally:
         web.terminate()
@@ -1287,7 +1287,7 @@ def install_desktop(c):
             r = go("--desktop")
             assert r.returncode == 0 and "Bloodthrall Desktop is in " + place in r.stdout and os.listdir(folder) == ["Bloodthrall.app"], r
         v = subprocess.run([place + "/Contents/Resources/bloodthrall/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.5.1" and not os.path.exists(home + "/.local"), v
+        assert v.stdout.strip() == "0.6.0" and not os.path.exists(home + "/.local"), v
         assert c.dir not in subprocess.run(["mount"], capture_output=True, text=True).stdout
     finally:
         web.terminate()
@@ -1336,7 +1336,7 @@ def install(c):
             assert os.readlink(home + "/.local/bin/bloodthrall") == app + "/bin/bloodthrall"
             assert os.listdir(home + "/.local/share") == ["bloodthrall"]
         v = subprocess.run([home + "/.local/bin/bloodthrall", "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-        assert v.stdout.strip() == "0.5.1" and not v.stderr, v
+        assert v.stdout.strip() == "0.6.0" and not v.stderr, v
         toolchain = home + "/.blood/toolchains/v0.0.27"
         os.makedirs(toolchain)
         os.makedirs(home + "/.blood/bin")
@@ -1812,7 +1812,7 @@ def app_launcher(c):
         assert why in said, said
 
     openrouter = "https://openrouter.ai/api/v1"
-    assert status() == {"folder": "", "address": openrouter, "provider": "OpenRouter", "key": "missing", "version": "0.5.1", "internet": "on"}
+    assert status() == {"folder": "", "address": openrouter, "provider": "OpenRouter", "key": "missing", "version": "0.6.0", "internet": "on"}
     refused("no work folder")
     run("folder", home + "/projects")
     assert status()["folder"] == home + "/projects"
@@ -1867,7 +1867,7 @@ def app_launcher(c):
     assert status()["key"] == "unneeded"
     with open(home + "/.config/bloodthrall/provider", "w") as f:
         f.write("http://evil.test/v1\n")
-    assert status() == {"folder": home + "/projects", "address": "", "provider": "", "key": "missing", "version": "0.5.1", "internet": "off"}
+    assert status() == {"folder": home + "/projects", "address": "", "provider": "", "key": "missing", "version": "0.6.0", "internet": "off"}
     refused("saved provider cannot be used")
     run("key", "--stdin", given="sk-good-1234\n", code=1)
     shutil.rmtree(home + "/projects")

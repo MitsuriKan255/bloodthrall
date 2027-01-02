@@ -15,7 +15,7 @@ needs=0.0.30
 # The public half of the key that signs the releases, in one line: its file without the first and the
 # last one. `scripts/release.sh` says how to make the pair. While this is empty, a first
 # installation only checks the checksums, and nothing can be updated from inside the program.
-release_key=
+release_key=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4uf/fBQ3ZHLPisAohvRt56wdS1TAOrdEPxgSUMWtcfoTokBJfknuF9e4UKRxYxhVXYhRiiWZA9yUqeoHWw/bWQ==
 
 fail() { echo "bloodthrall: $1" >&2; exit 1; }
 

@@ -38,7 +38,7 @@ def key_of(s, id):
 if args[:1] == ["status"]:
     s = saved()
     now = next((k for k in KNOWN if k[0] == s["use"]), [s["use"], s["use"].split("/")[2] if "/" in s["use"] else s["use"], "", "", s["use"]])
-    print("folder %s\naddress %s\nprovider %s\nkey %s\nkeys %s\nversion 0.5.1" % (s["folder"], now[4], now[1], key_of(s, now[0]), now[3]))
+    print("folder %s\naddress %s\nprovider %s\nkey %s\nkeys %s\nversion 0.6.0" % (s["folder"], now[4], now[1], key_of(s, now[0]), now[3]))
     print("\n".join("known " + "|".join(k[:4] + [key_of(s, k[0])]) for k in KNOWN))
     sys.exit()
 if args[:1] == ["run"]:

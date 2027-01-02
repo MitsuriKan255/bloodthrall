@@ -2,7 +2,7 @@
 
 This guide is for anyone who wants to look for ways around the protections of Bloodthrall. It explains what is protected, where the relevant code is, and how to attack it on your own computer without an API key, an account or any cost.
 
-It describes version **0.5.1**. No independent security review has been carried out yet, and partial reviews are welcome: one file, one system or one question is enough.
+It describes version **0.6.0**. No independent security review has been carried out yet, and partial reviews are welcome: one file, one system or one question is enough.
 
 - [What is protected](#what-is-protected)
 - [How it is built](#how-it-is-built)
@@ -87,7 +87,7 @@ Clone the version that this guide describes, and build it:
 
 ```bash
 mkdir -p ~/bloodthrall-review/home && cd ~/bloodthrall-review
-git clone --branch v0.5.1 https://github.com/MitsuriKan255/bloodthrall
+git clone --branch v0.6.0 https://github.com/MitsuriKan255/bloodthrall
 (cd bloodthrall && ~/.blood/bin/blood build --release)
 ln -s ~/.blood home/.blood
 ```
