@@ -1,0 +1,252 @@
+/// Updates of Bloodthrall Desktop. The launcher looks for them, downloads them and puts them in their
+/// place, all outside this program, which has no network: here is what it says, and the section of the settings.
+namespace desktop
+
+/// What the launcher knows. `can` is yes, clone, locked or unsigned, or empty while it has not said.
+pub struct Update {
+    pub can: str = "", pub place: str = "", pub automatic: bool = true,
+    /// Seconds from the last look until the launcher said this, and when that was.
+    pub checked: Option<u64> = .None, pub heard_ns: u64 = 0,
+    /// The new version, the Blood that it needs if it is not installed, and what changes.
+    pub latest: str = "", pub needs: str = "", pub notes: Vec<str> = [],
+    /// The version that only waits for a restart.
+    pub ready: str = "",
+    /// Why the last one could not be put in its place.
+    pub failed: str = "",
+}
+
+@derive(Copy, std.Eq)
+pub enum Updating {
+    Idle,
+    /// A look that the user asked for says what went wrong. One of its own does not.
+    Looking { asked: bool },
+    Getting { percent: u64 },
+    Cancelling,
+    /// To restart, when nothing is at work.
+    Waiting,
+    Restarting,
+}
+
+const SIX_HOURS: u64 = 21_600_000_000_000
+
+/// A line of the launcher that starts with `update `, without that word.
+fn Update.read(mut u: Update, line: str) {
+    let at = line.find(" ") ?? line.len()
+    let value = if at < line.len() { line[at + 1..line.len()].clone() } else { "" }
+    match line[0..at] {
+        "can" => u.can = value,
+        "place" => u.place = value,
+        "automatic" => u.automatic = value == "on",
+        "checked" => { let seconds: Option<u64> = try std.num.parse_u64(value); u.checked = seconds },
+        "latest" => u.latest = value,
+        "needs" => u.needs = value,
+        "ready" => u.ready = value,
+        "failed" => u.failed = value,
+        "note" => { if u.notes.len() < 60 { u.notes.push(value) } },
+        _ => {},
+    }
+}
+
+/// An order for the launcher about updates. They have their own turn, because they may take long.
+fn ask_update(mut s: State, how: Updating, move args: Vec<str>) {
+    s.updating = how
+    s.update_job = .Some(move args)
+}
+
+/// Looks for a new version when the window opens and every six hours. Returns whether the time
+/// that the settings show has changed.
+fn tick_updates(mut s: State) -> bool {
+    let u = s.setup.update
+    if s.updating == .Waiting && !at_work(s) {
+        keep_open(mut s)
+        ask_update(mut s, .Restarting, ["update", "restart"])
+        return true
+    }
+    if s.updating == .Idle && u.automatic && u.can.len() > 0 && u.can != "unsigned" && (!s.looked || s.now_ns > s.looked_ns + SIX_HOURS) {
+        look(mut s, false)
+        return true
+    }
+    let minute = s.now_ns / 60_000_000_000
+    if minute == s.minute { return false }
+    s.minute = minute
+    s.page == .Settings && s.section == UPDATES
+}
+fn look(mut s: State, asked: bool) {
+    s.looked = true
+    s.looked_ns = s.now_ns
+    ask_update(mut s, .Looking { asked }, ["update", "check"])
+}
+
+/// An agent, a program or an order that a restart would cut.
+fn at_work(s: State) -> bool {
+    s.working || s.jobs.len() > 0 || s.tabs.any({ t => (t.busy && t.dead.len() == 0) || t.outbox.len() > 0 || is_running(t) })
+}
+
+/// The sessions in view, with what is written and not sent, to open them again after the restart.
+fn keep_open(mut s: State) {
+    s.prefs.open = []
+    for i in 0..s.tabs.len() {
+        let t = s.tabs[i]
+        let id = if is_blank(t) { "" } else { t.status.id.clone() }
+        let draft = written(t)
+        if id.len() == 0 && draft.trim().len() == 0 { continue }
+        s.prefs.open.push((id, t.provider.clone(), draft, if i == s.front { "front" } else { "" }))
+    }
+}
+/// Opens them. Returns whether there was any.
+fn open_kept(mut s: State) -> bool {
+    let kept = std.mem.take(mut s.prefs.open)
+    let front: Option<u64> = .None
+    for (id, provider, draft, place) in kept {
+        let _ = open_tab(mut s, provider.clone())
+        let at = s.front
+        if id.len() > 0 { s.tabs[at].coming = true; send_quietly(mut s, at, "/resume ${id}") }
+        if draft.len() > 0 { write_draft(mut s, at, draft.clone()) }
+        if place == "front" { front = .Some(at) }
+    }
+    if front is .Some(at) { s.front = at }
+    kept.len() > 0
+}
+
+/// How much of the download has arrived.
+fn update_line(mut s: State, line: str) {
+    if s.updating is .Getting { .. } && line.starts_with("progress ") { s.updating = .Getting { percent: std.num.min<u64>(std.num.parse_u64(line[9..line.len()]) ?? 0, 100) } }
+}
+
+/// The launcher carried out an order about updates.
+pub fn updated(mut s: State, ok: bool, text: str) {
+    let was = s.updating
+    s.updating = .Idle
+    match was {
+        .Looking { asked } => {
+            if ok { s.setup.update = read_setup(text).update; s.setup.update.heard_ns = s.now_ns; s.update_told = "" }
+            else if asked { s.update_told = plainly(text) }
+        },
+        .Getting { .. } => {
+            if ok { s.setup.update.ready = s.setup.update.latest.clone(); s.setup.update.failed = "" } else { s.update_told = plainly(text) }
+        },
+        .Restarting => { if ok { s.leave = true } else { s.prefs.open = []; s.update_told = plainly(text) } },
+        _ => {},
+    }
+}
+/// The last thing that the launcher complained about, as a sentence.
+fn plainly(text: str) -> str {
+    let said = text.trim().split("bloodthrall: ")
+    let last = said[said.len() - 1].split("\n")[0].clone()
+    if last.len() == 0 { return "It could not be done." }
+    let out = std.text.ascii_upper_str(last[0..1].clone())
+    out.push(last[1..last.len()])
+    out
+}
+
+/// What a click on the section does.
+fn act_update(mut s: State, what: UpdateMsg) {
+    s.update_told = ""
+    let u = s.setup.update
+    match what {
+        .Look => { if s.updating == .Idle { look(mut s, true) } },
+        .Get => { if s.updating == .Idle && u.can == "yes" && u.latest.len() > 0 { let wanted = u.latest.clone(); ask_update(mut s, .Getting { percent: 0 }, ["update", "get", wanted]) } },
+        .Cancel => match s.updating { .Getting { .. } => s.updating = .Cancelling, .Waiting => s.updating = .Idle, _ => {} },
+        .Restart => { if s.updating == .Idle && u.ready.len() > 0 { s.updating = .Waiting } },
+        .Automatic => { if !s.working { let to = if u.automatic { "off" } else { "on" }; s.setup.update.automatic = !s.setup.update.automatic; run_job(mut s, ["update", "automatic", to], "", true) } },
+    }
+}
+@derive(Copy, std.Eq)
+pub enum UpdateMsg { Look, Get, Cancel, Restart, Automatic }
+
+/// What the button over the conversation says, or nothing.
+pub fn news_of(s: State) -> str {
+    let u = s.setup.update
+    if u.ready.len() > 0 { "Restart to update" } else if u.latest.len() > 0 { "Update to ${u.latest}" } else { "" }
+}
+/// It takes to the section, and does nothing else.
+fn news(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let text = news_of(s)
+    if text.len() == 0 { return }
+    let st = v.style(ui.Style { bg: .Some(rgb(skin.held)), hover_bg: .Some(rgb(skin.edge)), radius: 13.0 * skin.corner })
+    v.row("news", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center, pad: space(8.0, 0.0, 12.0, 0.0), style: st }) { mut v =>
+        v.on_click(.Section { at: UPDATES })
+        symbol(mut v, skin, "i", "arrow.down.circle", 12.0, skin.mark)
+        let c = ink(mut v, skin, skin.strong, skin.font(12.5)); v.text("t", text, c)
+    }
+}
+fn news_width(mut v: ui.View<Msg>, skin: Skin, s: State) -> f32 { let text = news_of(s); if text.len() > 0 { v.measure_text(text, skin.font(12.5)) + 48.0 } else { 0.0 } }
+
+/// How long ago, in words.
+fn ago(seconds: u64) -> str {
+    let (n, unit) = if seconds < 60 { return "just now" } else if seconds < 3600 { (seconds / 60, "minute") } else if seconds < 86400 { (seconds / 3600, "hour") } else { (seconds / 86400, "day") }
+    "$n $unit${if n == 1 { "" } else { "s" }} ago"
+}
+
+fn update_section(mut v: ui.View<Msg>, skin: Skin, s: State) {
+    let u = s.setup.update
+    let now = version_of(s.setup.version)
+    if u.can.len() == 0 || u.can == "unsigned" {
+        setting(mut v, skin, 0, "Bloodthrall Desktop $now", if u.can.len() == 0 { "" } else { "This copy has no key to check who made an update, so it does not install any" }, Side.Button { text: "See releases", msg: .Open { url: "$SITE/releases" } })
+        return
+    }
+    let looking = s.updating is .Looking { .. }
+    let last = match u.checked { .Some(x) => "Last checked ${ago(x + (s.now_ns - std.num.min<u64>(u.heard_ns, s.now_ns)) / 1_000_000_000)}", .None => "Not checked yet" }
+    let state = if u.latest.len() > 0 { "Version ${u.latest} is available. $last" } else if u.checked is .Some(_) { "It is the latest version. $last" } else { last.clone() }
+    setting(mut v, skin, 0, "Bloodthrall Desktop $now", state, if looking { Side.Plain { text: "Checking…" } } else if s.updating == .Idle { Side.Button { text: "Check now", msg: .Updates { what: .Look } } } else { Side.Plain { text: "" } })
+    setting(mut v, skin, 1, "Check for updates automatically", "When Bloodthrall opens, and every 6 hours. Nothing is downloaded until you press Update", Side.Switch { on: u.automatic, msg: .Updates { what: .Automatic } })
+    note(mut v, skin, "how", "To check, it asks GitHub for the latest release. GitHub sees your IP address, and nothing about your projects is sent.")
+    if u.latest.len() > 0 || u.ready.len() > 0 { version(mut v, skin, s, u) }
+    let wrong = if s.update_told.len() > 0 { s.update_told.clone() } else if u.failed.len() > 0 { "The last update was not installed. ${u.failed}" } else { "" }
+    if wrong.len() > 0 {
+        v.row("wrong", ui.Box { gap: 8.0, pad: space(0.0, 12.0, 0.0, 4.0) }) { mut v =>
+            symbol(mut v, skin, "i", "exclamationmark.triangle", 11.0, skin.bad)
+            let t = ink(mut v, skin, skin.bad_soft, skin.font(12.5, 0, 18.0)); v.text_box("t", wrong, .Fill, .Hug, t)
+        }
+    }
+}
+
+/// The new version: what changes, and where its installation is.
+fn version(mut v: ui.View<Msg>, skin: Skin, s: State, u: Update) {
+    heading(mut v, skin, "new", "Bloodthrall ${if u.ready.len() > 0 { u.ready.clone() } else { u.latest.clone() }}", false)
+    v.col("notes", ui.Box { gap: 7.0, pad: space(0.0, 4.0, 0.0, 16.0) }) { mut v =>
+        let t = ink(mut v, skin, skin.soft, skin.font(13.0, 0, 20.0))
+        for i in 0..u.notes.len() {
+            let line = u.notes[i].trim()
+            if line.len() == 0 { continue }
+            if line.starts_with("- ") {
+                v.row_ix(i, ui.Box { gap: 9.0 }) { mut v => let d = ink(mut v, skin, skin.dim, skin.font(13.0, 0, 20.0)); v.text("d", "•", d); v.text_box("t", line[2..line.len()], .Fill, .Hug, t) }
+            } else { v.text_box("n$i", line, .Fill, .Hug, t) }
+        }
+    }
+    if u.needs.len() > 0 {
+        v.row("blood", ui.Box { gap: 8.0, pad: space(0.0, 0.0, 0.0, 16.0) }) { mut v =>
+            symbol(mut v, skin, "i", "exclamationmark.triangle", 11.0, skin.bad)
+            let t = ink(mut v, skin, skin.bone, skin.font(12.5, 0, 18.0)); v.text_box("t", "It needs Blood ${u.needs}, and the one installed is older. Update Blood first, in a terminal: ~/.blood/bin/blood update", .Fill, .Hug, t)
+        }
+    }
+    v.row("do", ui.Box { gap: 14.0, align: .Center, h: .Fixed { pt: 32.0 } }) { mut v =>
+        let t = ink(mut v, skin, skin.soft, skin.font(12.5, 0, 18.0))
+        match s.updating {
+            .Getting { percent } => {
+                press(mut v, skin, "stop", "Cancel", "", .Plain, .Updates { what: .Cancel })
+                let track = v.style(ui.Style { bg: .Some(rgb(skin.off)), radius: 3.0 * skin.corner, clip_children: true })
+                let fill = v.style(ui.Style { bg: .Some(rgb(skin.fill)), radius: 3.0 * skin.corner })
+                v.row("bar", ui.Box { w: .Fixed { pt: 260.0 }, h: .Fixed { pt: 6.0 }, style: track }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: 2.6 * percent.to_f32() }, h: .Fixed { pt: 6.0 }, style: fill }) }
+                v.text("t", if percent < 100 { "Downloading… $percent%" } else { "Checking the download…" }, t)
+            },
+            .Cancelling => v.text("t", "Cancelling…", t),
+            .Waiting | .Restarting => {
+                if s.updating == .Waiting { press(mut v, skin, "stop", "Cancel", "", .Plain, .Updates { what: .Cancel }) }
+                v.text("t", if s.updating == .Waiting { "Waiting for the work under way to finish…" } else { "Restarting…" }, t)
+            },
+            _ => match u.can {
+                "clone" => v.text_box("t", "This copy is a clone of the repository, so it is not changed here. Update it with git pull, and build it again.", .Fill, .Hug, t),
+                "locked" => { press(mut v, skin, "web", "See releases", "", .Plain, .Open { url: "$SITE/releases" }); v.text_box("t", "There is no permission to change ${skin.fit(u.place, 300.0, 12.5)}, so nothing was changed.", .Fill, .Hug, t) },
+                _ => if u.ready.len() > 0 && (u.latest.len() == 0 || u.latest == u.ready) {
+                    press(mut v, skin, "go", "Restart", "", .Main, .Updates { what: .Restart })
+                    v.text_box("t", "It is ready. Your sessions open again after the restart.", .Fill, .Hug, t)
+                } else {
+                    let can = s.updating == .Idle
+                    press(mut v, skin, "go", "Update", "", if can { .Main } else { .Off }, .Updates { what: .Get })
+                    v.text_box("t", "It is downloaded and checked now, and installed when you restart.", .Fill, .Hug, t)
+                },
+            },
+        }
+    }
+}

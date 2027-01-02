@@ -45,7 +45,7 @@
 
 <dl class="limits">
   <div><dt>This website</dt><dd>No accounts, forms, cookies or analytics. The company that hosts it processes your IP address to deliver the pages.</dd></div>
-  <div><dt>The program</dt><dd>No telemetry. What you write, and the files the model reads, go to the model provider you choose, or stay on your computer if you use a local model.</dd></div>
+  <div><dt>The program</dt><dd>No telemetry. It asks GitHub for new versions, which you can turn off. What you write, and the files the model reads, go to the model provider you choose, or stay on your computer if you use a local model.</dd></div>
 </dl>
 
 <section id="who">
@@ -73,7 +73,7 @@
   <ul class="plain">
     <li>Your projects, in the work folder you choose.</li>
     <li>Sessions, settings, skills and instructions, in <code>~/.bloodthrall</code>. Sessions are saved as plain text and include your requests and the files the model read.</li>
-    <li>The chosen provider, the work folder and whether programs have internet access, in <code>~/.config/bloodthrall</code>. Desktop also keeps there its appearance, the last models you used and which provider each session used.</li>
+    <li>The chosen provider, the work folder, whether programs have internet access and what is known about updates, in <code>~/.config/bloodthrall</code>. Desktop also keeps there its appearance, the last models you used and which provider each session used.</li>
     <li>API keys, in the macOS Keychain or in the keyring of your Linux desktop.</li>
   </ul>
   <h3>What is sent, and to whom</h3>
@@ -83,6 +83,7 @@
     <li>Opening the list of models or the provider settings of Desktop contacts each provider whose key you have saved, to verify the key and get its list of models. It sends the key of that provider and nothing of your conversations. It also looks for Ollama and LM Studio on your computer.</li>
     <li>With OpenRouter, the request also reaches the company that runs the selected model. Bloodthrall asks OpenRouter to use only providers that do not collect data. Read the <a href="https://openrouter.ai/privacy">privacy policy of OpenRouter</a> and the terms of the model.</li>
     <li>With Ollama, LM Studio or another server on your computer, requests do not leave it.</li>
+    <li>To GitHub, when Bloodthrall opens and, while Desktop stays open, every six hours, a request to know if there is a new version. GitHub receives your IP address and the name of the program that makes the request, and nothing of your projects, your conversations or your keys. A new version is downloaded only when you ask for it. To stop these requests, turn off “Check for updates automatically” in Settings › Updates, or type <code>bloodthrall update automatic off</code>.</li>
   </ul>
   <p>A program that Bloodthrall builds can connect to the internet once you allow it to run, or run it yourself, unless you turn off internet access for programs in the permissions. Read its code first.</p>
   <p>Do not put passwords, keys or other people’s personal data in your requests, or in files the model may read, unless your provider is allowed to process them.</p>

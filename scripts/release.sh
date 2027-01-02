@@ -1,7 +1,7 @@
 #!/bin/zsh -f
-# Builds the files of a release in `.blood/release`. It publishes nothing. It runs on a Mac, and
-# needs Docker to build the ones for Linux. `release.sh linux` only makes those, and with
-# `linux-arm64` or `linux-x86_64`, only the ones of that processor.
+# Builds the files of a release in `.blood/release`, and signs their list with `sign.sh`. It
+# publishes nothing. It runs on a Mac, and needs Docker to build the ones for Linux. `release.sh
+# linux` only makes those, and with `linux-arm64` or `linux-x86_64`, only the ones of that processor.
 set -eu
 cd ${0:A:h:h}
 only=${1-}
@@ -18,7 +18,7 @@ pack() {
   local stage=$out/$1/bloodthrall
   local licenses=$stage/licenses
   mkdir -p $licenses
-  cp -R bin share LICENSE TRADEMARKS.md README.md $stage/
+  cp -R bin share install.sh LICENSE TRADEMARKS.md README.md $stage/
   cp $2 $stage/bloodthrall
   cp $3/LICENSE $licenses/LICENSE.blood
   cp $3/THIRD-PARTY-NOTICES.md $3/UNICODE-LICENSE.txt $licenses/
@@ -81,6 +81,10 @@ for name platform in linux-arm64 linux/arm64 linux-x86_64 linux/amd64; do
   pack_window $name $out/$name/from
 done
 
-cd $out
-shasum -a 256 bloodthrall-*.(tar.gz|dmg)(N) > SHA256SUMS.txt
-print "Bloodthrall $version is ready in $out"
+if [[ -n $only ]]; then
+  print "The files for $only are in $out. They are only a part of a release, so there is no list of them."
+  exit
+fi
+# It asks for the password of the key. If it fails, it can be repeated without building again.
+sh scripts/sign.sh $out
+print "Bloodthrall $version is ready in $out. Publish all the files that are not folders, with the tag v$version."

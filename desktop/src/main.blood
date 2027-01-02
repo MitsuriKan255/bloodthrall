@@ -22,6 +22,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        // The start screen has nothing else up there.
+        if s.page == .Session && s.front < s.tabs.len() && at_start(s) && news_of(s).len() > 0 { v.row("corner", ui.Box { h: .Hug, justify: .End, pad: space(0.0, 9.0, 12.0, 0.0) }) { mut v => news(mut v, skin, s) } }
         if s.finding { palette(mut v, skin, s) }
         if s.picking && s.front < s.tabs.len() { picker(mut v, skin, s, s.tabs[s.front]) }
     }
@@ -232,6 +234,8 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
     let engines: Vec<Engine> = []
     // One at most.
     let errands: Vec<Errand> = []
+    // The one about updates, which may take long.
+    let updater: Vec<Engine> = []
     let lookups: Vec<Lookup> = []
     let helpers: Vec<Helper> = []
     // Desktop by itself does not add the command to the terminal.
@@ -295,6 +299,25 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
                 s.has_blood = std.sys.Fs.exists("$home/.blood/bin/blood") ?? false
                 finished(mut s, job, ok, said)
                 changed = true
+            }
+        }
+        // The same about updates. Closing its input cancels it.
+        let order = std.mem.take(mut s.update_job)
+        if move order is .Some(args) {
+            match start_program(bin, args) {
+                .Some(child) => updater.push(Engine { key: 0, child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }),
+                .None => updated(mut s, false, "Bloodthrall is not installed correctly."),
+            }
+            changed = true
+        }
+        if updater.len() > 0 {
+            if s.updating == .Cancelling { updater[0].child.close_stdin() }
+            let open = listen(mut updater[0])
+            if s.updating is .Getting { .. } { for l in lines(mut updater[0].out) { update_line(mut s, l); changed = true } }
+            listen_errors(mut updater[0])
+            if !open {
+                let done: Option<Engine> = try updater.pop()
+                if move done is .Some(e) { let (ok, said) = result_of(move e); updated(mut s, ok, said); changed = true }
             }
         }
         // Questions about the models, several at the same time: one provider may be slow.
@@ -443,8 +466,9 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
             let _ = r.send(mut s, ui.app.MAIN, Msg.Nothing) { mut _s, move _m, mut c => c.focus(field) }
         }
 
+        if s.leave { break }
         if drive.step(mut r, s) { changed = true }
-        let busy = errands.len() > 0 || lookups.len() > 0 || programs.len() > 0 || s.tabs.find_index({ t => t.busy }) is .Some(_)
+        let busy = errands.len() > 0 || updater.len() > 0 || lookups.len() > 0 || programs.len() > 0 || s.tabs.find_index({ t => t.busy }) is .Some(_)
         r.set_idle_wait_ms(if busy { 33 } else { 150 })
         if changed { r.invalidate_all() }
     }
@@ -457,6 +481,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, 
     // All are told to close before waiting for any.
     for i in 0..engines.len() { engines[i].child.close_stdin() }
     for e in move engines { let_go(move e) }
+    for e in move updater { let_go(move e) }
     for x in move errands { let Errand { job: _, run: e } = move x; let_go(move e) }
     for x in move lookups { let Lookup { query: _, run: e } = move x; let_go(move e) }
     if broken { 1 } else { 0 }

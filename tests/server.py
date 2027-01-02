@@ -190,6 +190,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if n >= len(SCRIPT):
             return self.error(400, "script exhausted")
         reply = SCRIPT[n]
+        time.sleep(reply.get("pause", 0))
         self.stream()
         if reply.get("thinks"):
             self.event(delta({"content": "", "reasoning_content": reply["thinks"]}))

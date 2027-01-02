@@ -6,12 +6,13 @@
 It moves the window with the orders of `src/drive.blood`. It needs a screen: on Linux, `linux.sh`
 next to this file makes one in a container.
 """
-import json, os, subprocess, sys, threading, time, zlib
+import json, os, shutil, subprocess, sys, threading, time, zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE + "/../../tests")
 import run  # noqa: E402
 import term  # noqa: E402
+import updates  # noqa: E402
 
 WINDOW = os.path.realpath(sys.argv[1])
 SHOTS = os.environ.get("SHOTS")
@@ -58,7 +59,7 @@ def finish(p, timeout):
     return out
 
 
-def window(c, launcher, orders, home=None, prefs=None, wait=True):
+def window(c, launcher, orders, home=None, prefs=None, wait=True, program=WINDOW, **more):
     home = home or c.dir + "/home"
     os.makedirs(home + "/.config/bloodthrall", exist_ok=True)
     # The engine has the real compiler; the window only looks whether there is one.
@@ -70,10 +71,10 @@ def window(c, launcher, orders, home=None, prefs=None, wait=True):
             json.dump(prefs or {"met": True}, f)
     with open(c.dir + "/orders.txt", "w") as f:
         f.write("\n".join(o.replace("SHOT", SHOTS or c.dir) for o in orders))
-    env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "BLOODTHRALL_DRIVE": c.dir + "/orders.txt", **DESKTOP}
+    env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "BLOODTHRALL_DRIVE": c.dir + "/orders.txt", **DESKTOP, **more}
     if launcher:
         env["BLOODTHRALL_BIN"] = launcher
-    p = subprocess.Popen([WINDOW], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.Popen([program], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     p.said, p.listener = [], threading.Thread(target=listen, args=(p,))
     p.listener.start()
     return finish(p, 60) if wait else p
@@ -353,6 +354,55 @@ def turns_off_internet(c):
     assert not alive(c), alive(c)
 
 
+# What the launcher says about updates, in the place of the real one, which has its own tests.
+UPDATES = '''if args[0] == "update":
+    import select, time
+    open(%r, "a").write(" ".join(args[1:]) + "\\n")
+    if args[1] == "check":
+        print("update can yes\\nupdate automatic on\\nupdate checked 0\\nupdate latest 9.9.9\\nupdate needs 0.0.31\\nupdate note - Updates from inside the program, in Settings > Updates. Only a version signed by its author is installed, and nothing is downloaded until you ask for it.\\nupdate note - Internet access for programs can be turned off in the permissions.")
+    if args[1] == "get":
+        for n in range(0, 101, 4):
+            print("progress %%d" %% n, flush=True)
+            if select.select([sys.stdin], [], [], 0.08)[0]:
+                sys.exit(1)
+    sys.exit()
+if args[0] == "status":
+    print("update can yes\\nupdate automatic on")
+'''
+
+
+def updates_itself(c):
+    """A new version: the button, the section, the download, a cancel, and a restart that waits for the agent and keeps the sessions."""
+    launcher, asked, home = engine(c), c.dir + "/asked", c.dir + "/home"
+    with open(launcher) as f:
+        text = f.read()
+    with open(launcher, "w") as f:
+        f.write(text.replace('if args[0] == "status":', UPDATES % asked + 'if args[0] == "status":', 1))
+    window(c, launcher, ["idle", "updated", "wait 400", "shot SHOT/update-1.png", "type what is it", "key enter", "wait 400", "idle", "wait 400", "shot SHOT/update-2.png",
+                         "size 900 560", "wait 500", "shot SHOT/update-8.png", "size 1280 820", "wait 500",
+                         "click 1200 22", "wait 500", "shot SHOT/update-3.png", "click %d %d" % UPDATE_BUTTON, "wait 900", "shot SHOT/update-4.png", "click %d %d" % UPDATE_BUTTON, "updated", "wait 300",
+                         "click %d %d" % UPDATE_BUTTON, "wait 300", "updated", "wait 300", "shot SHOT/update-5.png",
+                         "key esc", "wait 300", "type again", "key enter", "wait 100", "type not sent yet", "click 1200 22", "wait 200", "click %d %d" % UPDATE_BUTTON, "wait 300", "shot SHOT/update-6.png", "wait 20000", "quit"], home=home)
+    with open(asked) as f:
+        assert f.read().split("\n") == ["check", "get 9.9.9", "get 9.9.9", "restart", ""], "the orders are not those"
+    with open(home + "/.config/bloodthrall/desktop.json") as f:
+        kept = json.load(f)
+    assert len(kept["open"]) == 1 and kept["open"][0][1:] == ["openrouter", "not sent yet", "front"], kept["open"]
+    last = json.dumps(c.bodies()[-1]["messages"])
+    assert "again" in last, last
+    # The new one opens what there was.
+    window(c, launcher, ["idle", "updated", "wait 600", "shot SHOT/update-7.png", "key enter", "wait 400", "idle", "quit"], home=home, prefs=kept)
+    last = json.dumps(c.bodies()[-1]["messages"])
+    assert "what is it" in last and "not sent yet" in last, last
+    with open(home + "/.config/bloodthrall/desktop.json") as f:
+        assert "open" not in json.load(f)
+    assert not alive(c), alive(c)
+
+
+updates_itself.script = [{"text": "It is a small program."}, {"text": "Still the same.", "pause": 3}, {"text": "The third."}]
+UPDATE_BUTTON = (478, 420 - UP)
+
+
 def shows_an_estimate(c):
     """What Anthropic costs, over the session and in the list of models, also in a narrow window and with many sessions."""
     window(c, engine(c), ["idle", "type /model opus", "key enter", "wait 300", "idle", "type one", "key enter", "wait 300", "idle", "type /cost", "key enter", "wait 300", "idle", "wait 300", "shot SHOT/cost-1.png",
@@ -393,6 +443,7 @@ def packaged(c):
     for args in (["folder", c.dir + "/projects"], ["provider", c.api]):
         done = subprocess.run([launcher] + args, env={"HOME": home, "PATH": "/usr/bin:/bin", **DESKTOP}, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
+    never_looks(home)
     p = window(c, "", ["idle", "wait 500", "shot SHOT/app-1.png", "wait 9000", "click 600 458", "wait 1500", "shot SHOT/app-3.png", "type gemma", "wait 300", "key enter", "wait 300", "idle", "wait 500", "shot SHOT/app-4.png", "type hello", "key enter", "wait 400", "idle", "wait 400", "shot SHOT/app-2.png", "quit"], home=home, wait=False)
     time.sleep(4)
     def used():
@@ -412,6 +463,88 @@ def packaged(c):
 
 
 packaged.plain = True
+
+
+def never_looks(home):
+    """The real launcher does not ask GitHub for updates by itself."""
+    os.makedirs(home + "/.config/bloodthrall/updates", exist_ok=True)
+    with open(home + "/.config/bloodthrall/updates/automatic", "w") as f:
+        f.write("off\n")
+
+
+def updates_the_app(c):
+    """The finished app replaces itself with a release that is served and signed here, and opens again with its session."""
+    if "/Contents/MacOS/" not in WINDOW and "/bloodthrall-desktop/bin/" not in WINDOW:
+        return print("     not an app: skipped")
+    mac = not run.LINUX
+    source = WINDOW.split("/Contents/MacOS/")[0] if mac else WINDOW.split("/bin/")[0]
+    inside, name = ("/Contents/Resources/bloodthrall", "Bloodthrall.app") if mac else ("/Resources/bloodthrall", "bloodthrall-desktop")
+    site, key, home, apps = updates.Site(c.dir + "/site"), c.dir + "/key.pem", c.dir + "/home", c.dir + "/Apps"
+    public = updates.make_key(key)
+    place, new = apps + "/" + name, c.dir + "/image/" + name
+
+    def copy(to, version=None):
+        shutil.copytree(source, to, symlinks=True)
+        updates.with_key(to + inside + "/install.sh", public)
+        if version:
+            os.rename(to + inside + "/bloodthrall", to + inside + "/real")
+            with open(to + inside + "/bloodthrall", "w") as f:
+                f.write(updates.SAYS % version)
+            os.chmod(to + inside + "/bloodthrall", 0o755)
+        if mac:
+            subprocess.run(["codesign", "--force", "--sign", "-", to], check=True, capture_output=True)
+
+    copy(place)
+    copy(new, "9.9.9")
+    if mac:
+        subprocess.run(["hdiutil", "create", "-quiet", "-volname", "Bloodthrall", "-srcfolder", c.dir + "/image", "-fs", "HFS+", "-format", "UDZO", site.folder + "/bloodthrall-desktop-macos-arm64.dmg"], check=True)
+    else:
+        subprocess.run(["tar", "-czf", site.folder + "/" + updates.FILE.replace("bloodthrall-", "bloodthrall-desktop-"), name], cwd=c.dir + "/image", check=True)
+    with open(site.folder + "/NOTES.txt", "w") as f:
+        f.write("- Something new.\n")
+    updates.write_list(site.folder, key, "9.9.9")
+    never_looks(home)
+    launcher = place + inside + "/bin/bloodthrall"
+
+    def version():
+        return subprocess.run([launcher, "--version"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True).stdout.strip()
+
+    now = version()
+    for args in (["folder", c.dir + "/projects"], ["provider", c.api]):
+        subprocess.run([launcher] + args, env={"HOME": home, "PATH": "/usr/bin:/bin", **DESKTOP}, check=True, capture_output=True)
+    os.makedirs(c.dir + "/projects", exist_ok=True)
+    button = (478, 329 - UP)
+    program = place + ("/Contents/MacOS/" if mac else "/bin/") + "Bloodthrall"
+    try:
+        p = window(c, "", ["idle", "type /model gemma:latest", "key enter", "wait 300", "idle", "type hello", "key enter", "wait 300", "idle", "key cmd+,", "wait 300", "click 120 %d" % (403 - UP), "wait 300", "click 1040 %d" % (108 - UP), "wait 200", "updated", "wait 300", "shot SHOT/app-update-1.png",
+                           "click %d %d" % button, "wait 300", "updated", "wait 300", "shot SHOT/app-update-2.png", "click %d %d" % button, "wait 20000", "quit"], home=home, wait=False, program=program, BLOODTHRALL_RELEASE=site.address)
+        time.sleep(3)
+        # The orders for the one that opens next.
+        last = (SHOTS or c.dir) + "/app-update-3.png"
+        if os.path.exists(last):
+            os.remove(last)
+        with open(c.dir + "/orders.txt", "w") as f:
+            f.write("\n".join(["idle", "wait 1000", "shot " + last, "type and now", "key enter", "wait 400", "idle", "quit"]))
+        said = finish(p, 60)
+        for _ in range(300):
+            if len(c.bodies()) == 2:
+                break
+            time.sleep(0.1)
+        assert version() == "9.9.9" and now != "9.9.9", (version(), said, os.listdir(apps))
+        assert sorted(os.listdir(apps)) == [name], os.listdir(apps)
+        assert not os.path.exists(home + "/.config/bloodthrall/updates/failed")
+        last = json.dumps(c.bodies()[-1]["messages"])
+        assert len(c.bodies()) == 2 and "hello" in last and "and now" in last, last
+        time.sleep(1)
+        assert not alive(c), alive(c)
+    finally:
+        site.shutdown()
+        if mac:  # the system remembers every app that was opened
+            subprocess.run(["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-u", place], capture_output=True)
+
+
+updates_the_app.plain = True
+updates_the_app.script = [{"text": "Hello."}, {"text": "The same as before."}]
 
 
 def a_linux_desktop(c):
@@ -494,7 +627,7 @@ def a_linux_desktop(c):
 
 a_linux_desktop.script = [{"text": "It is a señal."}, {"text": "Yes."}]
 
-CASES = [builds_a_program, denies, permissions, two_providers, first_steps, plans_builds_and_runs, stops_what_it_runs, turns_on_a_skill, turns_off_internet, shows_an_estimate, packaged, a_linux_desktop]
+CASES = [builds_a_program, denies, permissions, two_providers, first_steps, plans_builds_and_runs, stops_what_it_runs, turns_on_a_skill, turns_off_internet, updates_itself, shows_an_estimate, packaged, updates_the_app, a_linux_desktop]
 if __name__ == "__main__":
     wanted = sys.argv[2:]
     bad = 0

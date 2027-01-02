@@ -69,7 +69,7 @@ pub enum Wish { Copy { text: str }, Open { url: str }, Reveal { path: str }, Not
 pub struct Provider { pub id: str, pub name: str, pub about: str, pub keys: str = "", pub key: str = "" }
 
 /// What `bloodthrall status` says. `keys` is the page where the keys of this provider are made.
-pub struct Setup { pub known: bool = false, pub folder: str = "", pub address: str = "", pub provider: str = "", pub key: str = "", pub keys: str = "", pub version: str = "", pub blood: bool = true, pub providers: Vec<Provider> = [], pub internet: bool = true }
+pub struct Setup { pub known: bool = false, pub folder: str = "", pub address: str = "", pub provider: str = "", pub key: str = "", pub keys: str = "", pub version: str = "", pub blood: bool = true, pub providers: Vec<Provider> = [], pub internet: bool = true, pub update: Update = Update {} }
 /// Which of the known ones is in use. Any other address is `.None`.
 pub fn Setup.current(x: Setup) -> Option<u64> { x.providers.find_index { p => p.name == x.provider } }
 
@@ -95,6 +95,8 @@ pub struct Prefs {
     /// The provider of each session. It is kept here because programs in the sandbox could change it
     /// anywhere else, and with it who gets a conversation.
     pub places: Vec<(str, str)> = [],
+    /// What was open when it restarted for an update: the session, its provider, what was not sent, and whether it was in front.
+    pub open: Vec<(str, str, str, str)> = [],
 }
 fn Prefs.knob(p: Prefs, k: Knob) -> u64 { match k { .Size => p.size, .Text => p.text, .Code => p.code, .Width => p.width, .Space => p.space, .Corner => p.corner, .Diff => p.diff } }
 fn Prefs.turn(mut p: Prefs, k: Knob, to: u64) {
@@ -153,6 +155,16 @@ pub struct State {
     pub working: bool = false,
     pub jobs: Vec<Job> = [],
     pub wishes: Vec<Wish> = [],
+    pub updating: Updating = .Idle,
+    /// The order about updates that waits for its turn, and what the last one could not do.
+    pub update_job: Option<Vec<str>> = .None,
+    pub update_told: str = "",
+    /// It has looked for a new version, when, and the minute in view.
+    pub looked: bool = false,
+    pub looked_ns: u64 = 0,
+    pub minute: u64 = 0,
+    /// The window has to close, so that the new version takes its place.
+    pub leave: bool = false,
     pub focused: bool = true,
     /// The conversation in front has to be shown from its end.
     pub to_end: bool = false,
@@ -216,6 +228,7 @@ pub enum Msg {
     Skill { name: str, on: bool },
     Permit { which: u64, level: u64 },
     Internet { on: bool },
+    Updates { what: UpdateMsg },
     Provider { name: str },
     Address { text: str },
     Elsewhere,
@@ -527,6 +540,7 @@ pub fn read_setup(text: str) -> Setup {
             "keys" => out.keys = value,
             "version" => out.version = value,
             "internet" => out.internet = value != "off",
+            "update" => out.update.read(value),
             "known" => { let p = value.split("|"); if p.len() == 5 { out.providers.push(Provider { id: p[0].clone(), name: p[1].clone(), about: p[2].clone(), keys: p[3].clone(), key: p[4].clone() }) } },
             _ => {},
         }
@@ -555,6 +569,7 @@ pub fn read_prefs(text: str) -> Prefs {
         p.custom = c.str_or("custom", "")?
         for r in read_table(c, "recent", 4) { if p.recent.len() < RECENTS { p.recent.push(Recent { provider: r[0].clone(), id: r[1].clone(), name: r[2].clone(), effort: r[3].clone() }) } }
         for r in read_table(c, "places", 2) { if p.places.len() < PLACES { p.places.push((r[0].clone(), r[1].clone())) } }
+        for r in read_table(c, "open", 4) { p.open.push((r[0].clone(), r[1].clone(), r[2].clone(), r[3].clone())) }
         p
     }
     got ?? Prefs {}
@@ -582,6 +597,7 @@ pub fn write_prefs(p: Prefs) -> str {
     let out = "{\"last\":${p.last},\"cost\":${p.cost},\"notify\":${p.notify},\"met\":${p.met},\"always\":\"${always_named(p)}\",\"colors\":\"${seeds_out(p.seeds)}\",\"mine\":\"${match p.mine { .Some(m) => seeds_out(m), .None => "" }}\",\"letters\":${std.json.encode(p.letters)},\"coding\":${std.json.encode(p.coding)}"
     for (k, name) in KNOBS { out.push(",\"$name\":${p.knob(k)}") }
     out.push(",\"custom\":${std.json.encode(p.custom)},\"recent\":${write_table([[r.provider.clone(), r.id.clone(), r.name.clone(), r.effort.clone()] for r in p.recent])},\"places\":${write_table([[a.clone(), b.clone()] for (a, b) in p.places])}")
+    if p.open.len() > 0 { out.push(",\"open\":${write_table([[a.clone(), b.clone(), c.clone(), d.clone()] for (a, b, c, d) in p.open])}") }
     "$out}\n"
 }
 
@@ -679,6 +695,7 @@ pub fn finished(mut s: State, job: Job, ok: bool, text: str) {
         let seen = viewing(s)
         s.setup = read_setup(text)
         s.setup.blood = s.has_blood
+        s.setup.update.heard_ns = s.now_ns
         if s.setup.current() is .None && s.setup.address.len() > 0 { s.prefs.custom = s.setup.address.clone() }
         if job.quiet { return }
         s.elsewhere = false
@@ -687,9 +704,11 @@ pub fn finished(mut s: State, job: Job, ok: bool, text: str) {
         // The welcome goes first, and then comes here by itself.
         if s.page == .Welcome || s.page == .Looks { return }
         // In the settings the field for the key is already in view.
-        if needs_setup(s.setup) { if s.page != .Settings { s.page = .Setup } } else if first { s.reopen = s.prefs.last; let provider = default_of(s); let _ = open_tab(mut s, provider) } else { refresh(mut s) }
+        if needs_setup(s.setup) { if s.page != .Settings { s.page = .Setup } } else if first && open_kept(mut s) {} else if first { s.reopen = s.prefs.last; let provider = default_of(s); let _ = open_tab(mut s, provider) } else { refresh(mut s) }
         return
     }
+    // The switch had already moved.
+    if what == "update" && !ok { s.setup.update.automatic = !s.setup.update.automatic; s.update_told = plainly(text); return }
     s.told = text.trim().replace("Validating… ", "")
     s.told_ok = ok
     if ok {
@@ -720,7 +739,8 @@ pub fn viewing(s: State) -> str {
 }
 
 /// What ends by itself. Returns whether something did.
-pub fn tick(mut s: State) -> bool {
+pub fn tick(mut s: State) -> bool { let a = tick_updates(mut s); tick_copied(mut s) || a }
+fn tick_copied(mut s: State) -> bool {
     if s.copied is .None { return false }
     if s.copied_ns == 0 { s.copied_ns = s.now_ns; return false }
     if s.now_ns < s.copied_ns + COPIED_NS { return false }
@@ -926,6 +946,7 @@ fn carry(mut s: State, move msg: Msg) -> bool {
         },
         // It is kept by the launcher, where the sandbox cannot write.
         .Internet { on } => { if !s.working { run_job(mut s, ["internet", if on { "on" } else { "off" }], "", true) } },
+        .Updates { what } => act_update(mut s, what),
         // In the first steps it is chosen. Afterwards it is only looked at: using one of its models chooses it.
         .Provider { name } => {
             s.elsewhere = false
@@ -960,7 +981,7 @@ fn carry(mut s: State, move msg: Msg) -> bool {
         .Code { name } => { if name.trim().len() > 0 { s.prefs.coding = name.trim(); s.no_code = false } },
         .OtherLetters { text } => { s.other_letters = move text; s.no_letters = false },
         .OtherCode { text } => { s.other_code = move text; s.no_code = false },
-        .Original => { s.prefs = Prefs { last: s.prefs.last, cost: s.prefs.cost, notify: s.prefs.notify, met: s.prefs.met, always: s.prefs.always, mine: s.prefs.mine, recent: s.prefs.recent.clone(), custom: s.prefs.custom.clone(), places: s.prefs.places.clone() }; s.hex = ""; s.other_letters = ""; s.other_code = ""; s.no_letters = false; s.no_code = false },
+        .Original => { s.prefs = Prefs { last: s.prefs.last, cost: s.prefs.cost, notify: s.prefs.notify, met: s.prefs.met, always: s.prefs.always, mine: s.prefs.mine, recent: s.prefs.recent.clone(), custom: s.prefs.custom.clone(), places: s.prefs.places.clone(), open: s.prefs.open.clone() }; s.hex = ""; s.other_letters = ""; s.other_code = ""; s.no_letters = false; s.no_code = false },
         .Onward => {
             if s.page == .Welcome { s.page = .Looks; return false }
             if s.page != .Looks { return false }

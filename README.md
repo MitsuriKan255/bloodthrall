@@ -104,7 +104,7 @@ And one of these systems:
 
 For macOS on Apple Silicon and, as a beta, for [Linux](#desktop-on-linux).
 
-**With a command.** It verifies the download and places Bloodthrall in the Applications folder or, on Linux, in the menu of applications. Run it again to update:
+**With a command.** It verifies the download and places Bloodthrall in the Applications folder or, on Linux, in the menu of applications:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/MitsuriKan255/bloodthrall/main/install.sh | sh -s -- --desktop
@@ -138,13 +138,13 @@ What is different from macOS in this beta:
 
 ### Bloodthrall CLI
 
-For macOS on Apple Silicon and for Linux. Download and install the latest release, or update to it. Nothing is compiled:
+For macOS on Apple Silicon and for Linux. Download and install the latest release. Nothing is compiled:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/MitsuriKan255/bloodthrall/main/install.sh | sh
 ```
 
-The installer verifies the checksum of the download, places the program in `~/.local/share/bloodthrall` and links the command into `~/.local/bin`. If that folder is not in your `PATH`, it shows how to add it. On Linux, the sandbox may need [one more step](#sandbox-on-linux).
+The installer verifies the signature and the checksum of the download, places the program in `~/.local/share/bloodthrall` and links the command into `~/.local/bin`. If that folder is not in your `PATH`, it shows how to add it. On Linux, the sandbox may need [one more step](#sandbox-on-linux).
 
 Then start it:
 
@@ -499,9 +499,27 @@ See [SECURITY.md](SECURITY.md) for the security policy and instructions for repo
 
 ## Updating
 
-Run the [installation command](#installation) of the version you use again, or download the new `.dmg` and replace the app. Settings, sessions and keys are kept.
+Bloodthrall looks for a new version when it opens and, while Desktop stays open, every six hours. It downloads and installs nothing until you ask for it. Settings, sessions and keys are kept.
 
-Built from source: run `git pull` in the cloned folder, and then build it again.
+**Desktop.** When there is a new version, **Update to** and its number appear at the top right. The button opens Settings › Updates, which shows what is new and installs it. Bloodthrall waits for the agent and for the programs of Run to finish, opens again and recovers the sessions that were open.
+
+**CLI.** A line at the start says that there is a new version. To see what is new and install it, close the conversation and type:
+
+```bash
+bloodthrall update
+```
+
+If the new version needs another version of Blood, both say so before they install it. When an update cannot be completed, the installed version stays as it was.
+
+To stop it from looking by itself, turn off **Check for updates automatically** in Settings › Updates, or type `bloodthrall update automatic off`. Looking for a version shows your IP address to GitHub, where the releases are, and sends nothing of your projects.
+
+**By hand.** Version 0.5.1 and earlier do not update from inside. Run the [installation command](#installation) of the version you use again, or download the new `.dmg` and replace the app. The same applies if Desktop says that it has no permission to replace itself.
+
+**Built from source.** Bloodthrall does not change a cloned folder. Run `git pull` in it, and then build it again.
+
+### Signature
+
+An update is installed only if the list of its files, which includes its version, is signed with a key that is not on GitHub. The public half of that key is part of the program that you already have, so access to the GitHub account is not enough to publish an update that it accepts. It also refuses a version that is the same as the installed one, or earlier. The check uses the `openssl` of the system. Without it, nothing is installed.
 
 ## Uninstalling
 
@@ -529,7 +547,7 @@ On Linux, this one removes all of them:
 secret-tool clear service bloodthrall
 ```
 
-Then delete `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloodthrall` (provider, work folder, and the appearance and recent models of Desktop). The projects in the work folder are not affected.
+Then delete `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloodthrall` (provider, work folder, updates, and the appearance and recent models of Desktop). The projects in the work folder are not affected.
 
 ## Development
 
@@ -540,7 +558,7 @@ Then delete `~/.bloodthrall` (sessions, skills and settings) and `~/.config/bloo
 | `share/` | Sandbox policy, skills and default instruction files |
 | `tests/` | End-to-end tests against simulated model servers |
 | `desktop/` | Bloodthrall Desktop: source, unit tests and window tests |
-| `scripts/` | Preparation of release files and of Bloodthrall Desktop |
+| `scripts/` | Preparation and signature of release files, and preparation of Bloodthrall Desktop |
 | `site/` | Website |
 | `docs/` | Security review guide, and the images used in this document with the script that generates them |
 

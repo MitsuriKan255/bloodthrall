@@ -1,0 +1,4 @@
+Bloodthrall 0.6.0
+
+- Updates from inside the program: in Desktop, in Settings > Updates, and in the CLI with "bloodthrall update". Nothing is downloaded until you ask for it, and only a version signed by the author is installed.
+- Internet access for programs can be turned off in the permissions. The agent still talks to the model, and what it reads is still sent to the provider.

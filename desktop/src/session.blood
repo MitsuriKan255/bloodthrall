@@ -466,7 +466,7 @@ fn tabs(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, has: bool) {
     let run = if t.status.run == "terminal" { "Run in Terminal" } else { "Run" }
     let (cost, spoken) = if s.prefs.cost && t.status.priced { cost_of(t.status) } else { ("", "") }
     let more = std.num.max<f32>(0.0, v.measure_text(cost, skin.font(12.5)) - 48.0)
-    let each = (v.width() - 249.0 - 212.0 - more - if runs { v.measure_text(run, skin.font(12.5)) + 42.0 } else { 0.0 }) / s.tabs.len().to_f32() - 56.0
+    let each = (v.width() - 249.0 - 212.0 - more - if runs { v.measure_text(run, skin.font(12.5)) + 42.0 } else { 0.0 } - news_width(mut v, skin, s)) / s.tabs.len().to_f32() - 56.0
     let name = std.num.min<f32>(178.0, std.num.max<f32>(22.0, each))
     v.row("top", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         for i in 0..s.tabs.len() {
@@ -492,5 +492,6 @@ fn tabs(mut v: ui.View<Msg>, skin: Skin, s: State, t: Tab, has: bool) {
                 let c = ink(mut v, skin, skin.strong, skin.font(12.5)); v.text("t", run, c)
             }
         }
+        news(mut v, skin, s)
     }
 }

@@ -627,3 +627,92 @@ test "the switch of internet is an order for the launcher, and says which sessio
     assert !s.setup.internet && outdated(s) && s.tabs.len() == 1 && s.front == 0 && s.page == .Settings && s.told == ""
     assert read_setup("internet off\n").internet == false && read_setup("").internet
 }
+
+test "an update is only looked for by itself, and shows where it is" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a/b\"}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    s.jobs = []
+    // A copy without the key to check updates never looks.
+    s.setup.update.can = "unsigned"
+    let _ = tick(mut s)
+    assert s.update_job is .None && news_of(s) == ""
+    s.setup.update = read_setup("update can yes\nupdate place /a b/c\nupdate automatic off\n").update
+    assert s.setup.update.place == "/a b/c" && !s.setup.update.automatic
+    let _ = tick(mut s)
+    assert s.update_job is .None
+    s.setup.update.automatic = true
+    let _ = tick(mut s)
+    assert s.update_job == .Some(["update", "check"]) && s.updating == .Looking { asked: false }
+    // What goes wrong in a look of its own is not said.
+    s.update_job = .None
+    updated(mut s, false, "bloodthrall: no connection.")
+    assert s.update_told == "" && s.updating == .Idle
+    let _ = tick(mut s)
+    assert s.update_job is .None
+    let _ = act(mut s, .Updates { what: .Look })
+    updated(mut s, false, "curl: something\nbloodthrall: no connection.")
+    assert s.update_told == "No connection."
+    s.update_job = .None
+    s.now_ns += SIX_HOURS + 1
+    let _ = tick(mut s)
+    assert s.update_job is .Some(_)
+    updated(mut s, true, "update can yes\nupdate automatic on\nupdate checked 120\nupdate latest 9.9.9\nupdate note - New.\nupdate note \n")
+    assert news_of(s) == "Update to 9.9.9" && s.setup.update.notes.len() == 2 && s.update_told == ""
+    // Nothing is downloaded until it is asked for.
+    s.update_job = .None
+    let _ = tick(mut s)
+    assert s.update_job is .None && s.updating == .Idle
+    let _ = act(mut s, .Updates { what: .Restart })
+    assert s.updating == .Idle
+    let _ = act(mut s, .Updates { what: .Get })
+    assert s.update_job == .Some(["update", "get", "9.9.9"])
+    update_line(mut s, "progress 40")
+    update_line(mut s, "progress 900")
+    assert s.updating == .Getting { percent: 100 }
+    let _ = act(mut s, .Updates { what: .Cancel })
+    assert s.updating == .Cancelling
+    updated(mut s, false, "")
+    assert s.updating == .Idle && s.update_told == "" && s.setup.update.ready == ""
+    assert ago(59) == "just now" && ago(60) == "1 minute ago" && ago(7300) == "2 hours ago" && ago(200000) == "2 days ago"
+}
+
+test "a restart waits for the work, and the sessions come back" {
+    let s = ready()
+    say_line(mut s, "{\"is\":\"status\",\"model\":\"a/b\",\"id\":\"one\"}")
+    say_line(mut s, "{\"is\":\"done\"}")
+    s.setup.update = Update { can: "yes", latest: "9.9.9", ready: "9.9.9", ..Update {} }
+    s.looked = true
+    assert news_of(s) == "Restart to update"
+    let first = s.front
+    write_draft(mut s, first, "make it")
+    let _ = act(mut s, .Send)
+    write_draft(mut s, first, "not \"sent\"\nyet")
+    let key = s.tabs[first].key
+    let _ = open_tab(mut s, "anthropic")
+    s.tabs[s.front].outbox = ""
+    s.tabs[s.front].busy = false
+    s.tabs[first].outbox = ""
+    s.jobs = []
+    let _ = act(mut s, .Updates { what: .Restart })
+    let _ = tick(mut s)
+    assert s.updating == .Waiting && s.update_job is .None
+    let _ = hear(mut s, key, .Done)
+    s.tabs[first].outbox = ""
+    let _ = tick(mut s)
+    assert s.updating == .Restarting && s.update_job == .Some(["update", "restart"])
+    // The empty one has nothing to come back to.
+    assert s.prefs.open.len() == 1
+    let kept = read_prefs(write_prefs(s.prefs))
+    updated(mut s, true, "")
+    assert s.leave
+    let again = State { prefs: move kept, jobs: [] }
+    finished(mut again, Job { args: ["status"] }, true, "folder /x\naddress https://openrouter.ai/api/v1\nprovider OpenRouter\nkey saved\n")
+    assert again.tabs.len() == 1 && again.tabs[0].coming && again.tabs[0].outbox.contains("/resume one") && written(again.tabs[0]) == "not \"sent\"\nyet"
+    assert again.prefs.open.len() == 0 && !write_prefs(again.prefs).contains("\"open\"")
+    // If it cannot be done, everything goes on.
+    let other = ready()
+    other.updating = .Restarting
+    updated(mut other, false, "bloodthrall: another window of Bloodthrall is open. Close it first.")
+    assert !other.leave && other.update_told == "Another window of Bloodthrall is open. Close it first."
+}

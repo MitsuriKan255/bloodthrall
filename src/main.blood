@@ -5,7 +5,7 @@ namespace bloodthrall
 
 priv const FRAME_MS: u64 = 60
 
-priv const USAGE: str = "Bloodthrall ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloodthrall                 start a conversation\n  bloodthrall \"prompt\"        start with a request\n  bloodthrall --continue      resume the last conversation\n  bloodthrall run <project>   run a program, in the same sandbox\n  bloodthrall provider        choose OpenRouter, Anthropic, OpenAI, a local model…\n  bloodthrall key [provider]  store or replace the key of a provider\n  bloodthrall folder [path]   show or change the work folder\n  bloodthrall internet on|off let programs use the internet, or not\n  bloodthrall --version       show the version\n"
+priv const USAGE: str = "Bloodthrall ${VERSION}: the coding agent for the Blood language.\n\nUsage:\n  bloodthrall                 start a conversation\n  bloodthrall \"prompt\"        start with a request\n  bloodthrall --continue      resume the last conversation\n  bloodthrall run <project>   run a program, in the same sandbox\n  bloodthrall provider        choose OpenRouter, Anthropic, OpenAI, a local model…\n  bloodthrall key [provider]  store or replace the key of a provider\n  bloodthrall folder [path]   show or change the work folder\n  bloodthrall internet on|off let programs use the internet, or not\n  bloodthrall update          look for a new version, and install it\n  bloodthrall --version       show the version\n"
 
 priv const BAD_ADDRESS: str = "This address cannot be used. It must start with https://, or with http:// for a server on this computer or on a private IPv4 address, like http://127.0.0.1:8000/v1. The providers that Bloodthrall knows can also be chosen by name, like anthropic."
 
@@ -236,6 +236,11 @@ priv fn open(desk: Desk, opening: str, secret: str, server: Server) -> u8 needs 
     defer release_answers(move answers)
 
     let app = App.new(load_skills(desk))
+    // What the launcher found out. Only a version: it is going to be on the screen.
+    let latest = std.sys.Env.var("BLOODTHRALL_UPDATE") ?? ""
+    if latest.len() > 0 && latest.len() < 20 && std.bytes.of_str(latest).view_of().all({ b => b == '.' || (b >= '0' && b <= '9') }) {
+        let _ = receive(mut app, .Add { entry: Entry.new(.Note, "Bloodthrall ${latest} is available. To install it, close this conversation and type: bloodthrall update") })
+    }
     if opening.len() > 0 { let _ = act(submit(mut app, opening), orders, answers, stops) }
     scope {
         let a = fork { animate(inbox, waker) ?? () }

@@ -1,6 +1,6 @@
 /// For the tests: moves the window by itself with the orders of the file in `BLOODTHRALL_DRIVE`,
 /// through the same queue as the real mouse and keyboard. One order per line:
-/// `wait <ms>`, `idle`, `asks`, `ran` (the program of the project ended), `output <file>` (writes what it said), `key [cmd+|shift+]<enter|esc|back|up|down|letter>`, `type <text>`,
+/// `wait <ms>`, `idle`, `asks`, `ran` (the program of the project ended), `updated` (the order about updates ended), `output <file>` (writes what it said), `key [cmd+|shift+]<enter|esc|back|up|down|letter>`, `type <text>`,
 /// `click <x> <y>`, `wheel <x> <y> <points>`, `size <width> <height>`, `scale <per mille>` (for the pictures of the README),
 /// `shot <file>`, `quit`.
 namespace desktop
@@ -31,6 +31,7 @@ fn Drive.step(mut d: Drive, mut r: ui.app.Runner<ui.app.Main, Msg>, s: State) ->
     match line[0..cut] {
         "idle" => if !quiet { return false },
         "asks" => if !asks { return false },
+        "updated" => if s.updating != .Idle || s.update_job is .Some(_) { return false },
         "ran" => if s.tabs.find_index({ t => is_running(t) }) is .Some(_) { return false },
         "output" => { let said = if s.front < s.tabs.len() { match s.tabs[s.front].run { .Some(r) => "${r.end}\n${r.text}", .None => "closed" } } else { "" }; let _ = try std.sys.Fs.write_atomic(rest, std.bytes.of_str(said)) },
         "wait" => d.until = now + number(rest).to_u64() * 1_000_000,

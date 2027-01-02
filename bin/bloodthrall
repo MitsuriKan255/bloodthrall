@@ -13,6 +13,10 @@ provider=$HOME/.config/bloodthrall/provider
 internet_file=$HOME/.config/bloodthrall/internet
 internet=on
 if [[ -e $internet_file ]] && [[ ! -r $internet_file || $(<"$internet_file") != on ]]; then internet=off; fi
+# Here too: nothing in the sandbox may decide whether an update is looked for, or what it is. The
+# `automatic` file is the setting, `latest` is what the last look found, and `failed` why the last
+# update could not be put in its place.
+updates=$HOME/.config/bloodthrall/updates
 service=bloodthrall
 openrouter=https://openrouter.ai/api/v1
 site=https://github.com/MitsuriKan255/bloodthrall
@@ -260,6 +264,7 @@ show_status() {
   say "keys $page"
   say "version $("$program/bloodthrall" --version)"
   say "internet $internet"
+  show_updates
   # The program is not asked about each one: this has to be quick.
   while IFS='|' read -r id called about page base; do
     account=$base state=missing
@@ -268,6 +273,197 @@ show_status() {
     ! has_key || state=saved
     say "known $id|$called|$about|$page|$state"
   done < <("$program/bloodthrall" --providers)
+}
+
+# Updates. `install.sh`, which is also inside the program, does the work: this decides when.
+
+# Sets `kind`, which is the name of its command, `place`, which is what an update replaces, and `can`:
+# yes, clone (the repository), locked (without permission to write) or unsigned (there is no key to
+# check an update with).
+know_place() {
+  place=$program kind=bloodthrall can=yes
+  if [[ $program == *.app/Contents/Resources/bloodthrall ]]; then
+    kind=bloodthrall-desktop place=${program%/Contents/Resources/bloodthrall}
+  elif [[ -x ${program%/Resources/bloodthrall}/bin/bloodthrall-desktop ]]; then
+    kind=bloodthrall-desktop place=${program%/Resources/bloodthrall}
+  fi
+  if ! /usr/bin/grep -q '^release_key=[A-Za-z0-9+/]' "$program/install.sh" 2>/dev/null; then can=unsigned
+  elif [[ -e $program/.git || -e $program/package.blood ]]; then can=clone
+  elif [[ ! -w $place || ! -w ${place%/*} ]]; then can=locked
+  fi
+}
+
+# later A B: whether the version A comes after B. Nothing that is not a version does.
+later() { [[ -n $1 && $1 != *[^0-9.]* && $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; }
+automatic() { [[ ! -e $updates/automatic || $(<"$updates/automatic") == on ]]; }
+
+# Sets `new` to the version that the last look found, if it is later than this one, `blood` to the
+# Blood that it needs, if it is later than the one there is, and `ready` to the one that only waits
+# for a restart.
+know_update() {
+  local have line
+  now=$("$program/bloodthrall" --version) new= blood= ready= notes=()
+  if [[ -r $updates/latest ]]; then
+    while IFS= read -r line; do
+      case $line in
+        "latest "*) new=${line#* } ;;
+        "needs "*) blood=${line#* } ;;
+        "note "*) notes+=("${line#note }") ;;
+      esac
+    done < "$updates/latest"
+  fi
+  later "$new" "$now" || new= blood= notes=()
+  have=$(readlink "$HOME/.blood/default") have=${have##*/v}
+  { [[ -n $have ]] && later "$blood" "$have"; } || blood=
+  line=${place%/*}/.${place##*/}.update/version
+  [[ ! -r $line ]] || ready=$(<"$line")
+  later "$ready" "$now" || ready=
+}
+
+# For the desktop window.
+show_updates() {
+  local note
+  know_place
+  know_update
+  say "update can $can"
+  say "update place $place"
+  if automatic; then say "update automatic on"; else say "update automatic off"; fi
+  [[ ! -r $updates/latest ]] || say "update checked $(($(date +%s) - $(file_time "$updates/latest")))"
+  [[ -z $new ]] || say "update latest $new"
+  [[ -z $blood ]] || say "update needs $blood"
+  [[ -z $ready ]] || say "update ready $ready"
+  [[ ! -s $updates/failed ]] || say "update failed $(head -c 400 "$updates/failed" | tr '\n' ' ')"
+  # An empty list is an error for the bash of macOS.
+  (( ${#notes[@]} == 0 )) || for note in "${notes[@]}"; do say "update note $note"; done
+}
+file_time() { if [[ $system == Darwin ]]; then /usr/bin/stat -f %m "$1"; else stat -c %Y "$1"; fi; }
+
+# Runs the installer, and leaves in `wrong` the last thing it complained about.
+installer() {
+  { wrong=$(/bin/sh "$program/install.sh" "$@" 2>&1 >&6) && return; } 6>&1
+  # Other programs may complain too, before and after.
+  wrong=${wrong##*bloodthrall: }
+  wrong=${wrong%%$'\n'*}
+  [[ -n $wrong ]] || wrong="it was stopped."
+  return 1
+}
+
+# Asks what the latest release is. It downloads the list of the release and its notes, and nothing else.
+look_for_update() {
+  local found
+  mkdir -p -- "$updates" && found=$(mktemp -d "$updates/look.XXXXXX") || { wrong="$updates cannot be written."; return 1; }
+  if installer --look "$found" > "$found/latest"; then mv -f "$found/latest" "$updates/latest"; found_it=1; else found_it=; fi
+  rm -rf "$found"
+  [[ -n $found_it ]] || { wrong=${wrong% Nothing was installed.}; [[ $wrong != *"could not be downloaded"* ]] || wrong="the latest release could not be downloaded. Check your connection, and try again."; return 1; }
+}
+
+# Whether a program of this place is open, apart from the process $1.
+in_use() {
+  /bin/ps -Aww -o pid=,args= | AT=$place/ NOT=${1-} awk '{ id = $1; sub(/^ *[0-9]+ +/, ""); if (id != ENVIRON["NOT"] && index($0, ENVIRON["AT"]) == 1) found = 1 } END { exit !found }'
+}
+
+how_by_hand() {
+  case $can in
+    unsigned) say "This copy has no key to check who made an update, so it does not install any. Download new versions from $site/releases" ;;
+    clone) say "This is a clone of the repository, so it is not changed here. To update it, type:"
+      say "  cd $(printf %q "$program") && git pull && ./install.sh" ;;
+    locked) say "There is no permission to change $place. Nothing was changed. Update it from the account that installed it, or install it again: $site#installation" ;;
+  esac
+}
+
+# `bloodthrall update`. The orders after it are for the window.
+update() {
+  local answer window
+  know_place
+  case ${1-} in
+    automatic)
+      [[ ${2-} == on || ${2-} == off ]] || die "type: bloodthrall update automatic on, or: bloodthrall update automatic off"
+      mkdir -p -- "$updates" && say "$2" > "$updates/automatic" || die "the change could not be saved."
+      say "Look for updates by itself: $2" ;;
+    check)
+      look_for_update || die "$wrong"
+      show_updates ;;
+    get)
+      [[ $can == yes ]] || die "$(how_by_hand)"
+      know_update
+      rm -f "$updates/failed"
+      # The window cancels by closing the pipe, which also happens if it ends.
+      exec 7<&0
+      /bin/sh "$program/install.sh" --get "$kind" "$place" "$now" "${2-}" lines 7<&- &
+      answer=$!
+      { while read -r _; do :; done; kill -TERM "$answer"; } <&7 >/dev/null 2>&1 &
+      window=$!
+      wait "$answer"
+      answer=$?
+      kill "$window" 2>/dev/null
+      exit "$answer" ;;
+    restart)
+      # Who started this has to end before its files are replaced.
+      window=$PPID
+      [[ $kind == bloodthrall-desktop ]] || die "only the window of Bloodthrall Desktop uses this."
+      know_update
+      [[ -n $ready ]] || die "there is no update ready."
+      place=$place/$([[ $system == Darwin ]] && say Contents/MacOS || say bin) in_use "$window" && die "another window of Bloodthrall is open. Close it first."
+      ( trap '' HUP; finish_update "$window" ) </dev/null >/dev/null 2>&1 &
+      ;;
+    "") update_here ;;
+    *) die "type: bloodthrall update" ;;
+  esac
+}
+
+# Once the window has ended, puts the update in its place and opens the window again: the new one,
+# or the old one if it could not be done, which says why.
+finish_update() {
+  local n more=()
+  for (( n = 0; n < 600; n++ )); do kill -0 "$1" 2>/dev/null || in_use && sleep 0.1 || break; done
+  if in_use; then wrong="Bloodthrall did not close. Nothing was installed."
+  elif installer --put "$place" "$now"; then wrong=
+  fi
+  mkdir -p -- "$updates"
+  if [[ -n $wrong ]]; then say "$wrong" > "$updates/failed"; else rm -f "$updates/failed"; fi
+  if [[ $system == Darwin ]]; then
+    [[ -z ${BLOODTHRALL_DRIVE-} ]] || more=(--env "BLOODTHRALL_DRIVE=$BLOODTHRALL_DRIVE")
+    /usr/bin/open -n "$place" --env "HOME=$HOME" ${more[@]+"${more[@]}"}
+  else
+    cd / && exec setsid "$place/bin/bloodthrall-desktop"
+  fi
+}
+
+# In the terminal.
+update_here() {
+  local answer note
+  know_update
+  say "Bloodthrall $now is installed."
+  [[ $can != unsigned ]] || { how_by_hand; exit 1; }
+  if [[ $kind == bloodthrall-desktop ]]; then say "It is the one inside Bloodthrall Desktop. Update it in Settings › Updates."; exit 1; fi
+  look_for_update || die "$wrong"
+  know_update
+  [[ -n $new ]] || { say "It is the latest version."; exit 0; }
+  say "${red}Bloodthrall $new is available.${off}"
+  (( ${#notes[@]} == 0 )) || { say; for note in "${notes[@]}"; do say "  $note"; done; say; }
+  [[ $can == yes ]] || { how_by_hand; exit 1; }
+  if [[ -n $blood ]]; then
+    say "It needs Blood $blood, and yours is older. Update Blood as well, with: ~/.blood/bin/blood update"
+  fi
+  [[ -t 0 ]] || die "type this in a terminal to install it: bloodthrall update"
+  ! in_use || die "close the other conversations of Bloodthrall first."
+  read -r -p "Install it? [Y/n] " answer || exit 1
+  case $answer in ""|[Yy]|[Yy]es) ;; *) say "Nothing was installed."; exit 0 ;; esac
+  say "Downloading…"
+  installer --get "$kind" "$place" "$now" "$new" || die "$wrong"
+  ! in_use || die "Bloodthrall was opened meanwhile. Close it, and type this again. Nothing was installed."
+  installer --put "$place" "$now" || die "$wrong"
+  say "Bloodthrall $new is installed. Run: bloodthrall"
+}
+
+# When a conversation starts: sets `new` to what the last look found, and looks again for the next
+# time if it was hours ago. It waits for nothing.
+notice_update() {
+  know_place
+  new=
+  [[ $can != unsigned ]] && automatic || return 0
+  know_update
+  [[ -n $(find "$updates/latest" -mmin -360 2>/dev/null) ]] || ( ( trap '' HUP INT; look_for_update ) </dev/null >/dev/null 2>&1 & )
 }
 
 # Without internet, each program goes in a sandbox of its own, inside the one of Bloodthrall.
@@ -414,6 +610,8 @@ run_project() {
 [[ -x $program/bloodthrall ]] || die "the program is not installed correctly. Install it again: $site#installation"
 if [[ ${1-} == status ]]; then show_status; exit 0; fi
 if [[ ${1-} == internet ]]; then set_internet "${2-}"; exit 0; fi
+# In braces, because this file is replaced meanwhile.
+if [[ ${1-} == update ]]; then { shift; update "$@"; exit 0; }; fi
 # What the window asks the desktop for. On macOS it does it by itself.
 if [[ ${1-} == desktop && $system == Linux ]]; then
   shift
@@ -534,6 +732,10 @@ enter_work
 key=$(find_key)
 make_box
 clean+=("BLOODTHRALL_SHARE=$program/share" "BLOODTHRALL_WORK=$work" "BLOODTHRALL_API=$api")
+if [[ -z $app ]]; then
+  notice_update
+  clean+=("BLOODTHRALL_UPDATE=$new")
+fi
 cd -- "$work" || exit 1
 # The program gets back the pipes of the window.
 [[ -z $app ]] || exec <&4 >&5 4<&- 5>&-

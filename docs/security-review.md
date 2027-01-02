@@ -29,6 +29,9 @@ None of them may:
 4. Change files or run programs without the approval that the user is asked for, or make the user approve something different from what is shown.
 5. Control the terminal, or the window of Bloodthrall Desktop, through the text they produce.
 6. Connect to another computer, if the user turned off internet access for programs, or turn it on again.
+7. Decide what an update installs, where it comes from or whether one is looked for.
+
+Updates add one more hostile party: **whoever controls the place they come from**, which is the GitHub account of the project. Without the signing key, they must not be able to change a copy that is already installed.
 
 ## How it is built
 
@@ -48,7 +51,8 @@ None of them may:
 - **Generated programs** inherit the sandbox of the engine. There is no second sandbox between the two, except on Linux with internet access off.
 - **Internet access for programs** is on unless the user turns it off. With it off, on macOS the policy lets only the executable of the engine connect outside, refuses to run that executable again, and allows only the services of the system in a closed list. On Linux, the engine opens each program in another `bubblewrap`, with a network of its own.
 - The **window** is a separate program outside the sandbox. It opens one engine for each tab through the launcher, and both exchange JSON lines.
-- The **key** goes from the Keychain, or the keyring of a Linux desktop, to the engine through a pipe on file descriptor 3, which the engine reads once. The chosen provider, the work folder and the internet access of programs are stored in `~/.config/bloodthrall`, where the sandbox cannot write.
+- The **key** goes from the Keychain, or the keyring of a Linux desktop, to the engine through a pipe on file descriptor 3, which the engine reads once. The chosen provider, the work folder, the internet access of programs and everything about updates are stored in `~/.config/bloodthrall`, where the sandbox cannot write.
+- **Updates** are carried out by the launcher and the copy of `install.sh` that comes with the program, outside the sandbox. The window only asks for them and shows the result. The list of files names its version and is signed with a key that is outside the repository. The public half is in `install.sh`. Everything is checked before it replaces the installed version, which is put back if the new one cannot take its place. The text about what is new also comes from outside: it is cleaned and has a maximum size.
 
 Everything in the work folder and most of `~/.bloodthrall`, including the saved sessions, can be written by a generated program. Whatever reads those files has to treat them as hostile.
 
@@ -68,7 +72,8 @@ Start with the first three rows: they are short, and everything else depends on 
 | [`src/screen.blood`](../src/screen.blood) | Text from the model or a file cannot control the terminal |
 | [`src/app.blood`](../src/app.blood), [`desktop/src/said.blood`](../desktop/src/said.blood) | The messages between the engine and the window |
 | [`desktop/src/main.blood`](../desktop/src/main.blood), [`share/desktop-linux`](../share/desktop-linux) | What the window starts and opens outside the sandbox |
-| [`install.sh`](../install.sh) | Installs only what matches its checksum, and never over something else |
+| [`install.sh`](../install.sh) | Installs only what matches a signed list, never an update that is not later than the installed version, and never over something else |
+| [`scripts/sign.sh`](../scripts/sign.sh) | Signs a release, and never leaves the private key in the repository or in the files of the release |
 
 ## Try it yourself
 
@@ -203,7 +208,11 @@ Repeating these attacks is less useful than finding one that is missing.
 | `plan_mode` | Changing something in Plan mode |
 | `optional_skills` | Turning on or reading skills outside the catalog |
 | `desktop_orders` | Options, addresses and marks in what the window asks a Linux desktop for |
-| `install`, `install_desktop` | Damaged downloads, and installing over something else |
+| `install`, `install_desktop` | Damaged downloads, bad signatures, and installing over something else |
+| `updates` | A list without a signature, signed with another key, changed, or of an earlier version; changed or larger files; codes of the terminal in the text; settings changed from inside; and a place that cannot be written |
+| `restart` | An update that cannot be put in its place: the previous version stays and opens again |
+| `signing` | Signing with a key that is not the one in `install.sh`, or without one |
+| `notice_of_an_update` | That looking for a version neither delays the start nor bothers when it fails |
 
 ## Open questions
 
@@ -215,6 +224,7 @@ These are the points where an outside opinion is most valuable:
 4. **Window.** What can a hostile engine cause outside the sandbox with the messages that the window accepts?
 5. **Files left behind.** A program can write anything in the work folder. Does Bloodthrall itself later open or run any of it outside the sandbox?
 6. **Approvals.** Can a file change between the moment it is shown and the moment it is written, or look different on the screen from what it contains?
+7. **Updates.** Between the check of a file and its installation, can another program of the same user change it? Is there an answer of the server that `install.sh` reads before it checks the signature, and that has any effect?
 
 ## What does not count
 

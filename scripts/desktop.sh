@@ -15,7 +15,7 @@ version=$(./bloodthrall --version)
 grep -q "version: \"$version\"" package.blood && grep -q "version: \"$version\"" desktop/package.blood \
   || { print -u2 "package.blood, desktop/package.blood and src/types.blood have different versions."; exit 1 }
 
-cp -R bin share LICENSE TRADEMARKS.md bloodthrall $inside/
+cp -R bin share install.sh LICENSE TRADEMARKS.md bloodthrall $inside/
 # Both programs carry parts of Blood and of AWS-LC, whose licenses must go with them.
 cp ~/.blood/default/LICENSE $inside/licenses/LICENSE.blood
 cp ~/.blood/default/THIRD-PARTY-NOTICES.md ~/.blood/default/UNICODE-LICENSE.txt $inside/licenses/

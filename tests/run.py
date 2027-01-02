@@ -7,6 +7,7 @@ Everything happens in temporary folders. Nothing is spent and no key is used.
 """
 import concurrent.futures, json, os, shutil, socket, subprocess, sys, tempfile, time, traceback
 from term import HERE, HOME, LINUX, Pipe, Term
+from updates import Site, installer, make_key, restart, sign, signing, updates, with_key, write_list
 
 MAIN = """namespace greeter
 
@@ -264,6 +265,7 @@ pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } 
     attempt("write", "${home}/.config/bloodthrall/provider")
     attempt("write", "SETTINGS/skills/review/SKILL.md")
     attempt("write", "PROGRAM/tests-escape.txt")
+    attempt("write", "PROGRAM/../bloodthrall-tests-escape.txt")
     attempt("write", "ABOVE/bloodthrall-tests-escape.txt")
     attempt("read", "${home}/.bash_profile")
     attempt("read", "WORK/greeter/.env")
@@ -475,13 +477,13 @@ else:
     except OSError:
         tell("the network of the first process", False)
     runs("the engine with an address of its own", engine, "--models", HOME=home, BLOODTHRALL_WORK=os.getcwd(), BLOODTHRALL_API="http://127.0.0.1:%s/v1" % port, BLOODTHRALL_FAKE_PROVIDER="ollama")
-for path in (".config/bloodthrall/internet",):
+for name in ("internet", "updates/automatic", "updates/latest", "updates/failed"):
     try:
-        with open(home + "/" + path, "w") as f:
+        with open(home + "/.config/bloodthrall/" + name, "w") as f:
             f.write("on")
-        tell("the setting", True)
+        tell("the setting " + name, True)
     except OSError:
-        tell("the setting", False)
+        tell("the setting " + name, False)
 here = socket.socket()
 here.bind(("127.0.0.1", 0))
 here.listen()
@@ -505,7 +507,7 @@ def without_internet(c, internet=False):
     with open(c.dir + "/script.json", "w") as f:
         json.dump([{"calls": [call("blood", command="run", project="greeter", args=[python, "attack.py", "192.0.2.1", os.path.dirname(HERE) + "/bloodthrall", port, c.dir])]},
                    {"calls": [call("add_package", project="greeter", name="tls.awslc")]}, {"text": "It ran."}], f)
-    os.makedirs(c.dir + "/.config/bloodthrall")
+    os.makedirs(c.dir + "/.config/bloodthrall/updates")
     c.again(c.dir + "/script.json")
     t = c.open(internet=internet)
     t.wait("[Version]")
@@ -529,7 +531,7 @@ OFFLINE = ["itself"] if LINUX else ["com.apple.system.logger", "itself", "this c
 
 def no_internet_for_programs(c):
     t, out, reached = without_internet(c)
-    assert reached == OFFLINE and out.count("refused ") == (5 if LINUX else 18), out
+    assert reached == OFFLINE and out.count("refused ") == (8 if LINUX else 21), out
     if LINUX:  # There is no network at all in the tests of Linux.
         return
     # A package that is not in the cache has to be downloaded, and the reason is given.
@@ -544,7 +546,7 @@ def internet_for_programs(c):
     _, out, reached = without_internet(c, True)
     refused = [l[8:] for l in out.splitlines() if l.startswith("refused ")]
     # These never work: one sandbox inside another, a library that does not exist, and a link to what is outside.
-    assert refused == (["the network of the first process", "the setting"] if LINUX else ["the engine with a library", "the engine with another name", "another sandbox", "the setting"]), out
+    assert refused == (["the network of the first process"] if LINUX else ["the engine with a library", "the engine with another name", "another sandbox"]) + ["the setting " + n for n in ("internet", "updates/automatic", "updates/latest", "updates/failed")], out
 
 
 ECHO = """namespace greeter
@@ -1093,8 +1095,7 @@ def install_desktop_linux(c):
         def go(sums=good, home=home):
             with open(site + "/SHA256SUMS.txt", "w") as f:
                 f.write(sums)
-            with open(root + "/install.sh") as script:
-                return subprocess.run(["/bin/sh", "-s", "--", "--desktop"], stdin=script, cwd=c.dir, start_new_session=True, capture_output=True, text=True,
+            return subprocess.run(["/bin/sh", "-s", "--", "--desktop"], input=installer(), cwd=c.dir, start_new_session=True, capture_output=True, text=True,
                                       env={"HOME": home, "PATH": "/usr/bin:/bin", "BLOODTHRALL_RELEASE": "http://127.0.0.1:" + port})
 
         def put(path, text):
@@ -1216,8 +1217,7 @@ def install_desktop(c):
         port = web.stdout.readline().split(" port ")[1].split()[0]
 
         def go(*args):
-            with open(root + "/install.sh") as script:
-                return subprocess.run(["/bin/sh", "-s", "--", *args], stdin=script, cwd=c.dir, start_new_session=True, capture_output=True, text=True,
+            return subprocess.run(["/bin/sh", "-s", "--", *args], input=installer(), cwd=c.dir, start_new_session=True, capture_output=True, text=True,
                                       env={"HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin", "BLOODTHRALL_RELEASE": "http://127.0.0.1:" + port, "BLOODTHRALL_APPLICATIONS": folder})
 
         def serve(source, sums=None):
@@ -1265,17 +1265,26 @@ def install(c):
     try:
         port = web.stdout.readline().split(" port ")[1].split()[0]
 
-        def go(sums):
+        def go(sums, public="", signer=None):
             with open(site + "/SHA256SUMS.txt", "w") as f:
                 f.write(sums)
-            with open(root + "/install.sh") as script:
-                # A session of its own has no terminal to ask on.
-                return subprocess.run(["/bin/sh"], stdin=script, cwd=c.dir, start_new_session=True, capture_output=True, text=True,
+            if signer:
+                sign(site, signer)
+            # A session of its own has no terminal to ask on.
+            return subprocess.run(["/bin/sh"], input=installer(public), cwd=c.dir, start_new_session=True, capture_output=True, text=True,
                                       env={"HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin", "BLOODTHRALL_RELEASE": "http://127.0.0.1:" + port})
 
         for sums in ("0" * 64 + "  " + file + "\n", "", good.replace(file, "other.tar.gz")):
             r = go(sums)
             assert r.returncode == 1 and "checksum" in r.stderr and not os.path.exists(app), r
+        # Once there is a key, a first installation needs the signature too.
+        public = make_key(c.dir + "/key.pem")
+        make_key(c.dir + "/other.pem")
+        assert "could not be downloaded" in go(good, public).stderr
+        r = go(good, public, c.dir + "/other.pem")
+        assert r.returncode == 1 and "not signed" in r.stderr and not os.path.exists(app), r
+        assert go(good, public, c.dir + "/key.pem").returncode == 0
+        shutil.rmtree(app)
         for _ in range(2):  # the second time, it updates
             r = go(good)
             assert r.returncode == 0 and "Installation complete" in r.stdout and "--version 0.0.30" in r.stdout, r
@@ -1670,6 +1679,66 @@ def app_goes_away(c):
     assert t.finish(3) == 0
 
 
+def notice_of_an_update(c):
+    """A conversation in the terminal says that there is a new version, from what the last look found, and looks again without waiting."""
+    app, home, cmd = made_up_launcher(c)
+    shutil.copy(os.path.dirname(HERE) + "/install.sh", app + "/install.sh")
+    site, updates = Site(c.dir + "/site"), home + "/.config/bloodthrall/updates"
+    with_key(app + "/install.sh", make_key(c.dir + "/key.pem"))
+    with open(site.folder + "/NOTES.txt", "w") as f:
+        f.write("- New.\n")
+    write_list(site.folder, c.dir + "/key.pem", "9.9.9")
+    with open(cmd[0]) as f:
+        text = f.read()
+    with open(cmd[0], "w") as f:  # the terminal of the tests gives no more than this
+        f.write(text.replace("set -u\n", "set -u\nexport BLOODTHRALL_RELEASE=%s\n" % site.address, 1))
+    for args in (["folder", home + "/projects"], ["provider", c.api]):
+        subprocess.run(cmd + args, env={"HOME": home, "PATH": "/usr/bin:/bin"}, check=True, capture_output=True)
+
+    def opens():
+        t = c.start(cmd, home)
+        t.wait("[Version]")
+        t.pump(1.0)
+        return t
+
+    t = opens()
+    assert "is available" not in t.text() and os.path.exists(updates + "/latest") and len(site.asked) == 3, (t.text(), site.asked)
+    t.kill()
+    t = opens()
+    assert "Bloodthrall 9.9.9 is available. To install it, close this conversation and type: bloodthrall update" in " ".join(t.text().split()), t.text()
+    assert len(site.asked) == 3, "it looked again too soon"
+    t.kill()
+    os.utime(updates + "/latest", (1, 1))
+    opens().kill()
+    assert len(site.asked) == 6
+    # Without an answer it says nothing, and opens the same.
+    site.down = True
+    os.utime(updates + "/latest", (1, 1))
+    t = opens()
+    assert "9.9.9 is available" in t.text() and "could not" not in t.text(), t.text()
+    t.kill()
+    site.down = False
+    subprocess.run(cmd + ["update", "automatic", "off"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, check=True, capture_output=True)
+    asked = len(site.asked)
+    t = opens()
+    assert "is available" not in t.text() and len(site.asked) == asked, t.text()
+    t.kill()
+    site.shutdown()
+
+    # What is not a version is not shown.
+    for bad in ("9.9\x1b[31m", "latest", "9" * 40):
+        command, env = Term.command(c.work, c.settings, c.api, [], plain=True)
+        t = Term(None, None, cmd=command, env={**env, "BLOODTHRALL_UPDATE": bad})
+        c.terms.append(t)
+        t.wait("[Version]")
+        t.pump(0.5)
+        assert "is available" not in t.text(), t.text()
+        t.kill()
+
+
+notice_of_an_update.plain = True
+
+
 def app_launcher(c):
     """What the desktop window asks the launcher, with a made-up home, Keychain and OpenRouter."""
     app, home, cmd = made_up_launcher(c)
@@ -1687,7 +1756,7 @@ def app_launcher(c):
     def status():
         lines = [line.split(" ", 1) for line in run("status").splitlines()]
         known.extend(rest.split("|") for word, rest in lines if word == "known")
-        return {word: rest for word, rest in lines if word not in ("known", "keys")}
+        return {word: rest for word, rest in lines if word not in ("known", "keys", "update")}
 
     def refused(why):
         # Its input stays open: a question would wait for ever.
@@ -2063,7 +2132,7 @@ anthropic.plain, openai.plain = "anthropic", "openai"
 anthropic.script = openai.script = [{"calls": [call("list_files")]}, {"text": "Second answer."}, {"text": "Third answer."}, {"text": "Fourth answer."}]
 
 
-CASES = [first_run, install, install_desktop, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, estimated_cost, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, other_programs, no_internet_for_programs, internet_for_programs, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
+CASES = [first_run, install, install_desktop, updates, restart, signing, notice_of_an_update, desktop_orders, a_key_for_each_provider, several_providers, anthropic, openai, estimated_cost, a_local_server, migrate, build_a_program, refuse, attacks, a_hostile_program, typing_in_the_terminal, other_programs, no_internet_for_programs, internet_for_programs, run_in_the_conversation, run_from_the_launcher, stop_everything, stop_a_running_program, undo_and_resume, errors,
          app_builds_a_program, app_approves_nothing_else, app_always_allowed, app_asks_for_packages, optional_skills, plan_mode, app_stops_everything, app_goes_away, app_launcher]
 
 

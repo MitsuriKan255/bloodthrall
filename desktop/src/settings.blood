@@ -1,9 +1,10 @@
 /// Settings, the first steps and the palette.
 namespace desktop
 
-const SECTIONS: [(str, str); 10] = [("General", "slider.horizontal.3"), ("Appearance", "textformat.size"), ("Notifications", "bell"), ("Provider and key", "key"), ("Model", "cpu"), ("Permissions", "lock"), ("Instructions", "doc.text"), ("Skills", "book"), ("Shortcuts", "keyboard"), ("About", "info.circle")]
-/// The place of the skills in that list.
+const SECTIONS: [(str, str); 11] = [("General", "slider.horizontal.3"), ("Appearance", "textformat.size"), ("Notifications", "bell"), ("Provider and key", "key"), ("Model", "cpu"), ("Permissions", "lock"), ("Instructions", "doc.text"), ("Skills", "book"), ("Shortcuts", "keyboard"), ("Updates", "arrow.down.circle"), ("About", "info.circle")]
+/// The places of the skills and of the updates in that list.
 const SKILLS: u64 = 7
+const UPDATES: u64 = 9
 const SITE: str = "https://github.com/MitsuriKan255/bloodthrall"
 
 fn places(mut v: ui.View<Msg>, skin: Skin, s: State) {
@@ -12,7 +13,7 @@ fn places(mut v: ui.View<Msg>, skin: Skin, s: State) {
         entry(mut v, skin, "back", "chevron.left", "Back to sessions", "esc", false, .Page { page: .Session })
         v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
         v.col("list", ui.Box { gap: 2.0 }) { mut v =>
-            for i in 0..SECTIONS.len() { let (name, glyph) = SECTIONS[i]; entry(mut v, skin, "s$i", glyph, name, "", s.section == i, .Section { at: i }) }
+            for i in 0..SECTIONS.len() { let (name, glyph) = SECTIONS[i]; entry(mut v, skin, "s$i", glyph, name, if i == UPDATES { s.setup.update.latest.clone() } else { "" }, s.section == i, .Section { at: i }) }
         }
     }
 }
@@ -248,6 +249,7 @@ fn section(mut v: ui.View<Msg>, skin: Skin, s: State) {
             v.row("where", ui.Box { pad: space(0.0, 12.0, 0.0, 0.0) }) { mut v => press(mut v, skin, "b", "Show the skills folder", "", .Plain, .Reveal { path: "~/.bloodthrall/skills" }) }
         },
         8 => for i in 0..SHORTCUTS.len() { let (combo, what) = SHORTCUTS[i]; setting(mut v, skin, if i == 0 { 0 } else { i * 10 + 1 }, what, "", Side.Plain { text: keys(combo) }) },
+        UPDATES => update_section(mut v, skin, s),
         _ => {
             setting(mut v, skin, 0, "Bloodthrall Desktop", "A coding agent that only writes Blood. MIT License", Side.Plain { text: version_of(s.setup.version) })
             setting(mut v, skin, 1, "Blood", "", Side.Plain { text: if has { s.tabs[s.front].status.blood.clone() } else { "" } })
