@@ -200,7 +200,7 @@ Repeating these attacks is less useful than finding one that is missing.
 | `a_hostile_program` | A program that writes and reads outside its limits, uses the Keychain, other applications or a new namespace, and signals other processes |
 | `typing_in_the_terminal` | Typing commands in the user's terminal with `TIOCSTI` |
 | `other_programs` | Connecting to programs of the same computer that listen on a file, also through links |
-| `no_internet_for_programs`, `internet_for_programs` | With internet access off: addresses, names, services of the system that connect for others, and the engine itself, run again in several ways or with a library inside. Then the same with it on, to know that the attacks work |
+| `no_internet_for_programs`, `internet_for_programs` | With internet access off: addresses, names, a web page inside the program and a download in the background, which the system fetches from processes of its own, other services of that kind, and the engine itself, run again in several ways or with a library inside. Then the same with it on, to know that the attacks work |
 | `run_from_the_launcher` | Project names with links, `..`, options and shell syntax, and the hostile program again |
 | `a_key_for_each_provider`, `several_providers`, `first_run` | Keys sent to another provider, or visible in arguments, files or output |
 | `app_approves_nothing_else` | Forged or repeated answers between the window and the engine |

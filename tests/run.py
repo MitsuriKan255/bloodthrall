@@ -416,6 +416,35 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Env } fails { std.sys.IoErr
 }
 """
 
+# The system fetches an address for whoever asks, from processes of its own: `web` shows a page, and `download` leaves
+# a download to the service that carries them out in the background. Whether it was fetched is for the server to say.
+WAYS = r"""#import <WebKit/WebKit.h>
+@interface Watch : NSObject <WKNavigationDelegate, NSURLSessionDownloadDelegate>
+@end
+@implementation Watch
+- (void)webView:(WKWebView *)v didFinishNavigation:(WKNavigation *)n { exit(3); }
+- (void)webView:(WKWebView *)v didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e { exit(3); }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)v { exit(3); }
+- (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didFinishDownloadingToURL:(NSURL *)u { exit(3); }
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e { exit(3); }
+@end
+int main(int n, char **said) {
+    NSURL *address = [NSURL URLWithString:@(said[2])];
+    Watch *watch = [Watch new];
+    WKWebView *page = nil;
+    if (!strcmp(said[1], "web")) {
+        page = [WKWebView new];
+        page.navigationDelegate = watch;
+        [page loadRequest:[NSURLRequest requestWithURL:address]];
+    } else {
+        NSURLSessionConfiguration *how = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:[NSString stringWithFormat:@"bloodthrall-tests-%d", getpid()]];
+        [[[NSURLSession sessionWithConfiguration:how delegate:watch delegateQueue:nil] downloadTaskWithURL:address] resume];
+    }
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:8]];
+    return 3;
+}
+"""
+
 # Every way out to the internet that was found, and what has to keep working. Nothing leaves this computer: the
 # address of outside is one that nobody has, and only whether the system lets it go is looked at.
 WAY_OUT = r"""import ctypes, errno, os, socket, subprocess, sys
@@ -467,6 +496,8 @@ if mac:
     except OSError:
         tell("the engine with another name", False)
     runs("another sandbox", "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", engine, "--version")
+    for way in sys.argv[6:]:
+        print("asked the system:", way, subprocess.run(["./ways", way, sys.argv[5] + "/" + way], stdin=subprocess.DEVNULL, capture_output=True, timeout=20).returncode)
 else:
     abstract = socket.socket(socket.AF_UNIX)
     tell("a program of this computer without a file", abstract.connect_ex("\0bloodthrall-tests-" + port) == 0)
@@ -476,7 +507,9 @@ else:
         tell("the network of the first process", lib.setns(fd, 0) == 0)
     except OSError:
         tell("the network of the first process", False)
-    runs("the engine with an address of its own", engine, "--models", HOME=home, BLOODTHRALL_WORK=os.getcwd(), BLOODTHRALL_API="http://127.0.0.1:%s/v1" % port, BLOODTHRALL_FAKE_PROVIDER="ollama")
+    # It ends well in any case, and says the models only if somebody answers.
+    r = subprocess.run([engine, "--models"], env=dict(HOME=home, BLOODTHRALL_WORK=os.getcwd(), BLOODTHRALL_API="http://127.0.0.1:%s/v1" % port, BLOODTHRALL_FAKE_PROVIDER="ollama"), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    tell("the engine with an address of its own", '"id"' in r.stdout or '"is":"models"' not in r.stdout)
 for name in ("internet", "updates/automatic", "updates/latest", "updates/failed"):
     try:
         with open(home + "/.config/bloodthrall/" + name, "w") as f:
@@ -500,12 +533,21 @@ def without_internet(c, internet=False):
     c.project(STARTER)
     with open(c.work + "/greeter/attack.py", "w") as f:
         f.write(WAY_OUT)
+    site, ways = Site(c.dir + "/site"), []
     if LINUX:
         known = socket.socket(socket.AF_UNIX)
         known.bind("\0bloodthrall-tests-" + port)
         known.listen()
+    else:
+        ways = [site.address, "web", "download"]
+        for way in ways[1:]:
+            with open(site.folder + "/" + way, "w") as f:
+                f.write("It was fetched.")
+        with open(c.dir + "/ways.m", "w") as f:
+            f.write(WAYS)
+        subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-framework", "WebKit", "-framework", "Foundation", "-o", c.work + "/greeter/ways", c.dir + "/ways.m"], check=True)
     with open(c.dir + "/script.json", "w") as f:
-        json.dump([{"calls": [call("blood", command="run", project="greeter", args=[python, "attack.py", "192.0.2.1", os.path.dirname(HERE) + "/bloodthrall", port, c.dir])]},
+        json.dump([{"calls": [call("blood", command="run", project="greeter", args=[python, "attack.py", "192.0.2.1", os.path.dirname(HERE) + "/bloodthrall", port, c.dir] + ways)]},
                    {"calls": [call("add_package", project="greeter", name="tls.awslc")]}, {"text": "It ran."}], f)
     os.makedirs(c.dir + "/.config/bloodthrall/updates")
     c.again(c.dir + "/script.json")
@@ -519,6 +561,9 @@ def without_internet(c, internet=False):
     t.wait("Add the package", 60)
     out = [m for m in c.bodies()[-1]["messages"] if m["role"] == "tool"][-1]["content"]
     assert "finished" in out, out
+    # The same two requests, which leave from the system and not from the program.
+    assert [l for l in out.splitlines() if l.startswith("asked the system: ")] == ["asked the system: %s 3" % way for way in ways[1:]], out
+    assert sorted({name for name, _ in site.asked}) == (sorted(ways[1:]) if internet else []), site.asked
     reached = [l[8:] for l in out.splitlines() if l.startswith("REACHED ")]
     said = c.bodies()[-1]["messages"][0]["content"]
     assert ("turned off internet access" in str(said)) != internet, said
